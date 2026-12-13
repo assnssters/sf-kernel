@@ -48,7 +48,7 @@ MinGW WinMain received 'exec' and displayed MessageBoxA
 [pass] user32 MessageBoxA framebuffer
 [pass] Windows to Linux shared VFS
 ALL TESTS PASSED
-[init] status=0 ticks=89 timer switches=61
+[init] status=0 ticks=103 timer switches=69
 QEMU verified 37 checkpoints
 SF kernel x86_64
 [cpu] long mode GDT/TSS IDT syscall PIT=100Hz
@@ -108,7 +108,7 @@ sfsh$ cat
 ^C
 sfsh$ echo $?
 130
-sfsh$ [init] status=0 ticks=72 timer switches=32
+sfsh$ [init] status=0 ticks=85 timer switches=35
 Shell verified 16 checkpoints
 PS/2 keyboard and VGA verified 2 checkpoints
 QEMU VGA 640x480 captured to build/sfsh.png
@@ -130,7 +130,7 @@ sfsh$ storage write
 [pass] flock hardlink dup release, statfs and prctl
 [pass] persistent write and sync
 sfsh$ exit
-[init] status=0 ticks=16 timer switches=0
+[init] status=0 ticks=21 timer switches=0
 SF kernel x86_64
 [cpu] long mode GDT/TSS IDT syscall PIT=100Hz
 [mm] E820 free pages=32224
@@ -147,7 +147,7 @@ sfsh$ storage read
 [exec] ELF64 /bin/storage pid=2 ring=3 entry=0x401adf
 [pass] 65536 bytes metadata links after reboot
 sfsh$ exit
-[init] status=0 ticks=7 timer switches=0
+[init] status=0 ticks=8 timer switches=0
 e2fsck 1.47.2 (1-Jan-2025)
 Pass 1: Checking inodes, blocks, and sizes
 Pass 2: Checking directory structure
@@ -174,7 +174,7 @@ sfsh$ storage write
 [pass] flock hardlink dup release, statfs and prctl
 [pass] persistent write and sync
 sfsh$ exit
-[init] status=0 ticks=10 timer switches=0
+[init] status=0 ticks=12 timer switches=0
 SF kernel x86_64
 [cpu] long mode GDT/TSS IDT syscall PIT=100Hz
 [mm] E820 free pages=32221
@@ -191,7 +191,7 @@ sfsh$ storage read
 [exec] ELF64 /bin/storage pid=2 ring=3 entry=0x401adf
 [pass] 65536 bytes metadata links after reboot
 sfsh$ exit
-[init] status=0 ticks=7 timer switches=0
+[init] status=0 ticks=12 timer switches=2
 e2fsck 1.47.2 (1-Jan-2025)
 Pass 1: Checking inodes, blocks, and sizes
 Pass 2: Checking directory structure
@@ -218,7 +218,7 @@ sfsh$ storage write
 [pass] flock hardlink dup release, statfs and prctl
 [pass] persistent write and sync
 sfsh$ exit
-[init] status=0 ticks=14 timer switches=2
+[init] status=0 ticks=20 timer switches=2
 SF kernel x86_64
 [cpu] long mode GDT/TSS IDT syscall PIT=100Hz
 [mm] E820 free pages=32221
@@ -235,7 +235,7 @@ sfsh$ storage read
 [exec] ELF64 /bin/storage pid=2 ring=3 entry=0x401adf
 [pass] 65536 bytes metadata links after reboot
 sfsh$ exit
-[init] status=0 ticks=7 timer switches=0
+[init] status=0 ticks=8 timer switches=0
 e2fsck 1.47.2 (1-Jan-2025)
 Pass 1: Checking inodes, blocks, and sizes
 Pass 2: Checking directory structure
@@ -252,14 +252,20 @@ Storage verified 15 checkpoints
 [pass] tar.zst uid=65534, usr-merge, absolute symlink, nested tmpfs, clean ext4
 [pass] raw uid=65534, usr-merge, absolute symlink, nested tmpfs, clean ext4
 Rootfs formats verified 6 checkpoints
+[pass] qemu Alpine docker export, .dockerenv, uname, os-release, ls, apk-tools 2.14.6, compiled for x86_64.
+[pass] ptrace Alpine docker export, .dockerenv, uname, os-release, ls, apk-tools 2.14.6, compiled for x86_64.
+[pass] sigsys Alpine docker export, .dockerenv, uname, os-release, ls, apk-tools 2.14.6, compiled for x86_64.
+Docker export verified 3 checkpoints
 [pass] qemu busybox: uname, os-release, ls, BusyBox v1.37.0 (Ubuntu 1:1.37.0-7ubuntu1) multi-call binary.
 [pass] qemu alpine: uname, os-release, ls, apk-tools 2.14.6, compiled for x86_64.
 [pass] qemu debian: uname, os-release, ls, apt 2.6.2 (amd64)
 [pass] qemu ubuntu: uname, os-release, ls, apt 2.8.3 (amd64)
+tar: Ignoring unknown extended header keyword 'LIBARCHIVE.xattr.security.capability'
+tar: Ignoring unknown extended header keyword 'LIBARCHIVE.xattr.security.capability'
 [pass] qemu arch: uname, os-release, ls, .--.                  Pacman v7.1.0 - libalpm v16.0.1
 [pass] qemu fedora: uname, os-release, ls, dnf5 version 5.2.17.0
 qemu distro matrix verified 24 checkpoints
-127.0.0.1 - - [13/Dec/2026 19:59:48] "GET /probe HTTP/1.1" 200 -
+127.0.0.1 - - [13/Dec/2026 19:50:03] "GET /probe HTTP/1.1" 200 -
 SF kernel x86_64
 [cpu] long mode GDT/TSS IDT syscall PIT=100Hz
 [mm] E820 free pages=97757
@@ -283,8 +289,8 @@ nameserver 10.0.2.3
 [pass] TCP bind listen connect accept4 getpeername poll FIN
 [elf] PT_INTERP /lib/ld-musl-x86_64.so.1
 [exec] ELF64 /bin/busybox pid=4 ring=3 entry=0x7f000006a9d5
-Server:		10.0.2.2:58871
-Address:	10.0.2.2:58871
+Server:		10.0.2.2:60391
+Address:	10.0.2.2:60391
 
 Non-authoritative answer:
 Name:	probe.sf.test
@@ -300,11 +306,75 @@ PING 10.0.2.2 (10.0.2.2): 56 data bytes
 round-trip min/avg/max = 10.000/10.000/10.000 ms
 [elf] PT_INTERP /lib/ld-musl-x86_64.so.1
 [exec] ELF64 /bin/busybox pid=1 ring=3 entry=0x7f000006a9d5
-Connecting to 10.0.2.2:39817 (10.0.2.2:39817)
+Connecting to 10.0.2.2:39853 (10.0.2.2:39853)
 writing to stdout
-SF over HTTP e3c1b0ac1ef745cd091cd943
+SF over HTTP 03676dbc4b9ac2efe02d1f21
 
 -                    100% |********************************|    38  0:00:00 ETA
 written to stdout
-[init] status=0 ticks=36 timer switches=8
+[init] status=0 ticks=41 timer switches=8
 Network verified 8 checkpoints
+[pass] ptrace uid=65534 busybox: uname, os-release, ls, BusyBox v1.37.0 (Ubuntu 1:1.37.0-7ubuntu1) multi-call binary.
+[pass] ptrace uid=65534 alpine: uname, os-release, ls, apk-tools 2.14.6, compiled for x86_64.
+[pass] ptrace uid=65534 debian: uname, os-release, ls, apt 2.6.2 (amd64)
+[pass] ptrace uid=65534 ubuntu: uname, os-release, ls, apt 2.8.3 (amd64)
+[pass] ptrace uid=65534 arch: uname, os-release, ls, .--.                  Pacman v7.1.0 - libalpm v16.0.1
+[pass] ptrace uid=65534 fedora: uname, os-release, ls, dnf5 version 5.2.17.0
+ptrace distro matrix verified 24 checkpoints
+[pass] sigsys uid=65534 busybox: uname, os-release, ls, BusyBox v1.37.0 (Ubuntu 1:1.37.0-7ubuntu1) multi-call binary.
+[pass] sigsys uid=65534 alpine: uname, os-release, ls, apk-tools 2.14.6, compiled for x86_64.
+[pass] sigsys uid=65534 debian: uname, os-release, ls, apt 2.6.2 (amd64)
+[pass] sigsys uid=65534 ubuntu: uname, os-release, ls, apt 2.8.3 (amd64)
+[pass] sigsys uid=65534 arch: uname, os-release, ls, .--.                  Pacman v7.1.0 - libalpm v16.0.1
+[pass] sigsys uid=65534 fedora: uname, os-release, ls, dnf5 version 5.2.17.0
+sigsys distro matrix verified 24 checkpoints
+[pass] ptrace host UID 65534, guest -0 UID/GID 0
+[pass] ptrace bind cwd symlink shebang pipe descendants exit status
+[pass] ptrace default binds and guest /proc/self/exe
+[pass] ptrace foreign ELF rejected
+127.0.0.1 - - [13/Dec/2026 19:50:27] "GET /probe HTTP/1.1" 200 -
+[pass] ptrace unprivileged tar root and BusyBox wget via host TCP
+[pass] ptrace lwext4 save, reopen, read and unlink
+[pass] ptrace hard link to existing inode and retargeted symlink survive reopen
+[pass] ptrace e2fsck -fn clean
+[pass] sigsys host UID 65534, guest -0 UID/GID 0
+[pass] sigsys bind cwd symlink shebang pipe descendants exit status
+[pass] sigsys default binds and guest /proc/self/exe
+[pass] sigsys foreign ELF rejected
+127.0.0.1 - - [13/Dec/2026 19:50:28] "GET /probe HTTP/1.1" 200 -
+[pass] sigsys unprivileged tar root and BusyBox wget via host TCP
+[pass] sigsys lwext4 save, reopen, read and unlink
+[pass] sigsys hard link to existing inode and retargeted symlink survive reopen
+[pass] sigsys e2fsck -fn clean
+Native verified 16 checkpoints
+SF kernel x86_64
+[cpu] long mode GDT/TSS IDT syscall PIT=100Hz
+[mm] E820 free pages=97757
+[pass] PMM heap page isolation fork copy reclaim
+[video] VBE 640x480x32
+[ext2] IDE partition mounted read-only at /disk, block size=4096
+[fat32] IDE partition mounted read-only at /fat
+[block] virtio-blk
+[volume] ext mounted rw
+[vfs] external root mounted on /
+[vfs] dev, proc, sys, tmp mounted
+[net] DHCP 10.0.2.15 gateway 10.0.2.2 DNS 10.0.2.3
+[elf] PT_INTERP /lib/ld-musl-x86_64.so.1
+[exec] ELF64 /bin/busybox pid=1 ring=3 entry=0x7f000006a9d5
+/ # [6n/root/check
+[elf] PT_INTERP /lib/ld-musl-x86_64.so.1
+[exec] ELF64 /bin/busybox pid=2 ring=3 entry=0x7f000006a9d5
+[elf] PT_INTERP /lib/ld-musl-x86_64.so.1
+[exec] ELF64 /bin/busybox pid=3 ring=3 entry=0x7f000006a9d5
+e525e43f55c83c3c0b34c8e9
+/ # [6necho 8bbe5bdf29b3db4dedbddf31 >>/root/latest && rm /root/check && sync
+[elf] PT_INTERP /lib/ld-musl-x86_64.so.1
+[exec] ELF64 /bin/busybox pid=4 ring=3 entry=0x7f000006a9d5
+[elf] PT_INTERP /lib/ld-musl-x86_64.so.1
+[exec] ELF64 /bin/busybox pid=5 ring=3 entry=0x7f000006a9d5
+/ # [6nexit
+[init] status=0 ticks=35 timer switches=8
+[pass] native ptrace to QEMU, automatic shell and shebang
+[pass] QEMU to native SIGSYS, append via symlink and unlink
+[pass] shared ext4 e2fsck -fn clean
+Interoperability verified 3 checkpoints

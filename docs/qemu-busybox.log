@@ -18,8 +18,13 @@ Linux sf 6.1.0-sf SF kernel x86_64 GNU/Linux
 NAME=BusyBox
 ID=busybox
 bin
+dev
 etc
 lost+found
+proc
+root
+sys
+tmp
 [exec] ELF64 /bin/busybox pid=1 ring=3 entry=0x4c7c80
 [strace] pid=1 nr=334 ENOSYS
 BusyBox v1.37.0 (Ubuntu 1:1.37.0-7ubuntu1) multi-call binary.
@@ -71,4 +76,4 @@ Currently defined functions:
 	watchdog, wc, wget, which, who, whoami, xargs, xxd, xz, xzcat, yes,
 	zcat
 [strace] ENOSYS nr=334 count=3
-[init] status=0 ticks=21 timer switches=6
+[init] status=0 ticks=16 timer switches=6

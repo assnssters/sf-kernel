@@ -31,4 +31,4 @@ etc         lost+found  opt         run         sys         var
 [elf] PT_INTERP /lib/ld-musl-x86_64.so.1
 [exec] ELF64 /sbin/apk pid=1 ring=3 entry=0x7f000006a9d5
 apk-tools 2.14.6, compiled for x86_64.
-[init] status=0 ticks=36 timer switches=6
+[init] status=0 ticks=40 timer switches=6

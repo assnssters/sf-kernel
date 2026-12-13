@@ -48,4 +48,4 @@ MinGW WinMain received 'exec' and displayed MessageBoxA
 [pass] user32 MessageBoxA framebuffer
 [pass] Windows to Linux shared VFS
 ALL TESTS PASSED
-[init] status=0 ticks=88 timer switches=59
+[init] status=0 ticks=130 timer switches=82

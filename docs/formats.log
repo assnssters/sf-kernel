@@ -20,14 +20,14 @@ usr/bin
 /bin/busybox
 [exec] ELF64 /usr/bin/busybox pid=1 ring=3 entry=0x4c7c80
 ok
-[init] status=0 ticks=20 timer switches=10
+[init] status=0 ticks=25 timer switches=10
 e2fsck 1.47.2 (1-Jan-2025)
 Pass 1: Checking inodes, blocks, and sizes
 Pass 2: Checking directory structure
 Pass 3: Checking directory connectivity
 Pass 4: Checking reference counts
 Pass 5: Checking group summary information
-/tmp/tmph_pbl_5u/rootfs.ext4: 33/4464 files (3.0% non-contiguous), 1861/8906 blocks
+/tmp/tmpi75nh0o9/rootfs.ext4: 33/4464 files (3.0% non-contiguous), 1861/8906 blocks
 Import tar uid=65534
 SF kernel x86_64
 [cpu] long mode GDT/TSS IDT syscall PIT=100Hz
@@ -50,14 +50,14 @@ usr/bin
 /bin/busybox
 [exec] ELF64 /usr/bin/busybox pid=1 ring=3 entry=0x4c7c80
 ok
-[init] status=0 ticks=19 timer switches=10
+[init] status=0 ticks=27 timer switches=10
 e2fsck 1.47.2 (1-Jan-2025)
 Pass 1: Checking inodes, blocks, and sizes
 Pass 2: Checking directory structure
 Pass 3: Checking directory connectivity
 Pass 4: Checking reference counts
 Pass 5: Checking group summary information
-/tmp/tmph_pbl_5u/rootfs.ext4: 33/4464 files (3.0% non-contiguous), 1861/8906 blocks
+/tmp/tmpi75nh0o9/rootfs.ext4: 33/4464 files (3.0% non-contiguous), 1861/8906 blocks
 Import tar.gz uid=65534
 SF kernel x86_64
 [cpu] long mode GDT/TSS IDT syscall PIT=100Hz
@@ -80,14 +80,14 @@ usr/bin
 /bin/busybox
 [exec] ELF64 /usr/bin/busybox pid=1 ring=3 entry=0x4c7c80
 ok
-[init] status=0 ticks=23 timer switches=10
+[init] status=0 ticks=56 timer switches=10
 e2fsck 1.47.2 (1-Jan-2025)
 Pass 1: Checking inodes, blocks, and sizes
 Pass 2: Checking directory structure
 Pass 3: Checking directory connectivity
 Pass 4: Checking reference counts
 Pass 5: Checking group summary information
-/tmp/tmph_pbl_5u/rootfs.ext4: 33/4464 files (3.0% non-contiguous), 1861/8906 blocks
+/tmp/tmpi75nh0o9/rootfs.ext4: 33/4464 files (3.0% non-contiguous), 1861/8906 blocks
 Import tar.xz uid=65534
 SF kernel x86_64
 [cpu] long mode GDT/TSS IDT syscall PIT=100Hz
@@ -110,14 +110,14 @@ usr/bin
 /bin/busybox
 [exec] ELF64 /usr/bin/busybox pid=1 ring=3 entry=0x4c7c80
 ok
-[init] status=0 ticks=22 timer switches=10
+[init] status=0 ticks=27 timer switches=10
 e2fsck 1.47.2 (1-Jan-2025)
 Pass 1: Checking inodes, blocks, and sizes
 Pass 2: Checking directory structure
 Pass 3: Checking directory connectivity
 Pass 4: Checking reference counts
 Pass 5: Checking group summary information
-/tmp/tmph_pbl_5u/rootfs.ext4: 33/4464 files (3.0% non-contiguous), 1861/8906 blocks
+/tmp/tmpi75nh0o9/rootfs.ext4: 33/4464 files (3.0% non-contiguous), 1861/8906 blocks
 Import tar.zst uid=65534
 SF kernel x86_64
 [cpu] long mode GDT/TSS IDT syscall PIT=100Hz
@@ -147,7 +147,7 @@ Pass 2: Checking directory structure
 Pass 3: Checking directory connectivity
 Pass 4: Checking reference counts
 Pass 5: Checking group summary information
-/tmp/tmph_pbl_5u/rootfs.ext4: 33/4464 files (3.0% non-contiguous), 1861/8906 blocks
+/tmp/tmpi75nh0o9/rootfs.ext4: 33/4464 files (3.0% non-contiguous), 1861/8906 blocks
 Import raw uid=65534
 SF kernel x86_64
 [cpu] long mode GDT/TSS IDT syscall PIT=100Hz
@@ -170,11 +170,11 @@ usr/bin
 /bin/busybox
 [exec] ELF64 /usr/bin/busybox pid=1 ring=3 entry=0x4c7c80
 ok
-[init] status=0 ticks=23 timer switches=10
+[init] status=0 ticks=20 timer switches=10
 e2fsck 1.47.2 (1-Jan-2025)
 Pass 1: Checking inodes, blocks, and sizes
 Pass 2: Checking directory structure
 Pass 3: Checking directory connectivity
 Pass 4: Checking reference counts
 Pass 5: Checking group summary information
-/tmp/tmph_pbl_5u/rootfs.ext4: 33/4464 files (3.0% non-contiguous), 1861/8906 blocks
+/tmp/tmpi75nh0o9/rootfs.ext4: 33/4464 files (3.0% non-contiguous), 1861/8906 blocks

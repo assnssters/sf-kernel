@@ -56,4 +56,4 @@ sfsh$ cat
 ^C
 sfsh$ echo $?
 130
-sfsh$ [init] status=0 ticks=72 timer switches=32
+sfsh$ [init] status=0 ticks=85 timer switches=35

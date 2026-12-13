@@ -9,4 +9,4 @@ SF kernel x86_64
 [pe] DLLs=4 IAT=78 DIR64=11 exe=0x1400013f0
 [exec] PE32+ /init pid=1 ring=3 entry=0x180001297
 MinGW WinMain received '' and displayed MessageBoxA
-[init] status=0 ticks=2 timer switches=0
+[init] status=0 ticks=3 timer switches=0

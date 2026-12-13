@@ -1,0 +1,42 @@
+tar: Ignoring unknown extended header keyword 'LIBARCHIVE.xattr.security.capability'
+tar: Ignoring unknown extended header keyword 'LIBARCHIVE.xattr.security.capability'
+Linux wse 6.18.65-1.el7.x86_64 #1 SMP PREEMPT_DYNAMIC Mon Nov 23 10:19:24 UTC 2026 x86_64 GNU/Linux
+NAME="Arch Linux"
+PRETTY_NAME="Arch Linux"
+ID=arch
+BUILD_ID=rolling
+ANSI_COLOR="38;2;23;147;209"
+HOME_URL="https://archlinux.org/"
+DOCUMENTATION_URL="https://wiki.archlinux.org/"
+SUPPORT_URL="https://bbs.archlinux.org/"
+BUG_REPORT_URL="https://gitlab.archlinux.org/groups/archlinux/-/issues"
+PRIVACY_POLICY_URL="https://terms.archlinux.org/docs/privacy-policy/"
+LOGO=archlinux-logo
+IMAGE_ID=archlinux
+IMAGE_VERSION=2026.12.01
+bin
+boot
+dev
+etc
+home
+lib
+lib64
+mnt
+opt
+proc
+root
+run
+sbin
+srv
+sys
+tmp
+usr
+var
+
+ .--.                  Pacman v7.1.0 - libalpm v16.0.1
+/ _.-' .-.  .-.  .-.   Copyright (C) 2006-2025 Pacman Development Team
+\  '-. '-'  '-'  '-'   Copyright (C) 2002-2006 Judd Vinet
+ '--'
+                       This program may be freely redistributed under
+                       the terms of the GNU General Public License.
+

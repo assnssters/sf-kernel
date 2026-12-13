@@ -6,6 +6,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tarfile
 import tempfile
 from rootfs import create
@@ -87,6 +88,13 @@ def guest_workspace():
         yield work,uid,dict(cwd=work,env=env,**identity)
 
 
+@contextmanager
+def native_workspace():
+    with guest_workspace() as (work,uid,host):
+        shutil.copy2('sfrun',work)
+        yield work,uid,host
+
+
 def guest_copy(src,work,uid):
     dest=work/src.name
     if src.is_dir():
@@ -100,32 +108,41 @@ def guest_copy(src,work,uid):
     return dest
 
 
-def verify(name,result):
+def verify(backend,name,result):
     out=result.stdout
     marker=CASES[name][1]
     version_line=next((line.strip() for line in out.splitlines() if marker in line and not line.startswith('[')),None)
     checks=[r'^Linux .*x86_64',r'^ID="?'+name+r'"?$',r'(^|\s)bin(\s|$)',r'(^|\s)etc(\s|$)']
-    checks+=[r'pid=1 ring=3',r'\[init\] status=0 ']
+    if backend=='qemu': checks+=[r'pid=1 ring=3',r'\[init\] status=0 ']
     if result.returncode or not version_line or not all(re.search(s,out,re.M) for s in checks):
-        raise RuntimeError(f'{name}: failed qemu ({result.returncode})\n{out[-2000:]}')
+        raise RuntimeError(f'{name}: failed {backend} ({result.returncode})\n{out[-2000:]}')
     return version_line
 
 
-def matrix():
+def matrix(backend):
     count=0
     for name,(version,_) in CASES.items():
-        root=image(name)
+        root=image(name) if backend=='qemu' else source(name)
         if not root:
             raise RuntimeError(f'{name}: rootfs unavailable, check downloads or SF_CACHE')
         commands='uname -a && cat /etc/os-release && ls / && '+version
         capture=dict(stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,timeout=65)
-        command=['make','-s','--no-print-directory','boot','BOOT_DIR=build/distro-boot',f'ROOTFS={root}',f"CMD=/bin/sh -c '{commands}'",'OPTIONS=sf.strace=1']
-        result=subprocess.run(command,**capture)
-        Path(f'build/qemu-{name}.log').write_text(result.stdout)
-        version_line=verify(name,result)
-        print(f'[pass] qemu {name}: uname, os-release, ls, {version_line}',flush=True)
+        if backend=='qemu':
+            command=['make','-s','--no-print-directory','boot','BOOT_DIR=build/distro-boot',f'ROOTFS={root}',f"CMD=/bin/sh -c '{commands}'",'OPTIONS=sf.strace=1']
+            result=subprocess.run(command,**capture)
+        else:
+            with native_workspace() as (work,uid,host):
+                fixture=guest_copy(root,work,uid)
+                command=['./sfrun','--backend',backend,'-0','-r',fixture,'--','/bin/sh','-c',commands]
+                result=subprocess.run(command,**capture,**host)
+                if not result.returncode and any(work.glob('sfrun-*')):
+                    raise RuntimeError(f'{name}: {backend} left a temporary root behind')
+        Path(f'build/{backend}-{name}.log').write_text(result.stdout)
+        version_line=verify(backend,name,result)
+        mode=backend if backend=='qemu' else f'{backend} uid={uid}'
+        print(f'[pass] {mode} {name}: uname, os-release, ls, {version_line}',flush=True)
         count+=4
-    print(f'qemu distro matrix verified {count} checkpoints')
+    print(f'{backend} distro matrix verified {count} checkpoints')
 
 
-if __name__=='__main__': matrix()
+if __name__=='__main__': matrix(sys.argv[1])

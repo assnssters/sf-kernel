@@ -67,4 +67,4 @@ var
                        the terms of the GNU General Public License.
 
 [strace] ENOSYS nr=334 count=5
-[init] status=0 ticks=129 timer switches=8
+[init] status=0 ticks=141 timer switches=6

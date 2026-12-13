@@ -1,20 +1,25 @@
 # SF kernel x86-64
 
-SF Kernel **v0.1.0** chạy rootfs Linux **amd64** dùng musl hoặc glibc trong QEMU. Dùng `make shell` để vào shell tích hợp hoặc `make boot ROOTFS=…` để mở shell của bản phân phối.
+SF chạy rootfs Linux **amd64** dùng musl hoặc glibc theo hai cách. `make boot ROOTFS=…` khởi động kernel SF trong QEMU. `./sfrun -r … -- /bin/sh` chạy trực tiếp trên Linux x86-64 với quyền người dùng thường, dùng CPU và mạng của máy chủ.
 
 Kernel viết bằng C freestanding và GNU assembly, khởi động qua BIOS. Nó chọn ABI theo nội dung tệp và chạy cả **ELF64 Linux** lẫn **PE32+ Windows** ở Ring 3. Hai ABI dùng chung bộ lập lịch, bộ nhớ và VFS. `make shell` mở `sfsh` làm PID 1, có thể gọi cả chương trình Linux và Windows từ cùng một dòng lệnh.
 
-[Kết quả sáu rootfs trên QEMU](docs/distros.md) · [Log kiểm thử](docs/test.log) · [Ảnh WinMain](docs/winmain.png)
+[Kết quả sáu rootfs trên QEMU, ptrace và SIGSYS](docs/distros.md) · [Log kiểm thử](docs/test.log) · [Ảnh WinMain](docs/winmain.png)
 
 ## Bản phát hành
 
-[Tải v0.1.0](https://github.com/assnssters/sf-kernel/releases/tag/v0.1.0) để dùng ảnh đĩa đã dựng. Giải nén gói `sf-kernel-v0.1.0-x86_64.tar.gz`, vào thư mục vừa tạo và chạy `./run.sh` để mở `sfsh` hoặc `./run.sh test` để chạy 37 kiểm tra gốc. Hai lệnh cần QEMU x86-64 và Python 3 trên máy chủ.
+| Phiên bản | Tính năng | Điểm kiểm tra |
+| --- | --- | ---: |
+| [v0.2.0](https://github.com/assnssters/sf-kernel/releases/tag/v0.2.0) | Toàn bộ bản QEMU, thêm `sfrun` với ptrace và SIGSYS, dùng chung ảnh ext4 và kiểm thử Docker export | 175 mặc định + 3 Docker |
+| [v0.1.0](https://github.com/assnssters/sf-kernel/releases/tag/v0.1.0) | Kernel x86-64, ELF64, PE32+, `sfsh`, lưu trữ, mạng và sáu rootfs trong QEMU | 108 |
+
+Mỗi bản có mã nguồn theo tag, gói `.tar.gz` chứa ảnh đĩa đã dựng và `SHA256SUMS`. Giải nén gói `sf-kernel-…-x86_64.tar.gz`, vào thư mục vừa tạo và chạy `./run.sh` để mở `sfsh` hoặc `./run.sh test` để chạy 37 kiểm tra gốc. Hai lệnh cần QEMU x86-64 và Python 3 trên máy chủ.
 
 ![sfsh nhận lệnh từ bàn phím PS/2 trong QEMU](docs/sfsh.png)
 
 ## Biên dịch và chạy thử
 
-Trên Debian hoặc Ubuntu x86-64, dùng GNU Make ≥ 4.3, Python ≥ 3.11 và GNU tar. Các lệnh dưới đây cài công cụ cho cả hai ABI và các bài thử.
+Trên Debian hoặc Ubuntu x86-64, dùng GNU Make ≥ 4.3, Python ≥ 3.11 và GNU tar. Các lệnh dưới đây cài công cụ cho cả hai ABI, hai backend native và các bài thử.
 
 ```sh
 sudo apt-get install build-essential binutils linux-libc-dev python3 python3-pil \
@@ -44,10 +49,11 @@ hello.exe
 | `make run` | Chạy PID 1 của bộ thử ELF và PE, truyền serial ra terminal |
 | `make shell` / `make shell-gui` | Chạy `build/shell.img` qua serial hoặc cửa sổ QEMU |
 | `make shell-screenshot` | Gõ lệnh bằng PS/2 qua QMP, lưu `build/sfsh.png` và `build/shell-capture.log` |
+| `make sfrun` | Biên dịch trình chạy native tĩnh với musl |
 | `make -s -j8 test` | Chạy bộ thử gốc và các kiểm tra mở rộng, lưu log trong `build/` |
 | `make screenshot` | Tạo `build/window.png` và `build/capture.log` |
 | `make gui` | Mở cửa sổ QEMU, giữ hình cuối sau khi PID 1 thoát |
-| `make clean` | Xóa `build/`, giữ cache rootfs ngoài `build/` |
+| `make clean` | Xóa `build/` và `sfrun`, giữ cache rootfs ngoài `build/` |
 
 QEMU chạy TCG với `-cpu max`, một CPU, RAM 128 MiB mặc định và 384 MiB khi boot rootfs ngoài. Các đích kiểm thử và chụp ảnh chạy được trên máy không có màn hình. Để dùng `make gui`, `make shell-gui` hoặc `make app-gui`, cần phiên đồ họa và QEMU có GTK hoặc SDL. Trên Ubuntu có thể cài thêm `qemu-system-gui`.
 
@@ -87,6 +93,23 @@ e2fsck -fn state/rootfs.ext4
 `make test-net` chạy `ping -c 1 -W 3 10.0.2.2`, dùng `nslookup` truy vấn bản ghi A `probe.sf.test` trên máy chủ UDP cục bộ và dùng BusyBox `wget` lấy nội dung HTTP ngẫu nhiên từ máy chủ thử. [Chương trình kiểm tra socket](tests/network.c) chạy trong cùng rootfs Alpine, kiểm tra `AF_INET`, `AF_UNIX socketpair`, `poll`, `select` và `epoll`. Hai máy chủ chạy trên host, do [bộ thử](tools/nettest.py) chọn cổng trống và đối chiếu phản hồi.
 
 Đặt `OPTIONS=sf.strace=1` để in từng syscall trả `ENOSYS` kèm PID. Khi PID 1 thoát, SF tổng hợp các số syscall từ 0 đến 511 theo tần suất giảm dần. Ví dụ [Debian](docs/qemu-debian.log) có `[strace] ENOSYS nr=334 count=5`. Đây là `rseq`, glibc có thể chạy tiếp khi thiếu syscall này.
+
+## Chạy native bằng `sfrun`
+
+Trên Linux x86-64, chạy với tài khoản thường. Ví dụ sau dùng cùng archive và ảnh vừa tạo. Trong phiên `/bin/sh`, gõ `pwd`, `id -u`, `echo ok >/share/written` rồi `exit`. [Log chạy các ví dụ với UID 65534](docs/examples.log) ghi lại cả hai lần QEMU khởi động và lần `sfrun` đọc lại `record`.
+
+```sh
+make -j8 sfrun
+mkdir -p share
+./sfrun -r alpine.tar.gz -b "$PWD/share:/share" -w /root -0 -- /bin/sh
+./sfrun --backend ptrace -r alpine.tar.gz -- /bin/sh -c 'uname -a && apk --version'
+./sfrun --backend sigsys --image state/rootfs.ext4 -w /root -- /bin/cat record
+```
+
+- `-r` nhận thư mục, tar hoặc ảnh ext. Tệp trong thư mục được sửa tại chỗ. Tar được giải nén vào thư mục tạm cho mỗi phiên. Dùng `-b host:guest` nhiều lần để chia sẻ đường dẫn. Đích guest là đường dẫn tuyệt đối. Mặc định có `/dev`, `/proc`, `/sys`, `/tmp` và `/etc/resolv.conf` từ host nếu tồn tại.
+- `-w` đặt thư mục làm việc, mặc định `/`. `-0` mô phỏng UID/GID 0 cho guest. Tệp tạo trên bind vẫn thuộc người dùng thật. `uname` và kết nối mạng dùng kernel Linux của host. `sfrun` là lớp tương thích đường dẫn và syscall, không tạo môi trường cách ly bảo mật.
+- `--image` mở ảnh bằng [bộ điều hợp lwext4](host/image.c), không cần mount hay loop device. `sfrun` khóa ảnh, tạo cây tệp riêng dưới `TMPDIR` hoặc `/tmp`, đợi các tiến trình con kết thúc rồi ghi các block thay đổi và `fsync`. Cần đủ chỗ cho cây đã giải nén. Nếu ghi lại lỗi, chương trình trả mã 125 và in đường dẫn chứa dữ liệu cần khôi phục.
+- [Backend ptrace](host/ptrace.c) mặc định dùng `SECCOMP_RET_TRACE` và theo dõi fork, vfork, clone, exec. [Backend SIGSYS](host/sigsys.c) dùng `SECCOMP_RET_TRAP`, stack tín hiệu riêng và [trampoline syscall](host/x86_64.S). Cả hai dùng chung [trình nạp ELF và ld.so](host/loader.c), [bộ dịch đường dẫn](host/path.c) và [bảng syscall amd64](host/syscalls_amd64.c). Guest chạy trực tiếp trên CPU. ELF ngoại kiến trúc bị từ chối với mã 126.
 
 ## Dùng chương trình riêng làm PID 1
 
@@ -151,9 +174,23 @@ make -s -j8 screenshot app-screenshot APP=build/root/bin/window.exe
 
 [Công cụ chuẩn bị rootfs](tools/distros.py) dùng BusyBox tĩnh trên máy hoặc tải gói `busybox-static` bằng APT. Lần đầu, công cụ tải năm archive còn lại, kiểm tra SHA256 và tạo ảnh ext4 cho QEMU. Nếu thiếu nguồn hoặc sai checksum, ma trận báo lỗi. Cache mặc định ở `~/.cache/sf-kernel`, có thể đổi bằng `SF_CACHE`. Lần đo này cache dùng khoảng 1,3 GiB. Cần thêm chỗ trống cho `build/`, các bản sao và cây giải nén tạm. Để kiểm tra lại bước tạo ảnh, dùng cache mới chỉ chứa nguồn hoặc đặt `SF_CACHE` đến thư mục trống có quyền ghi.
 
+### Kiểm tra thêm với Docker export
+
+Khi đã có tar phẳng của container Alpine, chạy `make test-docker-export DOCKER_EXPORT=/đường/dẫn/export.tar` hoặc truyền cùng biến cho `make test`. Có thể tạo tar trên máy có Docker từ `alpine.tar.gz` ở trên.
+
+```sh
+docker import alpine.tar.gz sf-alpine:local
+docker create --network=none --name sf-root sf-alpine:local /bin/sh
+docker export -o export.tar sf-root
+sha256sum export.tar
+make -s -j8 test DOCKER_EXPORT="$PWD/export.tar"
+```
+
+[Docker Engine 27.5.1](docs/docker-source.log) tạo archive đã thử trong máy ảo Linux Alpine. [Log nhập và chạy](docs/docker-export.log) ghi lại cùng SHA256, kiểm tra `/.dockerenv`, đầu ra của bốn lệnh và `e2fsck -fn`. Máy chạy bộ thử chỉ cần tệp đã xuất. Với `docker save` hoặc OCI, cần lấy cây rootfs đã ghép các layer trước. Riêng mẫu Fedora 43 trong ma trận có một layer và được công cụ chuẩn bị tự tách.
+
 ### Bằng chứng kiểm thử
 
-Lần dựng sạch với `make -s -j8 test` đạt **108/108 điểm**. [Log tổng](docs/test.log) ghi lại kết quả từng bộ thử. Ma trận QEMU đạt 24/24 trên BusyBox, Alpine, Debian, Ubuntu, Arch và Fedora.
+Lần chạy `make clean` rồi `make -s -j8 test` với `DOCKER_EXPORT` trỏ tới bản xuất Alpine đã đạt **178/178 điểm**. Trong đó có **175 điểm mặc định** và 3 điểm cho Docker export. [Log tổng](docs/test.log) ghi lại kết quả từng bộ thử. Ma trận đạt 72/72 trên BusyBox, Alpine, Debian, Ubuntu, Arch và Fedora. Hai backend native đều chạy với UID 65534.
 
 | Bộ thử | Số điểm kiểm tra | Bằng chứng |
 | --- | ---: | --- |
@@ -161,8 +198,11 @@ Lần dựng sạch với `make -s -j8 test` đạt **108/108 điểm**. [Log t�
 | `test-shell` và `shell-screenshot` | 16 + 2 | [Serial qua PTY](docs/shell.log), [PS/2 và VGA](docs/shell-capture.log) |
 | `test-storage` | 15 | [ext2/ATA, ext3 và ext4/virtio qua hai lần boot](docs/storage.log) |
 | `test-formats` | 6 | [Thư mục, tar, gzip, xz, zstd, raw](docs/formats.log) |
-| `test-distros` | 24 | [Sáu rootfs, bốn lệnh trên mỗi rootfs](docs/distros.md) |
+| `test-distros`, `test-ptrace`, `test-sigsys` | 24 × 3 | [Sáu rootfs, bốn lệnh trên mỗi cách chạy](docs/distros.md) |
 | `test-net` | 8 | [Socket, DHCP, DNS, ping, HTTP](docs/network.log) |
+| `test-native` | 16 | [UID, bind, tiến trình con, mạng host, ảnh ext4](docs/native.log) |
+| `test-interop` | 3 | [Một ảnh Alpine lần lượt qua ptrace, QEMU và SIGSYS](docs/interop.log) |
+| `test-docker-export` khi đặt `DOCKER_EXPORT` | 3 | [Cùng một bản xuất trên ba cách chạy](docs/docker-export.log) |
 
 Trong 37 điểm kiểm tra gốc, PID 1 dùng musl tĩnh gọi `fork` và `execve` để chạy lần lượt các chương trình ELF và PE. Chương trình Windows cuối cùng ghi `win32` vào `\Device\HarddiskVolume1\Tmp\Shared.txt`. PID 1 đọc lại đúng 5 byte từ `/tmp/shared.txt` trước khi báo thành công.
 
@@ -178,5 +218,6 @@ Trong 37 điểm kiểm tra gốc, PID 1 dùng musl tĩnh gọi `fork` và `exec
 - Các syscall Linux, dịch vụ NT và hàm xuất từ DLL mới bao phủ một phần API. Tệp ELF cần đủ thư viện trong rootfs. Ứng dụng PE cần các DLL và hàm import tương thích. Chưa hỗ trợ PE 32-bit, export chuyển tiếp, SEH đầy đủ hoặc số syscall trực tiếp của từng bản Windows. Tối đa 12 module PE, kể cả EXE.
 - Ma trận kiểm tra việc chạy shell, tiện ích và in phiên bản trình quản lý gói. Cài đặt gói, khởi động toàn bộ dịch vụ hệ thống và `systemd` chưa được kiểm chứng. Kernel chỉ hỗ trợ `mmap` riêng tư, tối đa 64 MiB mỗi lần. Mạng SF hiện dùng IPv4, `AF_UNIX` hỗ trợ cặp socket stream. Kiểm tra DNS và HTTP dùng máy chủ cục bộ.
 - Bộ đọc ext2 của đĩa BIOS giới hạn initramfs ở `(12 + 1024) × 4096 = 4.243.456` byte. FAT32 hỗ trợ tên ngắn 8.3. Giới hạn này của initramfs không áp dụng cho volume rootfs ngoài. Mỗi tệp tmpfs tối đa 64 KiB. Dữ liệu tmpfs và Registry mất khi khởi động lại.
-- SF dùng [lwext4](third_party/lwext4/LICENSE) tại `b2d8fe025940cf4091fc40334aedd64d56034cdc`, tắt journaling và xattr. Ảnh ext4 mới được tạo với `^metadata_csum_seed,^orphan_file`. Bộ thử kiểm tra tắt máy bình thường và `e2fsck -fn`. Độ bền khi mất điện chưa được kiểm tra.
+- SF dùng [lwext4](third_party/lwext4/LICENSE) tại `b2d8fe025940cf4091fc40334aedd64d56034cdc`, tắt journaling và xattr. Ảnh ext4 mới được tạo với `^metadata_csum_seed,^orphan_file`. Bộ thử kiểm tra tắt máy bình thường và `e2fsck -fn`. Độ bền khi mất điện chưa được kiểm tra. Ở chế độ ảnh native, chỉ tệp thường, thư mục và symlink được đưa vào cây tạm. UID/GID giả không thay thế cơ chế phân quyền của host.
+- `sfrun` cần Linux amd64 cho phép seccomp và các syscall `process_vm_readv`/`process_vm_writev`. Backend ptrace cần quyền theo dõi tiến trình con. Backend SIGSYS dành tín hiệu `SIGSYS` cho trình chạy. Trình chạy native nhận ELF và script `#!`, các ví dụ PE chạy trong SF qua QEMU.
 - Tên đường dẫn và khóa Registry phía NT giới hạn ở ASCII. Các callback cửa sổ chạy đồng bộ. `MessageBoxA` vẽ lên framebuffer rồi trả về ngay, chưa có tương tác chuột hoặc bàn phím.

@@ -44,8 +44,15 @@ test: all build/shell.img
 	$(MAKE) -s shell-screenshot
 	$(MAKE) -s test-storage
 	$(MAKE) -s test-formats
+ifneq ($(strip $(DOCKER_EXPORT)),)
+	$(MAKE) -s test-docker-export
+endif
 	$(MAKE) -s test-distros
 	$(MAKE) -s test-net
+	$(MAKE) -s test-ptrace
+	$(MAKE) -s test-sigsys
+	$(MAKE) -s test-native
+	$(MAKE) -s test-interop
 run: all
 	python3 tools/run.py $(QEMU) -display none
 gui: all
@@ -53,7 +60,31 @@ gui: all
 screenshot: all
 	python3 tools/screenshot.py $(MACHINE)
 clean:
-	rm -rf build
+	rm -rf build sfrun
+
+HOSTFLAGS := -D_GNU_SOURCE -Os -Wall -Wextra -Werror -fno-stack-protector -fno-pie \
+             -idirafter /usr/include -idirafter /usr/include/x86_64-linux-gnu
+HOST := $(patsubst %.c,build/%.o,$(wildcard host/*.c)) build/host/x86_64.o
+HOST += $(patsubst $(EXT)/src/%.c,build/host/ext/%.o,$(wildcard $(EXT)/src/*.c))
+build/host/ext/%.o: $(EXT)/src/%.c Makefile
+	@mkdir -p $(@D)
+	musl-gcc -Os -fno-strict-aliasing $(EXTFLAGS) -c $< -o $@
+build/host/image.o: HOSTFLAGS += $(EXTFLAGS)
+build/host/%.o: host/%.c host/sf.h Makefile
+	@mkdir -p $(@D)
+	musl-gcc $(HOSTFLAGS) -c $< -o $@
+build/host/x86_64.o: host/x86_64.S
+	@mkdir -p $(@D)
+	musl-gcc -c $< -o $@
+sfrun: $(HOST)
+	musl-gcc -static -no-pie -Wl,-Ttext-segment=0x30000000 -o $@ $^
+.PHONY: test-ptrace test-sigsys test-native
+test-ptrace: sfrun
+	python3 tools/distros.py ptrace
+test-sigsys: sfrun
+	python3 tools/distros.py sigsys
+test-native: sfrun
+	python3 tools/native.py
 
 .PHONY: shell shell-gui shell-screenshot test-shell test-storage
 shell shell-gui shell-screenshot test-shell test-storage: IMAGE = build/shell.img
@@ -100,16 +131,21 @@ build/boot.bin: build/boot.o
 	ld -m elf_x86_64 -Ttext=0x7c00 --oformat=binary -o $@ $<
 DISK_INPUTS := build/boot.bin build/kernel.bin tools/disk.py tools/fat.py $(wildcard tests/disk/*) tests/disk
 build/shell.img: $(DISK_INPUTS)
-.PHONY: boot boot-image test-formats test-distros test-net
+.PHONY: boot boot-image test-formats test-docker-export test-distros test-net test-interop
 test-formats: $(DISK_INPUTS)
 	python3 tools/formats.py
+test-docker-export: sfrun $(DISK_INPUTS)
+	@test -f "$$DOCKER_EXPORT" || { echo 'DOCKER_EXPORT must name an Alpine docker export tar'; exit 1; }
+	python3 tools/docker_export.py "$$DOCKER_EXPORT"
+test-interop: sfrun $(DISK_INPUTS)
+	python3 tools/interop.py
 test-net: build/nettest $(DISK_INPUTS)
 	python3 tools/nettest.py
 build/nettest: tests/network.c
 	@mkdir -p $(@D)
 	musl-gcc $(ELFFLAGS) $< -o $@
 test-distros: $(DISK_INPUTS)
-	python3 tools/distros.py
+	python3 tools/distros.py qemu
 export CMD OPTIONS ROOTFS
 BOOT_DIR ?= build
 boot boot-image: IMAGE = $(BOOT_DIR)/boot.img
