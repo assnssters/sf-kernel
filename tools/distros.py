@@ -109,7 +109,8 @@ def guest_copy(src,work,uid):
 
 
 def verify(backend,name,result):
-    out=result.stdout
+    # BusyBox enables colored directory names on the Linux console.
+    out=re.sub(r'\x1b\[[0-9;]*m','',result.stdout)
     marker=CASES[name][1]
     version_line=next((line.strip() for line in out.splitlines() if marker in line and not line.startswith('[')),None)
     checks=[r'^Linux .*x86_64',r'^ID="?'+name+r'"?$',r'(^|\s)bin(\s|$)',r'(^|\s)etc(\s|$)']
