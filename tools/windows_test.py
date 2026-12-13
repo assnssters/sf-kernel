@@ -102,6 +102,8 @@ def first_boot(tty):
     shell(tty, 'win11.exe', '[pass] Windows 11', '[pass] Win32 heap', '[pass] inherited handle number',
           '[pass] shared file mapping', '[pass] ELF and PE image paths', '[pass] PDH interval',
           '[pass] NT sections', '[pass] copy-on-write', '[pass] named mappings across processes', '[pass] independent file sections',
+          '[pass] CopyFileEx', '[pass] NT directory', '[pass] NT share modes', '[pass] delete dispositions',
+          '[pass] redirected stdin', '[pass] final DOS',
           'exit=0x12340025', 'IOCTL=42, CPL=3, unload')
     shell(tty, 'win10.exe --exit; test "$?" = 37')
     shell(tty, 'cat /root/Win10.txt', 'Việt Nam 🌏')
@@ -243,6 +245,15 @@ def standalone_cli(work):
         raise RuntimeError(f'standalone EXE: exit={result.returncode}, stdout={result.stdout!r}, '
                            f'stderr={result.stderr[:1024]!r}')
     record(f'run.sh exe without SFOS: stdout={len(result.stdout)}, exit=0, persistent volume=exe.ext4\n')
+    env['WIN_APPS'] = shlex.join(str(Path('build/win', name).resolve()) for name in ('win10.exe', 'sfdevice.sys'))
+    app = Path('build/win/win11.exe').resolve()
+    result = subprocess.run([str(kernel/'run.sh'), 'exe', str(app)], cwd=kernel, input=b'',
+                            capture_output=True, env=env, timeout=90)
+    if (result.returncode or result.stderr or b'[pass] delete dispositions' not in result.stdout or
+            b'[pass] redirected stdin' not in result.stdout or b'IOCTL=42' not in result.stdout):
+        raise RuntimeError(f'standalone win11.exe: exit={result.returncode}, stdout={result.stdout!r}, '
+                           f'stderr={result.stderr[:1024]!r}')
+    record('Standalone win11.exe verified file operations, child redirection and software driver\n')
     record(subprocess.check_output(['e2fsck', '-fn', state/'exe.ext4'], stderr=subprocess.STDOUT,
                                    timeout=60, text=True))
 

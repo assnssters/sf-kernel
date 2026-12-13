@@ -65,12 +65,35 @@ Sign in on the host and open the resource manager. Allow one refresh interval fo
 
 The process list can include `.sfinit`, the Bash sessions and `winmng.exe`. In service mode, compare its PID with `sc.exe query WinMNG`. `OpenProcess` on other processes supports queries and synchronization. Reading another process's memory, modifying it and terminating it through these handles are unsupported.
 
+## File Manager
+
+Sign in and open `http://127.0.0.1:8765/file_manager`. Browse `C:\Apps` for the supplied executable, `C:\Windows\System32` for the runtime DLLs and `C:\Users\root` for the profile. For a persistent working directory, create a folder under `C:\` and open it in Bash under `/Windows`. For example, `C:\SfFiles` appears at `/Windows/SfFiles`.
+
+The [File Manager check](../tools/winmng_files.py) uses the running application's HTTP API. It exercises the following operations on a temporary volume.
+
+| Operation | Evidence |
+| --- | --- |
+| Create, edit, pick, search and rename | UTF-8 text and the name `Đã lưu 🌏.txt` survive a nested copy, a move and a reboot. |
+| Upload and download | A 262,148-byte multipart upload matches the downloaded bytes. The range `65529-131079` returns HTTP 206, the expected `Content-Range` and the exact slice. |
+| Properties | The copied directory contains 262,164 bytes. Total space agrees with the drive listing and free space is positive. |
+| ZIP, TAR and TAR.GZ | Each transfer reports a space estimate and completes at 100%. Python reads the downloaded archive and checks both files. WinMNG extracts the archive and the test compares the files again, then clears the completed transfers. |
+| Recursive deletion | The test removes the source tree after copying it. On the second boot it removes the entire test directory and checks the parent listing. |
+
+`GetFinalPathNameByHandleA/W` normally returns a DOS path beginning with `\\?\`. The supplied WinMNG build compares Rust path prefixes against ordinary drive letters when looking up disk space. SF returns ordinary DOS paths for this call when the flags are zero and the executable basename is `winmng.exe` (case-insensitive). Renaming the executable disables this adjustment. Explicit NT, GUID and volume-relative queries retain their requested formats.
+
+The [NT file tests](../tests/winfiles.c) also exercise `CopyFileEx` callbacks, sharing conflicts, delete-on-close and directory handles. `NtQueryDirectoryFile` supports synchronous, unfiltered scans with classes 1, 2, 3 and 37. Relative `NtOpenFile` calls can reopen the parent using an empty name. `OBJ_DONT_REPARSE` rejects traversal through links and `FILE_OPEN_REPARSE_POINT` opens the final link itself. This lets recursive deletion remove a link while preserving its target. SF paths are limited to 191 UTF-8 bytes internally. Case folding applies to ASCII letters.
+
 ## Reproducing the check
 
 ```sh
 make -j8 test-services
+make -j8 test-storage
+make -j8 test-policy
+make -j8 test-windows SFOS_FS=../sfos/build/sfos.ext4
 make -j8 test-winmng WINMNG=/path/to/winmng.exe SFOS_FS=../sfos/build/sfos.ext4
 ```
+
+You can also use `WINMNG=./winmng.exe ./test-qemu.sh all` to run the complete suite. The script accepts an `SFOS_FS` path to a raw image or an `.ext4.gz` archive. The public CI jobs exercise the MinGW tests. The WinMNG check runs locally when you provide the executable.
 
 `test-services` uses a [MinGW service and controller](../tests/services.c) and a temporary ext4 volume. The `core` CI job runs it without WinMNG. Six boots cover access rights, ANSI and Unicode calls, enumeration, control delivery, abnormal exits, timeouts, [policy inheritance](policy.md) and deletion. The automatic startup test fills all 16 registrations and checks shutdown and stop notifications. After unmount, `debugfs` checks the file written by the shutdown handler and the mapped bytes left by a service that timed out. The startup timeout test checks mapped writes again on a fresh file. Logs are in `build/services-*.log`.
 
@@ -80,4 +103,4 @@ Both boots exercise the console listener, Ctrl+C, service restarts, HTTP respons
 
 SFOS maps `C:\Users\root` to `/root`, so WinMNG can reuse `/root/.winmng` on existing volumes. The system DLLs are available at `C:\Windows\System32` and the legacy `C:\System32`. Both paths resolve to `/Windows/System32`. `C:\Program Files`, `C:\ProgramData` and the profile's `AppData` directories are writable on the guest volume.
 
-The WinMNG 2 release with SHA-256 `20fa0afd3e33a04e25c29b0e46a9f999cccbfe59cf6a610ca3ce301da09eca25` resolved 288 of 288 distinct imports. Requests to `/` before login returned 303 to `/login`. The login page returned 1,816 bytes and the authenticated dashboard returned 58,097 bytes with HTTP 200. Both boots showed six processes, including `winmng.exe` at PID 6 in Bash and PID 2 after automatic startup. PIDs and rates can vary. Remote desktop, sound capture and other dashboard actions remain unverified.
+The WinMNG 2 release with SHA-256 `20fa0afd3e33a04e25c29b0e46a9f999cccbfe59cf6a610ca3ce301da09eca25` resolved 288 of 288 distinct imports. Requests to `/` before login returned 303 to `/login`. The login page returned 1,816 bytes. The authenticated dashboard returned 58,097 bytes and File Manager returned 105,099 bytes, both with HTTP 200. Both boots showed six processes, including `winmng.exe` at PID 6 in Bash and PID 2 after automatic startup. PIDs and rates can vary. Remote desktop, sound capture and other dashboard actions remain unverified.

@@ -38,11 +38,22 @@ static void normalize(char *path) {
     *end=0;
 }
 
-static int translate(const char *name,char *out,bool follow) {
+int win_open_path(const char *name,char *out,const Node *parent,unsigned mode) {
     char buf[PATH_MAX];
-    if (!name || !*name || !strcopy(buf,PATH_MAX,name)) return -E_INVAL;
+    if (!name || (!*name && !parent) || !strcopy(buf,PATH_MAX,name)) return -E_INVAL;
     for (char *q=buf;*q;q++) if (*q=='\\') *q='/';
     char *p=buf;
+    const char *root="/", *base=current->cwd;
+    if (parent) {
+        /* NT relative opens use the live directory object, including after a
+         * rename. An empty name opens the same entry with new access rights. */
+        if (!*parent->path || lookup(parent->path,false)!=parent) return -E_NOENT;
+        if (!*p) { strcopy(out,PATH_MAX,parent->path); return 0; }
+        if (parent->kind!=DIRECTORY) return -E_NOTDIR;
+        if (*p=='/' || p[1]==':') return -E_INVAL;
+        root=base=parent->path;
+        goto components;
+    }
     bool extended=starts(p,"/?" "?/") || starts(p,"//?/") || starts(p,"//./");
     if (extended) p+=4;
     if (iequal(p,"/Device/Null") || iequal(p,"NUL")) { strcopy(out,PATH_MAX,"/dev/null"); return 0; }
@@ -50,7 +61,6 @@ static int translate(const char *name,char *out,bool follow) {
         strcopy(out,PATH_MAX,"/dev/console"); return 0;
     }
     if (!*p) return -E_INVAL;
-    const char *root="/", *base=current->cwd;
     if (extended && device(p,SF_VOLUME)) {
         p+=strlen(SF_VOLUME); root=base="/Windows";
     } else if (device(p,"/Device/HarddiskVolume1")) {
@@ -69,6 +79,7 @@ static int translate(const char *name,char *out,bool follow) {
         if (*p=='/') base=root;
     }
     if (equal(base,root)) normalize(p);
+components:
     strcopy(out,PATH_MAX,base);
     while (*p) {
         while (*p=='/') ++p;
@@ -78,6 +89,7 @@ static int translate(const char *name,char *out,bool follow) {
         if (!*part || equal(part,".")) continue;
         size_t n=strlen(out);
         if (equal(part,"..")) {
+            if (parent) return -E_INVAL;
             while (n>strlen(root) && out[--n]!='/') {}
             out[n]=0; continue;
         }
@@ -87,22 +99,26 @@ static int translate(const char *name,char *out,bool follow) {
         strcopy(full,sizeof(full),out);
         if (n!=1) full[n]='/';
         strcopy(full+pos,PATH_MAX-pos,part);
-        if (iequal(full,"/tmp")) strcopy(full,sizeof(full),"/tmp");
+        if ((mode&WIN_FOLD) && iequal(full,"/tmp")) strcopy(full,sizeof(full),"/tmp");
         Node *node=lookup(full,false);
-        if (!node) node=lookup(full,true);
-        if (!node && volume_case(out,part,actual)) {
+        if (!node && (mode&WIN_FOLD)) node=lookup(full,true);
+        if (!node && (mode&WIN_FOLD) && volume_case(out,part,actual)) {
             strcopy(full+pos,PATH_MAX-pos,actual);
             node=lookup(full,false);
         }
-        if (follow && node && node->kind==SYMLINK) {
+        if (node && node->kind==SYMLINK && !(mode&WIN_LEXICAL) && (*p || !(mode&WIN_OPEN_LINK))) {
+            if (mode&WIN_NO_REPARSE) return -E_OPNOTSUPP;
             int rc=resolve_path("/",node->path,out,true);
             if (rc) return rc;
-        } else strcopy(out,PATH_MAX,node?node->path:full);
+        } else {
+            if (parent && *p && (!node || node->kind!=DIRECTORY)) return node?-E_NOTDIR:-E_NOENT;
+            strcopy(out,PATH_MAX,node?node->path:full);
+        }
     }
     return 0;
 }
-int win_path(const char *name,char *out) { return translate(name,out,true); }
+int win_path(const char *name,char *out) { return win_open_path(name,out,NULL,WIN_FOLD); }
 int win_full_path(const char *name,char *out) {
     char path[PATH_MAX];
-    return translate(name,path,false) || !dos_path(path,out) ? -E_INVAL : 0;
+    return win_open_path(name,path,NULL,WIN_FOLD|WIN_LEXICAL) || !dos_path(path,out) ? -E_INVAL : 0;
 }

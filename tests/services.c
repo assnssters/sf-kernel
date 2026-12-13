@@ -245,6 +245,11 @@ int main(int argc,char **argv) {
         ERROR_IS(create(m,"Blocked",SERVICE_DEMAND_START,COMMAND),ERROR_ACCESS_DENIED);
         HANDLE db=CreateFileW(L"C:\\Windows\\System32\\config\\SFServices",GENERIC_WRITE,0,NULL,OPEN_EXISTING,0,NULL);
         CHECK(db==INVALID_HANDLE_VALUE && GetLastError()==ERROR_ACCESS_DENIED);
+        db=CreateFileW(L"C:\\System32\\config\\SFServices",DELETE,FILE_SHARE_DELETE,NULL,OPEN_EXISTING,0,NULL);
+        FILE_DISPOSITION_INFO remove={TRUE};
+        CHECK(db!=INVALID_HANDLE_VALUE);
+        ERROR_IS(SetFileInformationByHandle(db,FileDispositionInfo,&remove,sizeof(remove)),ERROR_ACCESS_DENIED);
+        CHECK(CloseHandle(db));
         CHECK(CloseServiceHandle(h));
         puts("[pass] service-control denies mutation with full handle rights");
     } else if (!strcmp(argv[1],"removed")) {

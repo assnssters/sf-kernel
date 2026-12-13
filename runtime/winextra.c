@@ -6,6 +6,7 @@ IMPORT LONG SfStats(void *,ULONG_PTR);
 IMPORT LONG SfSnapshot(ULONG_PTR,ULONG_PTR,void *);
 IMPORT LONG NtQueryInformationProcess(HANDLE,DWORD,void *,DWORD,DWORD *);
 IMPORT LONG NtCancelIoFileEx(HANDLE,void *,Io *);
+IMPORT LONG NtQueryDirectoryFile(HANDLE,HANDLE,void *,void *,Io *,void *,DWORD,DWORD,BOOLEAN,void *,BOOLEAN);
 
 static BOOL unsupported(void) { SetLastError(ERROR_NOT_SUPPORTED); return FALSE; }
 EXPORT DWORD WINAPI GetProcessId(HANDLE h) {
@@ -147,35 +148,83 @@ EXPORT BOOL WINAPI CreateHardLinkW(LPCWSTR to,LPCWSTR from,LPSECURITY_ATTRIBUTES
     char src[PATH_CAP],dst[PATH_CAP];
     return !sa && narrow(from,src) && narrow(to,dst) && success(SfPath(SF_LINK,src,(ULONG_PTR)dst,0));
 }
-EXPORT BOOL WINAPI CopyFileExW(LPCWSTR from,LPCWSTR to,LPPROGRESS_ROUTINE cb,LPVOID data,LPBOOL cancel,DWORD flags) {
-    (void)data;
-    if (cb || (flags&~COPY_FILE_FAIL_IF_EXISTS)) return unsupported();
-    if (cancel && *cancel) { SetLastError(ERROR_REQUEST_ABORTED); return FALSE; }
-    return CopyFileW(from,to,flags&COPY_FILE_FAIL_IF_EXISTS);
+EXPORT BOOLEAN WINAPI CreateSymbolicLinkA(LPCSTR link,LPCSTR target,DWORD flags) {
+    if (flags&~(SYMBOLIC_LINK_FLAG_DIRECTORY|SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE)) {
+        SetLastError(ERROR_INVALID_PARAMETER); return FALSE;
+    }
+    return success(SfPath(SF_SYMLINK,link,(ULONG_PTR)target,flags));
+}
+EXPORT BOOLEAN WINAPI CreateSymbolicLinkW(LPCWSTR link,LPCWSTR target,DWORD flags) {
+    char src[PATH_CAP],dst[PATH_CAP];
+    return narrow(link,src) && narrow(target,dst) && CreateSymbolicLinkA(src,dst,flags);
+}
+/* WinMNG 2 compares Rust's canonical paths with the DOS drive returned by
+ * GetVolumePathNamesForVolumeNameW. Rust treats verbatim and DOS drives as
+ * distinct prefixes. Keep this compatibility fix local to that application. */
+static BOOL legacy_dos_paths(void) {
+    WCHAR image[PATH_CAP];
+    DWORD n=GetModuleFileNameW(NULL,image,PATH_CAP);
+    if (!n || n>=PATH_CAP) return FALSE;
+    while (n && image[n-1]!='\\') --n;
+    return CompareStringOrdinal(image+n,-1,L"winmng.exe",-1,TRUE)==CSTR_EQUAL;
+}
+static DWORD final_path(HANDLE h,void *dst,DWORD size,DWORD flags,BOOL wide) {
+    char path[PATH_CAP];
+    DWORD volume_type=flags&~FILE_NAME_OPENED;
+    if (volume_type!=VOLUME_NAME_DOS && volume_type!=VOLUME_NAME_GUID &&
+        volume_type!=VOLUME_NAME_NT && volume_type!=VOLUME_NAME_NONE) {
+        SetLastError(ERROR_INVALID_PARAMETER); return 0;
+    }
+    if (!success(SfPath(SF_REALPATH,h,(ULONG_PTR)path,0))) return 0;
+    const char *prefix="\\\\?\\",*suffix=path+2;
+    if (volume_type==VOLUME_NAME_NONE) return copy_text(suffix,dst,size,wide);
+    if (volume_type==VOLUME_NAME_GUID) {
+        if (path[0]!='C') { SetLastError(ERROR_PATH_NOT_FOUND); return 0; }
+        prefix="\\\\?\\" SF_VOLUME;
+    } else if (volume_type==VOLUME_NAME_NT) {
+        prefix=path[0]=='C'?"\\Device\\HarddiskVolume2":"\\Device\\HarddiskVolume1";
+    } else {
+        if (!flags && legacy_dos_paths()) return copy_text(path,dst,size,wide);
+        suffix=path;
+    }
+    char name[PATH_CAP+sizeof("\\\\?\\" SF_VOLUME)];
+    DWORD n=copy_text(prefix,name,sizeof(name),FALSE);
+    copy_text(suffix,name+n,sizeof(name)-n,FALSE);
+    return copy_text(name,dst,size,wide);
 }
 EXPORT DWORD WINAPI GetFinalPathNameByHandleW(HANDLE h,LPWSTR dst,DWORD size,DWORD flags) {
-    char path[PATH_CAP+4]="\\\\?\\";
-    if ((flags&~FILE_NAME_OPENED) || !success(SfPath(SF_REALPATH,h,(ULONG_PTR)(path+4),0))) return 0;
-    return copy_text(path,dst,size,TRUE);
+    return final_path(h,dst,size,flags,TRUE);
+}
+EXPORT DWORD WINAPI GetFinalPathNameByHandleA(HANDLE h,LPSTR dst,DWORD size,DWORD flags) {
+    return final_path(h,dst,size,flags,FALSE);
 }
 EXPORT BOOL WINAPI GetFileInformationByHandleEx(HANDLE h,FILE_INFO_BY_HANDLE_CLASS cls,LPVOID data,DWORD n) {
+    Io io;
+    if (!data) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    if (cls==FileStandardInfo) return success(NtQueryInformationFile(h,&io,data,n,5));
+    if (cls==FileIdBothDirectoryInfo || cls==FileIdBothDirectoryRestartInfo ||
+        cls==FileFullDirectoryInfo || cls==FileFullDirectoryRestartInfo) {
+        BOOL full=cls==FileFullDirectoryInfo || cls==FileFullDirectoryRestartInfo;
+        BOOLEAN restart=cls==FileIdBothDirectoryRestartInfo || cls==FileFullDirectoryRestartInfo;
+        return success(NtQueryDirectoryFile(h,NULL,NULL,NULL,&io,data,n,full?2:37,FALSE,NULL,restart));
+    }
     SfInfo f;
-    if (!data || !handle_info(h,&f)) return FALSE;
-    if (cls==FileStandardInfo && n>=sizeof(FILE_STANDARD_INFO)) {
-        *(FILE_STANDARD_INFO *)data=(FILE_STANDARD_INFO){.AllocationSize.QuadPart=(f.bytes+4095)&~4095ull,
-            .EndOfFile.QuadPart=f.bytes,.NumberOfLinks=f.links,.Directory=!!(f.attributes&16)};
-    } else if (cls==FileBasicInfo && n>=sizeof(FILE_BASIC_INFO)) {
+    if (!handle_info(h,&f)) return FALSE;
+    if (cls==FileBasicInfo && n>=sizeof(FILE_BASIC_INFO)) {
         FILE_BASIC_INFO *p=data;
         p->CreationTime.QuadPart=p->ChangeTime.QuadPart=p->LastWriteTime.QuadPart=(f.modified+11644473600ull)*10000000;
         p->LastAccessTime.QuadPart=(f.access+11644473600ull)*10000000; p->FileAttributes=f.attributes;
     } else if (cls==FileAttributeTagInfo && n>=sizeof(FILE_ATTRIBUTE_TAG_INFO)) {
-        *(FILE_ATTRIBUTE_TAG_INFO *)data=(FILE_ATTRIBUTE_TAG_INFO){f.attributes,0};
+        DWORD tag=f.attributes&FILE_ATTRIBUTE_REPARSE_POINT?IO_REPARSE_TAG_SYMLINK:0;
+        *(FILE_ATTRIBUTE_TAG_INFO *)data=(FILE_ATTRIBUTE_TAG_INFO){f.attributes,tag};
     } else return unsupported();
     return TRUE;
 }
 EXPORT BOOL WINAPI SetFileInformationByHandle(HANDLE h,FILE_INFO_BY_HANDLE_CLASS cls,LPVOID data,DWORD n) {
     Io io;
-    if (cls==FileEndOfFileInfo && n>=8) return success(NtSetInformationFile(h,&io,data,8,20));
+    if (cls==FileEndOfFileInfo) return success(NtSetInformationFile(h,&io,data,n,20));
+    if (cls==FileDispositionInfo || cls==FileDispositionInfoEx)
+        return success(NtSetInformationFile(h,&io,data,n,cls==FileDispositionInfo?13:64));
     return unsupported();
 }
 EXPORT DWORD WINAPI ExpandEnvironmentStringsW(LPCWSTR src,LPWSTR out,DWORD size) {

@@ -49,6 +49,15 @@ static int mapping_child(HANDLE inherited,int enforce) {
     OVERLAPPED at={.Offset=4096};
     char result; DWORD n;
     CHECK(ReadFile(tmp,&result,1,&n,&at) && n==1 && result=='T' && CloseHandle(tmp));
+    char value[16];
+    CHECK(GetEnvironmentVariableA("SF_DELETE",value,sizeof(value)));
+    HANDLE target=(HANDLE)(ULONG_PTR)atoi(value);
+    FILE_DISPOSITION_INFO remove={TRUE};
+    BOOL marked=SetFileInformationByHandle(target,FileDispositionInfo,&remove,sizeof(remove));
+    CHECK(enforce?!marked && GetLastError()==ERROR_ACCESS_DENIED:marked);
+    HANDLE scratch_file=CreateFileA("Z:/tmp/mapped.bin",DELETE,0,NULL,OPEN_EXISTING,0,NULL);
+    CHECK(scratch_file!=INVALID_HANDLE_VALUE && SetFileInformationByHandle(scratch_file,FileDispositionInfo,&remove,sizeof(remove)));
+    CHECK(CloseHandle(scratch_file) && GetFileAttributesA("Z:/tmp/mapped.bin")==INVALID_FILE_ATTRIBUTES);
     return 0;
 }
 static int mapping_parent(int enforce) {
@@ -62,12 +71,17 @@ static int mapping_parent(int enforce) {
     WCHAR blocked[]=L"policy.exe enforce";
     char handle[16];
     CHECK(snprintf(handle,sizeof(handle),"%u",(unsigned)(ULONG_PTR)section)>0 && SetEnvironmentVariableA("SF_SECTION",handle));
+    HANDLE target=CreateFileA("Z:/delete.bin",GENERIC_WRITE|DELETE,FILE_SHARE_DELETE,&sa,CREATE_ALWAYS,0,NULL);
+    CHECK(target!=INVALID_HANDLE_VALUE && WriteFile(target,"keep",4,&n,NULL) && n==4);
+    CHECK(snprintf(handle,sizeof(handle),"%u",(unsigned)(ULONG_PTR)target)>0 && SetEnvironmentVariableA("SF_DELETE",handle));
     STARTUPINFOW si={.cb=sizeof(si)};
     PROCESS_INFORMATION pi;
     CHECK(CreateProcessW(L"C:\\Apps\\policy.exe",enforce?blocked:command,NULL,NULL,TRUE,0,NULL,NULL,&si,&pi));
     CHECK(WaitForSingleObject(pi.hProcess,5000)==WAIT_OBJECT_0 && GetExitCodeProcess(pi.hProcess,&n) && !n);
     const char *view=MapViewOfFile(section,FILE_MAP_READ,0,0,0);
     CHECK(view && *view==(enforce?'P':'A'));
+    CHECK(CloseHandle(target) && (GetFileAttributesA("Z:/delete.bin")!=INVALID_FILE_ATTRIBUTES)==enforce);
+    puts("[pass] inherited DELETE handle obeys disk policy, tmpfs deletion allowed");
     puts("[pass] disk policy on inherited and named sections, private copies, RAM and tmpfs");
     return 0;
 }

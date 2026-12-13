@@ -18,6 +18,7 @@ from urllib.parse import urlencode
 from urllib.request import build_opener, HTTPCookieProcessor, ProxyHandler
 
 from serial import Serial
+from winmng_files import files
 
 
 def fetch(port, path):
@@ -91,6 +92,7 @@ def dashboard(port, password, service_pid=None):
           f"CPU {metrics['cpu']['percent']}% at {metrics['cpu']['freq_current']} MHz, "
           f"C:\\ ext4 {metrics['disk']['total_gb']} GiB, "
           f"sf0 RX {nic['recv_kbps']} TX {nic['sent_kbps']} kbps", flush=True)
+    files(browser, base, service_pid is not None)
     with browser.open(base+'/logout', timeout=10) as response:
         if response.url != base+'/login':
             raise RuntimeError('WinMNG logout did not return to the login page')
@@ -222,4 +224,4 @@ def boot(app, reboot, password):
 if __name__ == '__main__':
     with tempfile.TemporaryDirectory(dir='build') as temp:
         run(Path(temp).resolve(), Path(sys.argv[1]).resolve(strict=True), Path(sys.argv[2]).resolve(strict=True))
-    print('WinMNG console, SCM restart, auto-start, login, resources, processes, logout, shutdown, persistence and deletion verified')
+    print('WinMNG console, SCM restart, auto-start, login, resources, processes, files, logout, shutdown, persistence and deletion verified')

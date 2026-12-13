@@ -217,6 +217,13 @@ EXPORT DWORD WINAPI FormatMessageW(DWORD flags,LPCVOID src,DWORD id,DWORD lang,L
     case ERROR_ACCESS_DENIED: msg=L"Access is denied.\r\n"; break;
     case ERROR_INVALID_HANDLE: msg=L"The handle is invalid.\r\n"; break;
     case ERROR_LOCK_VIOLATION: msg=L"The file range is locked.\r\n"; break;
+    case ERROR_NO_MORE_FILES: msg=L"There are no more files.\r\n"; break;
+    case ERROR_NOT_SUPPORTED: msg=L"The request is not supported.\r\n"; break;
+    case ERROR_REQUEST_ABORTED: msg=L"The request was aborted.\r\n"; break;
+    case ERROR_SHARING_VIOLATION: msg=L"The file is in use by another process.\r\n"; break;
+    case ERROR_DIRECTORY: msg=L"The directory name is invalid.\r\n"; break;
+    case ERROR_DIR_NOT_EMPTY: msg=L"The directory is not empty.\r\n"; break;
+    case ERROR_FILE_EXISTS: msg=L"The file exists.\r\n"; break;
     case ERROR_INVALID_PARAMETER: msg=L"The parameter is incorrect.\r\n"; break;
     case ERROR_HANDLE_EOF: msg=L"Reached the end of the file.\r\n"; break;
     case ERROR_ALREADY_EXISTS: msg=L"Cannot create a file when that file already exists.\r\n"; break;

@@ -33,7 +33,12 @@ with tempfile.TemporaryDirectory(dir='build') as tmp:
         boot(mode,f'/policy {mode}','audit' if mode=='audit' else 'enforce',rules,['[pass] ELF','[pass] PE'])
     for mode,expected in [('audit',b'A'),('enforce',b'P')]:
         boot(f'mapping-{mode}',f'/producer.exe produce-{mode}',mode,{'/Windows/Apps/policy.exe':['disk-write']},
-             ['[pass] disk policy on inherited and named sections'])
+             ['[pass] disk policy on inherited and named sections', '[pass] inherited DELETE handle'])
         if subprocess.check_output(['debugfs','-R','cat /mapped.bin',work/'boot/rootfs.ext4'])!=expected:
             raise SystemExit(f'Unexpected mapped file contents in {mode} mode')
+        listing=subprocess.check_output(['debugfs','-R','ls -p /',work/'boot/rootfs.ext4'])
+        if (b'/delete.bin/' in listing)!=(mode=='enforce'):
+            raise SystemExit(f'Unexpected delete disposition in {mode} mode')
+        if mode=='enforce' and subprocess.check_output(['debugfs','-R','cat /delete.bin',work/'boot/rootfs.ext4'])!=b'keep':
+            raise SystemExit('Inherited DELETE changed the file contents in enforce mode')
 print('Both ABIs verified in audit and enforce modes')

@@ -10,7 +10,10 @@ enum Status {
     NOT_FOUND=0xc0000034, EXISTS=0xc0000035, END_OF_FILE=0xc0000011, UNSUPPORTED=0xc0000002,
     NAME_EXISTS=0x40000000, TYPE_MISMATCH=0xc0000024, ADDRESS_CONFLICT=0xc0000018,
     NOT_MAPPED=0xc0000019, INVALID_VIEW_SIZE=0xc000001f, SECTION_TOO_BIG=0xc0000040,
-    EMPTY_FILE=0xc000011e, MAPPED_ALIGNMENT=0xc0000220, USER_MAPPED_FILE=0xc0000243
+    EMPTY_FILE=0xc000011e, MAPPED_ALIGNMENT=0xc0000220, USER_MAPPED_FILE=0xc0000243,
+    NO_MORE_FILES=0x80000006, DELETE_PENDING=0xc0000056, DIR_NOT_EMPTY=0xc0000101,
+    NOT_DIRECTORY=0xc0000103, IS_DIRECTORY=0xc00000ba, REPARSE_ENCOUNTERED=0xc000050b,
+    SHARING_VIOLATION=0xc0000043
 };
 typedef struct { u16 length, maximum; u32 pad; u64 buffer; } Unicode;
 typedef struct { u64 size, root, name, flags, security, qos; } Attributes;
@@ -23,6 +26,10 @@ enum { PROCESS_QUERY=0x400, PROCESS_LIMITED=0x1000, SYNCHRONIZE=0x100000, PROCES
 enum { SECTION_QUERY=1, SECTION_WRITE=2, SECTION_READ=4, SECTION_ALL=0xf001f,
        SEC_FILE=0x800000, SEC_COMMIT=0x8000000, VIEW_ALIGN=65536 };
 enum { PAGE_NONE=1, PAGE_READ=2, PAGE_WRITE=4, PAGE_COPY=8 };
+enum { FILE_READ=1, FILE_WRITE=2, FILE_APPEND=4, FILE_EXECUTE=0x20, FILE_WRITE_ATTRIBUTES=0x100, DELETE_ACCESS=0x10000,
+       FILE_DIRECTORY=1, FILE_NON_DIRECTORY=0x40, FILE_DELETE_ON_CLOSE=0x1000, FILE_OPEN_LINK=0x200000,
+       FILE_DISPOSITION=13, FILE_DISPOSITION_EX=64 };
+enum { SHARE_READ=1, SHARE_WRITE=2, SHARE_DELETE=4, SHARE_ALL=7 };
 static u32 publish(int index, u64 ptr) {
     if (index < 0) return NO_MEMORY;
     u64 h = handle(index);
@@ -51,46 +58,116 @@ bool nt_unicode(u64 ptr, char *out, size_t n) {
     out[used]=0;
     return true;
 }
-static bool file_path(u64 ptr, char *out,bool *inherit) {
+static u32 file_access(u32 access) {
+    u32 mask=access&0x0fffffff;
+    if (access&0x80000000) mask|=0x120089;
+    if (access&0x40000000) mask|=0x120116;
+    if (access&0x20000000) mask|=0x1200a0;
+    if (access&0x10000000) mask|=0x1f01ff;
+    return mask;
+}
+/* Share reservations belong to the original open, even after a reduced-rights
+ * duplicate outlives it. An open for attributes alone reserves no access.
+ * A section must not prevent an already accepted disposition from committing. */
+static u32 check_sharing(const Node *node,unsigned requested,unsigned allowed,bool section) {
+    if ((!section && !requested) || (node->kind!=REGULAR && node->kind!=TMPFILE &&
+                                    node->kind!=DIRECTORY && node->kind!=SYMLINK)) return SUCCESS;
+    for (unsigned i=0;i<MAX_TASK;i++) {
+        Task *t=task_at(i);
+        if (!t || !t->files) continue;
+        for (unsigned j=0;j<MAX_FD;j++) {
+            Object *o=t->files->slot[j];
+            if (!o || o->type!=FILE_OBJ || !o->share_access || !same_file(node,o->node)) continue;
+            if (section && (o->delete_on_close || o->posix_delete || o->node->delete_pending)) return DELETE_PENDING;
+            if ((requested&~o->share_allowed) || (o->share_access&~allowed)) return SHARING_VIOLATION;
+        }
+    }
+    return SUCCESS;
+}
+static u32 deletion_status(Node *node,bool ignore_readonly) {
+    int rc=vfs_can_delete(node,ignore_readonly);
+    return !rc?SUCCESS:rc==-E_NOTEMPTY?DIR_NOT_EMPTY:rc==-E_BUSY?USER_MAPPED_FILE:
+           rc==-E_NOENT?NOT_FOUND:DENIED;
+}
+static u32 file_path(u64 ptr,char *out,bool *inherit,u32 options) {
     Attributes attr;
     char buf[PATH_MAX];
-    if (!copyin(&attr,ptr,sizeof(attr)) || (u32)attr.size < sizeof(attr) || attr.root ||
-        !nt_unicode(attr.name,buf,sizeof(buf))) return false;
+    if (!copyin(&attr,ptr,sizeof(attr)) || (u32)attr.size < sizeof(attr) ||
+        !nt_unicode(attr.name,buf,sizeof(buf))) return INVALID_PARAMETER;
     *inherit=attr.flags&2;
-    return !win_path(buf,out);
+    Object *root=object(slot(attr.root),FILE_OBJ);
+    if (attr.root && !root) return INVALID_HANDLE;
+    unsigned mode=attr.flags&0x40?WIN_FOLD:0;
+    if (options&FILE_OPEN_LINK) mode|=WIN_OPEN_LINK;
+    if (attr.flags&0x1000) mode|=WIN_NO_REPARSE;
+    int rc=win_open_path(buf,out,root?root->node:NULL,mode);
+    return !rc?SUCCESS:rc==-E_NOENT?NOT_FOUND:rc==-E_NOTDIR?NOT_DIRECTORY:
+           rc==-E_OPNOTSUPP?REPARSE_ENCOUNTERED:INVALID_PARAMETER;
 }
 static u32 create_file(u64 *a) {
     char path[PATH_MAX];
     bool inherit;
-    if (!file_path(a[2],path,&inherit)) return INVALID_PARAMETER;
+    u32 options=a[8],access=file_access(a[1]);
+    u32 status=file_path(a[2],path,&inherit,options);
+    if (status) return status;
     if (!vm_check(current->vm,a[0],8,RW) || !vm_check(current->vm,a[3],16,RW)) return FAULT;
     if (iequal(path,"/Device/Afd/Mio")) {
         IoStatus io={SUCCESS,1}; copyout(a[3],&io,sizeof(io));
         return publish(install(AFD_OBJ,0),a[0]);
     }
     unsigned disposition = (u32)a[7];
-    bool write = a[1] & 0x40000006, read = a[1] & 0x80000001;
+    bool write=access&(FILE_WRITE|FILE_APPEND),read=access&FILE_READ;
     unsigned flags = write ? (read ? 2 : 1) : 0;
-    if (disposition > 5) return INVALID_PARAMETER;
+    if (disposition>5 || ((u32)a[6]&~SHARE_ALL) || ((options&FILE_DIRECTORY) && (options&FILE_NON_DIRECTORY)))
+        return INVALID_PARAMETER;
+    bool on_close=options&FILE_DELETE_ON_CLOSE;
+    if (on_close && !(access&DELETE_ACCESS)) return DENIED;
     if (disposition != 1 && disposition != 4) flags |= 64;
     if (disposition == 2) flags |= 128;
     if (disposition == 0 || disposition >= 4) flags |= 512;
-    bool exists = lookup(path,true) != NULL;
-    int fd = open_file(path,flags,true);
+    Node *existing=lookup(path,false);
+    if (existing && existing->delete_pending) return DELETE_PENDING;
+    if (options&FILE_DIRECTORY) {
+        if (!existing && (flags&64)) return UNSUPPORTED;
+        if (existing && existing->kind!=DIRECTORY) return NOT_DIRECTORY;
+    }
+    if (existing && existing->kind==DIRECTORY && ((options&FILE_NON_DIRECTORY) || (flags&512))) return IS_DIRECTORY;
+    if (existing && existing->kind==SYMLINK && (write || (flags&512))) return DENIED;
+    if (existing && write && !(existing->mode&0222) && existing->kind==REGULAR) return DENIED;
+    if ((flags&512) && !(access&FILE_WRITE)) return DENIED;
+    unsigned requested=(access&(FILE_READ|FILE_EXECUTE)?SHARE_READ:0) | (write?SHARE_WRITE:0) |
+                       (access&DELETE_ACCESS?SHARE_DELETE:0);
+    if (existing && disposition==2) return EXISTS;
+    if (existing && (status=check_sharing(existing,requested,a[6],false))) return status;
+    if (existing && on_close && (status=deletion_status(existing,false))) return status;
+    int fd = open_file(path,flags,false);
     if (fd < 0) return fd == -E_NOENT ? NOT_FOUND : fd == -E_EXIST ? EXISTS : fd == -E_BUSY ? USER_MAPPED_FILE : DENIED;
     current->files->handle_flags[fd]=inherit;
-    IoStatus io = {SUCCESS,exists ? 1 : 2};
+    current->files->access[fd]=access;
+    Object *file=object(fd,FILE_OBJ);
+    file->nt_open=true;
+    file->share_access=requested; file->share_allowed=a[6];
+    file->delete_on_close=on_close;
+    IoStatus io = {SUCCESS,existing ? 1 : 2};
     copyout(a[3],&io,sizeof(io));
     return publish(fd,a[0]);
 }
 static u32 io_file(u64 *a, bool write) {
     int fd = slot(a[0]);
-    if (!object(fd,FILE_OBJ) && !object(fd,PIPE_OBJ)) return INVALID_HANDLE;
+    Object *file=object(fd,FILE_OBJ);
+    if (!file && !object(fd,PIPE_OBJ)) return INVALID_HANDLE;
+    u32 access=current->files->access[fd];
+    if (file && (file->node->kind==SYMLINK || (file->nt_open &&
+        !(access&(write?FILE_WRITE|FILE_APPEND:FILE_READ))))) return DENIED;
     if (!vm_check(current->vm,a[4],16,RW)) return FAULT;
     u64 offset = 0, *at = NULL;
     if (a[7]) {
         if (!copyin(&offset,a[7],8)) return FAULT;
         if (offset != (u64)-2) at = &offset;
+    }
+    if (write && file && (offset==UINT64_MAX || (file->nt_open && !(access&FILE_WRITE)))) {
+        if (at) offset=file->node->size;
+        else file->pos=file->node->size;
     }
     i64 len = write ? file_write(fd,a[5],(u32)a[6],at) : file_read(fd,a[5],(u32)a[6],at);
     if (current->state==IO_WAIT) return current->frame.rax;
@@ -100,12 +177,35 @@ static u32 io_file(u64 *a, bool write) {
     copyout(a[4],&io,sizeof(io));
     return io.status;
 }
+static bool directory_link(Node *node) {
+    char path[PATH_MAX];
+    if (node->kind!=SYMLINK || !*node->path || resolve_path("/",node->path,path,true)) return false;
+    Node *target=lookup(path,false);
+    return target && target->kind==DIRECTORY;
+}
 static SfInfo describe(Node *n) {
     if (!n) return (SfInfo){.type=3}; /* pipe */
-    bool file=n->kind==REGULAR || n->kind==TMPFILE || n->kind==DIRECTORY;
-    return (SfInfo){.bytes=n->size,.type=file?1:2,.inode=n->ino,.links=n->links?n->links:1,
-                    .attributes=(n->kind==DIRECTORY?16u:32u) | (!(n->mode&0222)?1u:0u),
+    bool file=n->kind==REGULAR || n->kind==TMPFILE || n->kind==DIRECTORY || n->kind==SYMLINK;
+    bool dir=n->kind==DIRECTORY || directory_link(n);
+    return (SfInfo){.bytes=n->kind==SYMLINK?0:n->size,.type=file?1:2,.inode=node_id(n),.links=n->disk?n->links:!!*n->path,
+                    .attributes=(dir?16u:32u) | (!(n->mode&0222)?1u:0u) | (n->kind==SYMLINK?0x400u:0),
                     .access=n->atime,.modified=n->mtime};
+}
+static u32 disposition(Object *o,u64 *a) {
+    if (!o || !(current->files->access[slot(a[0])]&DELETE_ACCESS)) return DENIED;
+    bool extended=(u32)a[4]==FILE_DISPOSITION_EX;
+    u32 bits=0,len=extended?4:1;
+    if ((u32)a[3]<len) return INVALID_PARAMETER;
+    if (!copyin(&bits,a[2],len)) return FAULT;
+    if (!extended) bits=!!bits;
+    if (bits&~0x13u) return INVALID_PARAMETER;
+    if (bits&1) {
+        u32 rc=deletion_status(o->node,bits&16);
+        if (rc) return rc;
+    } else if (o->node->disk && !permitted(DISK_WRITE)) return DENIED;
+    o->posix_delete=(bits&3)==3;
+    if (!o->posix_delete) o->node->delete_pending=bits&1;
+    return SUCCESS;
 }
 static u32 file_info(u64 *a,bool set) {
     Object *o=object(slot(a[0]),FILE_OBJ);
@@ -116,22 +216,29 @@ static u32 file_info(u64 *a,bool set) {
     u64 data[3]={0};
     void *result=data;
     unsigned len=8;
-    if (set) {
+    if (set && ((u32)a[4]==FILE_DISPOSITION || (u32)a[4]==FILE_DISPOSITION_EX)) {
+        u32 rc=disposition(o,a);
+        if (rc) return rc;
+        len=0;
+    } else if (set) {
         if (!o || info.type!=1 || (u32)a[3]<8 || !copyin(data,a[2],8) || (i64)data[0]<0) return INVALID_PARAMETER;
         if ((u32)a[4]==0x5347) {
             if ((u32)a[3]<16 || !copyin(data,a[2],16)) return FAULT;
-            if (!(o->flags&3) || vfs_change(TIMES,o->node->path,NULL,data[0],data[1])) return DENIED;
+            if (o->nt_open?!(current->files->access[slot(a[0])]&FILE_WRITE_ATTRIBUTES):!(o->flags&3)) return DENIED;
+            if (vfs_setattr(o->node,TIMES,data[0],data[1])) return DENIED;
         } else if ((u32)a[4]==14) o->pos=data[0];
         else if ((u32)a[4]==20) {
-            if (!(o->flags&3)) return DENIED;
-            int rc=vfs_change(TRUNCATE,o->node->path,NULL,data[0],0);
+            if (!(o->flags&3) || (o->nt_open && !(current->files->access[slot(a[0])]&FILE_WRITE))) return DENIED;
+            int rc=vfs_setattr(o->node,TRUNCATE,data[0],0);
             if (rc) return rc==-E_BUSY?USER_MAPPED_FILE:DENIED;
         } else return UNSUPPORTED;
         len=0;
     } else {
         switch ((u32)a[4]) {
         case 5: data[0]=ROUND(info.bytes,PAGE); data[1]=info.bytes;
-            data[2]=info.links | ((u64)!!(info.attributes&16)<<40); len=24; break;
+            data[2]=info.links | ((u64)(o && (o->node->delete_pending || o->posix_delete || !*o->node->path))<<32) |
+                    ((u64)!!(info.attributes&16)<<40); len=24; break;
+        case 6: data[0]=info.inode; break;
         case 14: data[0]=info.position; break;
         case 0x5346: result=&info; len=sizeof(info); break;
         default: return UNSUPPORTED;
@@ -151,12 +258,15 @@ static u32 path_service(u64 *a) {
     }
     else if (a[0]==SF_REALPATH) {
         Object *o=object(slot(a[1]),FILE_OBJ);
-        if (!o || !dos_path(o->node->path,buf)) return INVALID_HANDLE;
+        if (!o || !*o->node->path || !dos_path(o->node->path,buf)) return INVALID_HANDLE;
         return copyout(a[2],buf,strlen(buf)+1)?SUCCESS:FAULT;
     }
-    else if (!userstr(buf,sizeof(buf),a[1]) || win_path(buf,path)) return NOT_FOUND;
+    else {
+        bool link=a[0]==SF_DELETE || a[0]==SF_RMDIR || a[0]==SF_MOVE || a[0]==SF_LINK || a[0]==SF_INFO || a[0]==SF_SYMLINK;
+        if (!userstr(buf,sizeof(buf),a[1]) || win_open_path(buf,path,NULL,WIN_FOLD|(link?WIN_OPEN_LINK:0))) return NOT_FOUND;
+    }
     Node *node=lookup(path,false);
-    if (!node && a[0]!=SF_MKDIR) return NOT_FOUND;
+    if (!node && a[0]!=SF_MKDIR && a[0]!=SF_SYMLINK) return NOT_FOUND;
     int rc;
     switch (a[0]) {
     case SF_CWD:
@@ -171,29 +281,129 @@ static u32 path_service(u64 *a) {
     }
     case SF_MKDIR:
         if (node) return EXISTS;
-        rc=vfs_change(MKDIR,path,NULL,0755,0); break;
-    case SF_RMDIR: case SF_DELETE:
-        if ((node->kind==DIRECTORY)!=(a[0]==SF_RMDIR) || (!node->tmpfs && !node->disk)) return DENIED;
-        rc=vfs_change(a[0]==SF_RMDIR?RMDIR:REMOVE_FILE,path,NULL,0,0); break;
-    case SF_MODE: rc=vfs_change(CHMOD,path,NULL,(node->mode&~0222u)|(a[2]&1?0:0200),0); break;
-    case SF_TIMES: rc=vfs_change(TIMES,path,NULL,a[2],a[3]); break;
-    case SF_MOVE: case SF_LINK:
-        if (!userstr(buf,sizeof(buf),a[2]) || win_path(buf,dst)) return INVALID_PARAMETER;
-        if (lookup(dst,false) && (!a[3] || a[0]==SF_LINK)) return EXISTS;
-        rc=vfs_change(a[0]==SF_MOVE?RENAME:LINK,path,dst,0,0); break;
+        rc=vfs_change(MKDIR,path,NULL,0755); break;
+    case SF_SYMLINK: {
+        if (node) return EXISTS;
+        if (!userstr(buf,sizeof(buf),a[2]) || !*buf) return INVALID_PARAMETER;
+        /* A relative link must keep its target relative to the link's own
+         * directory, including after the directory moves. */
+        if (buf[0]=='/' || buf[0]=='\\' || buf[1]==':') {
+            if (win_open_path(buf,dst,NULL,WIN_FOLD|WIN_OPEN_LINK)) return INVALID_PARAMETER;
+        } else {
+            strcopy(dst,sizeof(dst),buf);
+            for (char *p=dst;*p;p++) if (*p=='\\') *p='/';
+        }
+        rc=vfs_change(SYM,path,dst,0); break;
+    }
+    case SF_RMDIR: case SF_DELETE: {
+        if ((node->kind==DIRECTORY || directory_link(node))!=(a[0]==SF_RMDIR)) return DENIED;
+        u32 status=check_sharing(node,SHARE_DELETE,SHARE_ALL,false);
+        if (status) return status;
+        status=deletion_status(node,false);
+        if (status) return status;
+        if (node->opened) {
+            node->delete_pending=true;
+            return SUCCESS;
+        }
+        rc=vfs_change(node->kind==DIRECTORY?RMDIR:REMOVE_FILE,path,NULL,0); break;
+    }
+    case SF_MODE: rc=vfs_setattr(node,CHMOD,(node->mode&~0222u)|(a[2]&1?0:0200),0); break;
+    case SF_TIMES: rc=vfs_setattr(node,TIMES,a[2],a[3]); break;
+    case SF_MOVE: case SF_LINK: {
+        if (!userstr(buf,sizeof(buf),a[2]) || win_open_path(buf,dst,NULL,WIN_FOLD|WIN_OPEN_LINK)) return INVALID_PARAMETER;
+        Node *old=lookup(dst,false);
+        if (old && (!a[3] || a[0]==SF_LINK)) return EXISTS;
+        if (node->delete_pending || (old && old->delete_pending)) return DELETE_PENDING;
+        if (old && !(old->mode&0222)) return DENIED;
+        if (a[0]==SF_MOVE && (check_sharing(node,SHARE_DELETE,SHARE_ALL,false) ||
+                             (old && check_sharing(old,SHARE_DELETE,SHARE_ALL,false)))) return SHARING_VIOLATION;
+        rc=vfs_change(a[0]==SF_MOVE?RENAME:LINK,path,dst,0); break;
+    }
     default: return INVALID_PARAMETER;
     }
-    return !rc?SUCCESS:rc==-E_EXIST?EXISTS:rc==-E_NOENT?NOT_FOUND:DENIED;
+    return !rc?SUCCESS:rc==-E_EXIST?EXISTS:rc==-E_NOENT?NOT_FOUND:rc==-E_NOTEMPTY?DIR_NOT_EMPTY:
+           rc==-E_BUSY?USER_MAPPED_FILE:DENIED;
 }
 static u32 directory(u64 *a) {
     Object *o=object(slot(a[0]),FILE_OBJ);
     if (!o || o->node->kind!=DIRECTORY) return INVALID_HANDLE;
+    if (!(current->files->access[slot(a[0])]&FILE_READ)) return DENIED;
     SfDir item={0};
     if (!copyin(&item.offset,a[1],8)) return FAULT;
     u64 ino; u8 type;
     int rc=vfs_item(o->node,&item.offset,item.name,&ino,&type);
     if (rc<=0) return rc?NOT_FOUND:END_OF_FILE;
     return copyout(a[1],&item,sizeof(item))?SUCCESS:FAULT;
+}
+/* The NT records use byte lengths, no trailing NUL, and 8-byte alignment
+ * between entries. Keep the next unread position on the open description. */
+typedef struct {
+    u32 next,index;
+    u64 created,access,modified,changed,size,allocation;
+    u32 attributes,length,ea;
+    u8 short_length,reserved;
+    u16 short_name[12];
+    u64 id;
+    u16 name[256];
+} IdBothDir;
+_Static_assert(offsetof(IdBothDir,name)==104,"FILE_ID_BOTH_DIR_INFORMATION layout");
+static u32 query_directory(u64 *a) {
+    int fd=slot(a[0]);
+    Object *o=object(fd,FILE_OBJ);
+    if (!o) return INVALID_HANDLE;
+    Node *dir=o->node;
+    if (dir->kind!=DIRECTORY && !directory_link(dir)) return NOT_DIRECTORY;
+    if (!(current->files->access[fd]&FILE_READ)) return DENIED;
+    if (a[1] || a[2] || a[3] || a[9]) return UNSUPPORTED;
+    unsigned header;
+    switch ((u32)a[7]) {
+    case 1: header=64; break;  /* FileDirectoryInformation */
+    case 2: header=68; break;  /* FileFullDirectoryInformation */
+    case 3: header=94; break;  /* FileBothDirectoryInformation */
+    case 37: header=offsetof(IdBothDir,name); break;
+    default: return UNSUPPORTED;
+    }
+    u32 size=a[6],used=0,previous=0;
+    if (size<header+2) return BUFFER_SMALL;
+    if (!vm_check(current->vm,a[4],sizeof(IoStatus),RW)) return FAULT;
+    u64 off=(u8)a[10]?0:o->dir_offset;
+    while (dir->kind==DIRECTORY && *dir->path) {
+        char name[256],path[PATH_MAX]; u64 ino; u8 type;
+        int rc=vfs_item(dir,&off,name,&ino,&type);
+        if (rc<0) return NOT_FOUND;
+        if (!rc) break;
+        Node *node;
+        if (equal(name,".")) node=dir;
+        else {
+            if (resolve_path(dir->path,name,path,false)) return INVALID_PARAMETER;
+            node=lookup(path,false);
+            if (!node) return NOT_FOUND;
+        }
+        SfInfo f=describe(node);
+        IdBothDir record={0};
+        record.id=f.inode;
+        record.attributes=f.attributes;
+        record.created=record.modified=record.changed=(f.modified+11644473600ull)*10000000;
+        record.access=(f.access+11644473600ull)*10000000;
+        record.size=(f.attributes&16)?0:f.bytes;
+        record.allocation=ROUND(record.size,PAGE);
+        const char *p=name;
+        u16 *wide=(u16 *)((u8 *)&record+header);
+        while (*p) record.length+=2*next_utf16(&p,wide+record.length/2);
+        u32 offset=ROUND(used,8ull),bytes=header+record.length;
+        if (offset>size || bytes>size-offset) {
+            if (!used) return BUFFER_SMALL;
+            break;
+        }
+        if (!copyout(a[5]+offset,&record,bytes)) return FAULT;
+        u32 delta=offset-previous;
+        if (used && !copyout(a[5]+previous,&delta,4)) return FAULT;
+        previous=offset; used=offset+bytes;
+        o->dir_offset=off;
+        if ((u8)a[8]) break;
+    }
+    IoStatus io={used?SUCCESS:NO_MORE_FILES,used};
+    return copyout(a[4],&io,sizeof(io))?io.status:FAULT;
 }
 static u32 afd_poll(Object *,u64 *);
 static u32 device_io(u64 *a) {
@@ -413,12 +623,11 @@ static u32 spawn(u64 *a) {
         Node *dir=lookup(cwd,false);
         if (!dir || dir->kind!=DIRECTORY) return NOT_FOUND;
     } else strcopy(cwd,sizeof(cwd),current->cwd);
-    Object *stdio[3]={0};
+    int stdio[3]={-1,-1,-1};
     for (int i=0;i<3;i++) if (req.stdio[i]) {
         int fd=slot(req.stdio[i]);
-        stdio[i]=object(fd,FILE_OBJ);
-        if (!stdio[i]) stdio[i]=object(fd,PIPE_OBJ);
-        if (!stdio[i]) return INVALID_HANDLE;
+        if (!object(fd,FILE_OBJ) && !object(fd,PIPE_OBJ)) return INVALID_HANDLE;
+        stdio[i]=fd;
     }
     Args *args=kmalloc(sizeof(*args));
     if (!args) return NO_MEMORY;
@@ -640,9 +849,11 @@ static u32 duplicate(u64 *a) {
     if (src<0 || !f->slot[src]) return INVALID_HANDLE;
     if ((a[6]&1) && (f->handle_flags[src]&2)) return DENIED;
     u32 access=f->access[src];
-    if (!(a[6]&2) && (f->slot[src]->type==PROCESS_OBJ || f->slot[src]->type==SECTION_OBJ)) {
-        if ((u32)a[4]&~access) return DENIED;
-        access=a[4];
+    if (!(a[6]&2) && (f->slot[src]->type==PROCESS_OBJ || f->slot[src]->type==SECTION_OBJ ||
+                      (f->slot[src]->type==FILE_OBJ && f->slot[src]->nt_open))) {
+        u32 request=f->slot[src]->type==FILE_OBJ?file_access(a[4]):(u32)a[4];
+        if (request&~access) return DENIED;
+        access=request;
     }
     int fd=share_object(f->slot[src]);
     if (fd<0) return NO_MEMORY;
@@ -660,6 +871,9 @@ static u32 init_section(Object *o,u64 file_handle,u64 size,u32 protect) {
     if (file_handle) {
         file=object(slot(file_handle),FILE_OBJ);
         if (!file) return INVALID_HANDLE;
+        if (file->node->delete_pending || !*file->node->path || check_sharing(file->node,0,SHARE_ALL,true)) return DELETE_PENDING;
+        u32 required=FILE_READ|(protect==PAGE_WRITE?FILE_WRITE:0);
+        if (file->nt_open && (current->files->access[slot(file_handle)]&required)!=required) return DENIED;
         if (file->node->kind!=REGULAR && file->node->kind!=TMPFILE) return INVALID_PARAMETER;
         if ((file->flags&3)==1 || (protect==PAGE_WRITE && ((file->flags&3)!=2 || !section_write_allowed(file))))
             return DENIED;
@@ -670,7 +884,7 @@ static u32 init_section(Object *o,u64 file_handle,u64 size,u32 protect) {
     if (file) {
         if (size>file->node->size) {
             if (protect!=PAGE_WRITE) return SECTION_TOO_BIG;
-            if (vfs_change(TRUNCATE,file->node->path,NULL,size,0)) return DENIED;
+            if (vfs_setattr(file->node,TRUNCATE,size,0)) return DENIED;
         }
         if (size>file->node->size || !node_load(file->node)) return NO_MEMORY;
     } else size=ROUND(size,PAGE);
@@ -1160,6 +1374,7 @@ static u32 dispatch(u32 nr, u64 *a) {
         return !rc?SUCCESS:rc==-E_AGAIN?0xc0000055:rc==-E_NOENT?0xc000007e:INVALID_PARAMETER;
     }
     case SfDirectory: return directory(a);
+    case NtQueryDirectoryFile: return query_directory(a);
     case SfSection: return section(a);
     case SfFlushSection: return flush_section(a[0],a[1],NULL);
     case NtCreateSection: case NtOpenSection: return section_handle(a,nr==NtCreateSection);
@@ -1301,7 +1516,7 @@ void nt_call(Frame *f) {
     case NtCreateSemaphore: case NtCreateEvent: case NtWaitForMultipleObjects: extra=1; break;
     case SfSection: extra=2; break;
     case NtQueryInformationFile: case NtSetInformationFile: case NtQuerySection: extra=1; break;
-    case NtCreateFile: case NtCreateThreadEx: extra = 7; break;
+    case NtCreateFile: case NtCreateThreadEx: case NtQueryDirectoryFile: extra = 7; break;
     case NtReadFile: case NtWriteFile: extra = 5; break;
     case NtCreateKey: extra = 3; break;
     case NtQueryValueKey: case NtSetValueKey: case NtAllocateVirtualMemory: case NtQueryVirtualMemory: extra = 2; break;

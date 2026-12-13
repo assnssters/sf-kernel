@@ -83,7 +83,9 @@ Run `sc.exe config WinMNG start= auto` to start the service on subsequent SFOS b
 
 The [local service manager](docs/winmng.md#run-winmng-as-a-windows-service) supports 16 separate-process service definitions. `make test-services` checks the Windows APIs, automatic startup, policy, shutdown writes and timeouts over six boots.
 
-After login, the [WinMNG dashboard](docs/winmng.md#dashboard) shows Linux and Windows processes, CPU usage, RAM, the ext4 volume at `C:\` and traffic on `sf0`. Allow one refresh interval for rates. `make test-winmng WINMNG=./winmng.exe` signs in with a temporary first-run password in console mode and again after automatic service startup. It checks the process list, resource counters, logout, immediate restarts and profile persistence across two boots on a disposable volume.
+After login, the [WinMNG dashboard](docs/winmng.md#dashboard) shows Linux and Windows processes, CPU usage, RAM, the ext4 volume at `C:\` and traffic on `sf0`. Allow one refresh interval for rates. Open [File Manager](docs/winmng.md#file-manager) to browse `C:\`, edit UTF-8 text, transfer files, inspect folder sizes and work with ZIP, TAR and TAR.GZ archives.
+
+`make test-winmng WINMNG=./winmng.exe` signs in with a temporary first-run password in console mode and again after automatic service startup. The test uses a disposable volume. It checks resource counters, file contents across reboots, partial downloads, archive contents, recursive deletion, logout, immediate restarts and profile persistence.
 
 ## Run Windows programs
 
@@ -110,6 +112,14 @@ The launcher uses the SFOS volume when available. Without a volume or seed, `exe
 `make winapi` lists exports in the built [runtime](runtime/). Run `python3 tools/winapi.py --check ./example.exe` to check imports by name and ordinal. An executable can resolve every import and still require unsupported behavior. The [Windows suite](tools/windows_test.py) runs the MinGW ABI tests, a software driver, jq, LZ4, Zstandard and three SQLite tools. It verifies file contents after reboot and exercises the host launcher.
 
 `CreateToolhelp32Snapshot` captures process and thread lists with independent cursors. `OpenProcess` on another process accepts query and synchronization rights. Image paths, times, resident and private memory, handle counts, I/O counters and the single-account `SF\root` identity are available through query handles. A wait requires `SYNCHRONIZE`. The [MinGW tests](tests/win11.c) cover both ELF and PE processes and verify that duplicating a handle cannot grant additional rights.
+
+### Windows file operations
+
+`CreateFileA/W` checks read, write and delete sharing in both directions across Windows processes and hard links. An open for attributes alone reserves no access. `DuplicateHandle` can reduce file rights while the original sharing restrictions stay in force. Redirection through `STARTUPINFO` preserves the selected rights for each standard stream, including append-only output.
+
+`CopyFileExA/W` reports progress in 64 KiB chunks. `PROGRESS_STOP` keeps the partial file, `PROGRESS_CANCEL` removes it and `PROGRESS_QUIET` suppresses further callbacks. `NtQueryDirectoryFile` returns batches of UTF-16 names. Duplicates share a cursor and reopening a directory starts an independent scan. [The Windows tests](tests/winfiles.c) cover relative opens after a parent rename and deleting a symbolic link without deleting its target.
+
+Ordinary deletion marks an open name as pending until the last open closes. A POSIX disposition removes the name when the requesting open and its duplicates close. Existing handles can still read, write and resize the file. `make test-storage` checks that writes reach surviving hard links on ext2, ext3 and ext4 and that a replacement file stays independent. After the last link disappears, SF keeps the open file in RAM, subject to the 128 MiB cache limit and available memory.
 
 ### Windows shared memory
 

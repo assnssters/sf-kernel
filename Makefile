@@ -300,9 +300,9 @@ build/win/services.exe: tests/services.c
 build/win/win10.exe: tests/win10.c
 	@mkdir -p $(@D)
 	$(WINCC) $(WIN_TARGET) -DNTDDI_VERSION=0x0A000008 $< -o $@ -lsynchronization
-build/win/win11.exe: tests/win11.c
+build/win/win11.exe: tests/win11.c tests/winfiles.c
 	@mkdir -p $(@D)
-	$(WINCC) $(WIN_TARGET) -DNTDDI_VERSION=0x0A000010 -D_UCRT $< -o $@ -lucrt -lntdll -ladvapi32 -lpsapi -lpdh
+	$(WINCC) $(WIN_TARGET) -DNTDDI_VERSION=0x0A000010 -D_UCRT $^ -o $@ -lucrt -lntdll -ladvapi32 -lpsapi -lpdh
 build/win/sfdevice.sys: tests/sfdevice.c
 	@mkdir -p $(@D)
 	$(WINCC) $(WINFLAGS) -Wl,-e,DriverEntry,--subsystem,native,--image-base,0x1e0000000 $< -o $@ -lntoskrnl

@@ -24,7 +24,7 @@ Use `audit` for serial log entries without blocking operations. Use `enforce` fo
 
 | Permission | Operation restricted |
 | --- | --- |
-| `disk-write` | Writable opens and changes to the persistent filesystem, including writes through inherited descriptors and Windows shared mappings. Scratch storage on tmpfs stays writable. |
+| `disk-write` | Writable opens, data and metadata changes, and deletion on the persistent filesystem. This includes inherited descriptors, NT deletion requests and Windows shared mappings. Scratch storage on tmpfs stays writable. |
 | `network` | IPv4 sockets, socket I/O and the kernel DNS resolver. Local socket pairs stay available. |
 | `raw` | Raw IP sockets, including ICMP. |
 | `wx` | Simultaneous write and execute access on ELF or PE sections and application memory pages. |
@@ -32,7 +32,11 @@ Use `audit` for serial log entries without blocking operations. Use `enforce` fo
 | `registry-write` | Creating registry keys, setting values and changing service definitions. |
 | `service-control` | Creating, reconfiguring, deleting, starting or sending controls to Windows services. Listing and querying services remain available with the corresponding handle rights. |
 
-For a Windows section backed by persistent storage, the kernel checks `disk-write` when creating or opening it for shared writes, mapping a writable view and writing changes back. A child that inherits a writable handle still needs permission to map shared writes. `VirtualProtect` cannot upgrade a read-only view to shared write access. `FILE_MAP_COPY` keeps changes private. Pagefile-backed RAM and tmpfs mappings remain writable. `make test-policy` verifies both modes by reading the backing file from the unmounted volume.
+For a Windows section backed by persistent storage, the kernel checks `disk-write` when creating or opening it for shared writes, mapping a writable view and writing changes back. A child that inherits a writable handle still needs permission to map shared writes. `VirtualProtect` cannot upgrade a read-only view to shared write access. `FILE_MAP_COPY` keeps changes private. Pagefile-backed RAM and tmpfs mappings remain writable.
+
+`FileDispositionInfo` and `FileDispositionInfoEx` require `DELETE` on the calling handle. The kernel checks `disk-write` when accepting a deletion request, including `FILE_FLAG_DELETE_ON_CLOSE`. A different process can close the last duplicate and complete an authorized deletion. `DuplicateHandle` can reduce access. A child inherits the selected rights on each redirected standard handle, so one stream can be read-only and another append-only on the same open file.
+
+`make test-policy` runs a child with an inherited deletion handle and a shared section. After shutdown, `debugfs` checks the volume independently. In `audit` mode `/delete.bin` is absent and `/mapped.bin` contains `A`. In `enforce` mode `/delete.bin` still contains `keep` and `/mapped.bin` contains `P`. Deleting a temporary file on tmpfs succeeds in both modes. The service database is protected from direct changes through both ABIs, including deletion through a handle.
 
 The [Windows service manager](winmng.md#run-winmng-as-a-windows-service) checks the calling process even when it has a full-access handle. Creating, changing or deleting a service also requires `registry-write` and, on an external volume, `disk-write`. Only the manager writes the service database. A service can report its own state through its registered dispatcher.
 

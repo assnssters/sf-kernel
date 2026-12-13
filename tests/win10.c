@@ -103,11 +103,11 @@ static void folders(void) {
 static void files(void) {
     const char text[]="Việt Nam 🌏\n";
     const WCHAR path[]=L"C:/Thử 🌏.txt";
-    HANDLE f=CreateFileW(path,GENERIC_WRITE|GENERIC_READ,0,NULL,CREATE_ALWAYS,0,NULL);
+    HANDLE f=CreateFileW(path,GENERIC_WRITE|GENERIC_READ,FILE_SHARE_READ,NULL,CREATE_ALWAYS,0,NULL);
     DWORD n;
     CHECK(f!=INVALID_HANDLE_VALUE && WriteFile(f,text,sizeof(text)-1,&n,NULL) && n==sizeof(text)-1);
     CHECK(FlushFileBuffers(f));
-    HANDLE second=CreateFileW(path,GENERIC_READ,FILE_SHARE_READ,NULL,OPEN_EXISTING,0,NULL);
+    HANDLE second=CreateFileW(path,GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_WRITE,NULL,OPEN_EXISTING,0,NULL);
     OVERLAPPED lock={.Offset=1024};
     CHECK(second!=INVALID_HANDLE_VALUE && LockFileEx(f,LOCKFILE_EXCLUSIVE_LOCK,0,5,0,&lock));
     CHECK(!LockFileEx(second,LOCKFILE_FAIL_IMMEDIATELY,0,1,0,&lock) && GetLastError()==ERROR_LOCK_VIOLATION);
@@ -155,6 +155,15 @@ int main(int argc,char **argv) {
         CHECK(argc==3 && !strcmp(argv[2],"42 🌏"));
         CHECK(GetEnvironmentVariableA("sf_parent",s,sizeof(s)) && !strcmp(s,"child value"));
         CHECK(GetCurrentDirectoryA(sizeof(s),s) && !strcmp(s,"Z:\\root"));
+        HANDLE in=GetStdHandle(STD_INPUT_HANDLE),err=GetStdHandle(STD_ERROR_HANDLE);
+        OVERLAPPED start_at={0};
+        CHECK(ReadFile(in,s,7,&n,&start_at) && n==7 && !memcmp(s,"before!",7));
+        CHECK(!WriteFile(in,"X",1,&n,NULL) && GetLastError()==ERROR_ACCESS_DENIED);
+        CHECK(!SetEndOfFile(in) && GetLastError()==ERROR_ACCESS_DENIED);
+        CHECK(!SetFileTime(in,NULL,NULL,&now) && GetLastError()==ERROR_ACCESS_DENIED);
+        CHECK(!ReadFile(err,s,1,&n,&start_at) && GetLastError()==ERROR_ACCESS_DENIED);
+        CHECK(WriteFile(err,"!",1,&n,&start_at) && n==1);
+        CHECK(!DeleteFileW(L"C:/Shared.bin") && GetLastError()==ERROR_SHARING_VIOLATION);
         CHECK(GetEnvironmentVariableA("SF_HANDLES",s,sizeof(s)) && strchr(s,' '));
         char *sep=strchr(s,' '); *sep++=0;
         char *last=strchr(sep,' '); CHECK(last); *last++=0;

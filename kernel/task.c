@@ -288,7 +288,7 @@ int nt_thread(u64 start, u64 arg, u64 wrapper) {
     return tid;
 }
 /* Build an independent image and initialize child DLLs on the child's stack. */
-int nt_spawn(const char *path,const char *cwd,const Args *args,Object **stdio,bool suspended,bool inherit,unsigned denied) {
+int nt_spawn(const char *path,const char *cwd,const Args *args,const int *stdio,bool suspended,bool inherit,unsigned denied) {
     Task *parent=current,*t=new_task();
     if (!t) return -E_AGAIN;
     t->ppid=parent->pid; t->pgid=parent->pgid; t->sid=parent->sid;
@@ -298,15 +298,15 @@ int nt_spawn(const char *path,const char *cwd,const Args *args,Object **stdio,bo
     strcopy(t->cwd,PATH_MAX,cwd);
     t->files=files_create(NULL);
     if (!t->files) { t->state=UNUSED; return -E_NOMEM; }
-    for (int i=0;i<3;i++) if (stdio[i]) { t->files->slot[i]=stdio[i]; stdio[i]->refs++; }
-    /* Keep the numeric value of inherited handles. The first three slots are
-     * reserved for the standard streams selected by STARTUPINFO. */
-    if (inherit) for (int i=3;i<MAX_FD;i++) {
-        if (!(parent->files->handle_flags[i]&1)) continue;
-        Object *o=parent->files->slot[i];
+    /* STARTUPINFO redirects the first three slots. Access belongs to the
+     * selected handle, even if two streams refer to the same object. */
+    for (int i=0;i<MAX_FD;i++) {
+        int src=i<3?stdio[i]:i;
+        if (src<0 || (i>=3 && (!inherit || !(parent->files->handle_flags[src]&1)))) continue;
+        Object *o=parent->files->slot[src];
         t->files->slot[i]=o; o->refs++;
-        t->files->handle_flags[i]=parent->files->handle_flags[i];
-        t->files->access[i]=parent->files->access[i];
+        t->files->handle_flags[i]=parent->files->handle_flags[src];
+        t->files->access[i]=parent->files->access[src];
     }
     current=t;
     int rc=exec_image(path,args);

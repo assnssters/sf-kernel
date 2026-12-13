@@ -3,12 +3,14 @@
 static Node *nodes;
 #define NODE_COUNT 2048
 static unsigned count;
+static struct Record { Node *node; int pid; u16 type; } records[128];
 static Node *add(const char *,enum NodeKind,const void *,size_t);
 static Node *ca_bundle;
 void set_dns(const char *dns) {
     Node *n=lookup("/etc/resolv.conf",false);
     if (!n) n=add("/etc/resolv.conf",REGULAR,NULL,0);
-    if (n) *n=(Node){.path="/etc/resolv.conf",.kind=REGULAR,.data=(const u8 *)dns,.size=strlen(dns),.mode=0100444};
+    if (n) *n=(Node){.path="/etc/resolv.conf",.kind=REGULAR,.data=(const u8 *)dns,.size=strlen(dns),
+                     .mode=0100444,.opened=n->opened};
 }
 /* The mounted root shadows the previous node at the same path. Keep the
  * original tree cached so that unmount exposes it again. */
@@ -38,7 +40,7 @@ static unsigned tmp_mount(const char *path) {
 }
 static void unlink_tmp(Node *n) {
     n->path[0]=0;
-    if (!n->opens) { kfree((void *)n->data); n->data=NULL; }
+    if (!n->opened) { kfree((void *)n->data); n->data=NULL; }
 }
 int vfs_mount(const char *path,const char *type) {
     if (!permitted(MOUNT_FS) || service_database(path,true)) return -E_ACCES;
@@ -61,7 +63,7 @@ int vfs_unmount(const char *path) {
     unsigned id=tmp_mount(path);
     if (id<=1 || !equal(path,mounts[id-1]->path)) return -E_INVAL;
     for (unsigned i=0;i<COUNT(mounts);i++) if (mounts[i] && below(mounts[i]->path,path)) return -E_BUSY;
-    for (unsigned i=0;i<count;i++) if (nodes[i].tmpfs==id && nodes[i].opens) return -E_BUSY;
+    for (unsigned i=0;i<count;i++) if (nodes[i].tmpfs==id && nodes[i].opened) return -E_BUSY;
     mounts[id-1]=NULL;
     for (unsigned i=0;i<count;i++) if (nodes[i].tmpfs==id) unlink_tmp(nodes+i);
     return 0;
@@ -88,7 +90,7 @@ static int mount_list(char *buf) {
 
 static Node *add(const char *path, enum NodeKind kind, const void *data, size_t size) {
     unsigned slot=0;
-    while (slot<count && (nodes[slot].path[0] || nodes[slot].opens)) slot++;
+    while (slot<count && (nodes[slot].path[0] || nodes[slot].opened)) slot++;
     if (slot == NODE_COUNT) return NULL;
     Node *node = &nodes[slot];
     *node=(Node){0};
@@ -130,11 +132,11 @@ static void unpack(const u8 *base, size_t size) {
         if (external_root && kind!=REGULAR && (equal(path,"/Windows") || below(path,"/Windows") ||
                 equal(path,"/root") || below(path,"/root"))) {
             Node *entry=lookup(path,false);
-            if (!entry && kind==DIRECTORY) volume_change(MKDIR,path,NULL,(mode&0777)|0200,0);
+            if (!entry && kind==DIRECTORY) volume_change(MKDIR,path,NULL,(mode&0777)|0200);
             if (!entry && kind==SYMLINK && len<PATH_MAX) {
                 char target[PATH_MAX];
                 memcpy(target,base+pos,len); target[len]=0;
-                volume_change(SYM,path,target,0,0);
+                volume_change(SYM,path,target,0);
             }
             if (entry || lookup(path,false)) { pos=ROUND(pos+len,4ull); continue; }
         }
@@ -175,7 +177,7 @@ void vfs_init(void) {
         !lookup("/etc/ssl/cert.pem",false)) {
         const char *parents[]={"/etc","/etc/ssl","/etc/ssl/certs"};
         for (unsigned i=0;i<COUNT(parents);i++) if (!lookup(parents[i],false)) {
-            if (external_root) volume_change(MKDIR,parents[i],NULL,0755,0);
+            if (external_root) volume_change(MKDIR,parents[i],NULL,0755);
             else add(parents[i],DIRECTORY,NULL,0);
         }
         ca_bundle=bundle;
@@ -220,19 +222,46 @@ void vfs_init(void) {
     add("/sys/kernel/free_pages", FREE_PAGES, NULL, 0);
     logstr("[vfs] dev, proc, sys, tmp mounted\n");
 }
-void invalidate_node(const char *path) {
-    Node *target=NULL;
-    for (unsigned i=0;i<count;i++) if (nodes[i].disk && equal(nodes[i].path,path)) target=nodes+i;
-    if (!target) return;
-    u32 ino=target->ino;
+void invalidate_inode(u32 ino) {
     for (unsigned i=0;i<count;i++) {
         Node *n=nodes+i;
-        if (!n->disk || n->ino!=ino || !*n->path) continue;
-        kfree((void *)n->data); n->data=NULL;
-        if (!volume_stat(n)) n->path[0]=0;
+        if (!n->disk || n->ino!=ino || !n->links || (!*n->path && !n->opened)) continue;
+        volume_stat(n);
+        kfree((void *)n->data); n->data=NULL; n->capacity=0;
     }
 }
+/* A removed name can still have open descriptions. While any hard link is
+ * left, they address the live inode. lwext4 frees it on the last unlink, so
+ * cache its contents before that operation and keep one shared copy. */
+static Node *detached_alias(Node *node) {
+    for (unsigned i=0;i<count;i++) {
+        Node *n=nodes+i;
+        if (n!=node && !*n->path && n->opened && same_file(n,node)) return n;
+    }
+    return NULL;
+}
+bool prepare_unlink(Node *node) {
+    return node->kind!=REGULAR || node->links>1 || (!node->opened && !detached_alias(node)) || node_load(node);
+}
+void unlink_disk(Node *node) {
+    Node *old=detached_alias(node);
+    if (old) {
+        while (old->opened) {
+            Object *o=old->opened;
+            old->opened=o->next_file;
+            o->node=node; o->next_file=node->opened; node->opened=o;
+        }
+        for (unsigned i=0;i<COUNT(records);i++) if (records[i].node==old) records[i].node=node;
+        kfree((void *)old->data); *old=(Node){0};
+    }
+    node->path[0]=0;
+    if (node->kind==DIRECTORY) node->links=0;
+    else if (node->links) node->links--;
+    if (node->links) invalidate_inode(node->ino);
+    if (!node->opened) { kfree((void *)node->data); node->data=NULL; }
+}
 Node *lookup(const char *path, bool fold) {
+    if (!*path) return NULL;
     unsigned mount=tmp_mount(path);
     if (!mount && starts(path,"/proc/self/fd/")) {
         const char *p=path+14; int fd=0;
@@ -360,8 +389,8 @@ static int tmp_rename(Node *n,Node *old,const char *dst) {
     if (old) unlink_tmp(old);
     strcopy(n->path,PATH_MAX,dst); return 0;
 }
-static int tmp_reserve(Node *n,u64 end) {
-    if (end>TMP_MAX) return -E_FBIG;
+static int reserve_memory(Node *n,u64 end) {
+    if (end>(n->disk?SECTION_LIMIT:TMP_MAX)) return -E_FBIG;
     if (end<=n->capacity) return 0;
     size_t capacity=PAGE;
     while (capacity<end) capacity*=2;
@@ -372,13 +401,39 @@ static int tmp_reserve(Node *n,u64 end) {
     n->data=data; n->capacity=capacity;
     return 0;
 }
-int vfs_change(enum Mutation op,const char *path,const char *dst,u64 a,u64 b) {
+int vfs_setattr(Node *n,enum Attribute attr,u64 a,u64 b) {
+    if (n->disk && (!permitted(DISK_WRITE) || service_database(n->path,false))) return -E_ACCES;
+    if (!n->disk && !n->tmpfs) return -E_ROFS;
+    if (attr==TRUNCATE) {
+        if (n->kind==DIRECTORY) return -E_ISDIR;
+        if ((n->kind!=REGULAR && n->kind!=TMPFILE) || (i64)a<0) return -E_INVAL;
+        if (section_busy(n,a)) return -E_BUSY;
+    }
+    size_t old=n->size;
+    if (n->disk && n->links) {
+        int rc=volume_setattr(n,attr,a,b);
+        if (rc) return rc;
+    } else switch (attr) {
+    case CHMOD: n->mode=(n->mode&0170000)|(a&07777); break;
+    case CHOWN: n->uid=a; n->gid=b; break;
+    case TIMES: n->atime=a; n->mtime=b; break;
+    case TRUNCATE: {
+        int rc=reserve_memory(n,a); if (rc) return rc;
+        if (a>old) memset((void *)(n->data+old),0,a-old);
+        n->size=a; n->mtime=boot_time+ticks/HZ;
+        break;
+    }
+    }
+    if (attr==TRUNCATE && a>old) section_update(n,old,NULL,a-old);
+    return 0;
+}
+int vfs_change(enum Mutation op,const char *path,const char *dst,u64 mode) {
     if (service_database(path,op==RENAME || op==RMDIR) ||
         (dst && op!=SYM && service_database(dst,op==RENAME))) return -E_ACCES;
     unsigned id=tmp_mount(path);
     if (dst && op!=SYM && tmp_mount(dst)!=id) return -E_XDEV;
-    Node *n=id || op==TRUNCATE || op==REMOVE_FILE || op==RENAME?lookup(path,false):NULL;
-    if ((op==TRUNCATE && section_busy(n,a)) || (op==REMOVE_FILE && section_busy(n,0))) return -E_BUSY;
+    Node *n=id || op==REMOVE_FILE || op==RENAME?lookup(path,false):NULL;
+    if (op==REMOVE_FILE && section_busy(n,0)) return -E_BUSY;
     if (op==RENAME) {
         if (!id && !permitted(DISK_WRITE)) return -E_ACCES;
         if (!n) return -E_NOENT;
@@ -390,16 +445,11 @@ int vfs_change(enum Mutation op,const char *path,const char *dst,u64 a,u64 b) {
         bool dir=n->kind==DIRECTORY;
         int rc=dir?rename_children(path,dst,id,false):0;
         if (rc) return rc;
-        rc=id?tmp_rename(n,old,dst):volume_change(op,path,dst,a,b);
+        rc=id?tmp_rename(n,old,dst):volume_change(op,path,dst,mode);
         if (!rc && dir) rename_children(path,dst,id,true);
         return rc;
     }
-    if (!id) {
-        u64 old=n?n->size:0;
-        int rc=permitted(DISK_WRITE)?volume_change(op,path,dst,a,b):-E_ACCES;
-        if (!rc && n && op==TRUNCATE && a>old) section_update(n,old,NULL,a-old);
-        return rc;
-    }
+    if (!id) return permitted(DISK_WRITE)?volume_change(op,path,dst,mode):-E_ACCES;
     if (op==CREATE_FILE || op==MKDIR || op==SYM) {
         if (n) return -E_EXIST;
         int rc=tmp_parent(path); if (rc) return rc;
@@ -411,23 +461,11 @@ int vfs_change(enum Mutation op,const char *path,const char *dst,u64 a,u64 b) {
         n=add(path,kind,data,size);
         if (!n) { kfree(data); return -E_NOMEM; }
         n->tmpfs=id;
-        n->mode=op==SYM?0120777:(op==MKDIR?0040000:0100000)|(a&07777);
+        n->mode=op==SYM?0120777:(op==MKDIR?0040000:0100000)|(mode&07777);
         return 0;
     }
     if (!n) return -E_NOENT;
-    if (op==CHMOD) { n->mode=(n->mode&0170000)|(a&07777); return 0; }
-    if (op==CHOWN) { n->uid=a; n->gid=b; return 0; }
-    if (op==TIMES) { n->atime=a; n->mtime=b; return 0; }
     if (n==mounts[id-1] || (dst && equal(dst,mounts[id-1]->path))) return -E_BUSY;
-    if (op==TRUNCATE) {
-        if (n->kind!=TMPFILE) return -E_ISDIR;
-        int rc=tmp_reserve(n,a); if (rc) return rc;
-        if (a>n->size) {
-            memset((void *)(n->data+n->size),0,a-n->size);
-            section_update(n,n->size,NULL,a-n->size);
-        }
-        n->size=a; return 0;
-    }
     if (op==RMDIR || op==REMOVE_FILE) {
         if (n->kind==DIRECTORY && vfs_child(n,0)) return -E_NOTEMPTY;
         unlink_tmp(n); return 0;
@@ -459,6 +497,7 @@ Node *vfs_child(const Node *dir, unsigned index) {
 /* Append boot-disk overlays after ext's last entry, sharing the cursor
  * between Linux getdents and Windows FindNextFile. */
 int vfs_item(const Node *dir,u64 *off,char *name,u64 *inode,u8 *kind) {
+    if (!*dir->path) return 0;
     const u64 overlay=1ull<<60;
     bool merged=dir->disk && (equal(dir->path,"/Windows/Apps") || equal(dir->path,"/Windows/System32"));
     while (dir->disk && *off<overlay) {
@@ -480,17 +519,73 @@ int vfs_item(const Node *dir,u64 *off,char *name,u64 *inode,u8 *kind) {
         *inode=ino; *kind=type; return rc;
     }
     if (*off==UINT64_MAX || (dir->disk && !merged)) return 0;
-    Node *node=vfs_child(dir,*off&(overlay-1));
+    Node *node;
+    if (dir->tmpfs) {
+        /* A scan may unlink every entry it returns. Use stable slot numbers
+         * so removing earlier entries never skips the next batch. */
+        size_t len=strlen(dir->path);
+        for (;;) {
+            if (*off>=count) return 0;
+            node=nodes+(*off)++;
+            if (node->tmpfs!=dir->tmpfs || !below(node->path,dir->path)) continue;
+            const char *p=node->path+len+1;
+            while (*p && *p!='/') p++;
+            if (!*p) break;
+        }
+    } else {
+        node=vfs_child(dir,*off&(overlay-1));
+        (*off)++;
+    }
     if (!node) return 0;
     const char *part=node->path+strlen(dir->path);
     if (*part=='/') ++part;
     strcopy(name,256,part);
     *inode=(u64)node/sizeof(Node); *kind=(node->mode>>12)&15;
-    (*off)++;
     return strlen(name);
 }
+u32 node_id(const Node *node) {
+    return node->disk?node->ino:0x80000000u+(u32)(node-nodes);
+}
 bool same_file(const Node *a,const Node *b) {
-    return a==b || (a->disk && b->disk && a->ino==b->ino);
+    return a==b || (a->disk && b->disk && a->links && b->links && a->ino==b->ino);
+}
+/* Check the entry both when accepting a disposition and when committing it.
+ * A close may run in another process, e.g. after handle inheritance. The
+ * caller setting the disposition must hold the disk-write permission. */
+static int removable(Node *node) {
+    bool dir=node->kind==DIRECTORY;
+    if (!*node->path || lookup(node->path,false)!=node) return -E_NOENT;
+    if ((!node->disk && !node->tmpfs) || service_database(node->path,dir) ||
+        (node->tmpfs && node==mounts[node->tmpfs-1]) || equal(node->path,"/") ||
+        equal(node->path,"/Windows")) return -E_ACCES;
+    if (section_busy(node,0)) return -E_BUSY;
+    if (dir) {
+        u64 off=0,ino; u8 type; char name[256]; int rc;
+        while ((rc=vfs_item(node,&off,name,&ino,&type))>0)
+            if (!equal(name,".") && !equal(name,"..")) return -E_NOTEMPTY;
+        if (rc<0) return rc;
+    }
+    return 0;
+}
+int vfs_can_delete(Node *node,bool ignore_readonly) {
+    if (node->disk && !permitted(DISK_WRITE)) return -E_ACCES;
+    if (!ignore_readonly && !(node->mode&0222) && node->kind!=DIRECTORY) return -E_ACCES;
+    return removable(node);
+}
+static void close_file(Object *o) {
+    Node *node=o->node;
+    if (o->delete_on_close) node->delete_pending=true;
+    Object **link=&node->opened;
+    while (*link!=o) link=&(*link)->next_file;
+    *link=o->next_file;
+    if ((o->posix_delete || (node->delete_pending && !node->opened)) && !removable(node)) {
+        if (node->tmpfs) unlink_tmp(node);
+        else volume_change(node->kind==DIRECTORY?RMDIR:REMOVE_FILE,node->path,NULL,0);
+    }
+    if (!node->opened) {
+        node->delete_pending=false;
+        if (!*node->path) { kfree((void *)node->data); node->data=NULL; }
+    }
 }
 /* LockFileEx identifies a byte range by the open file description. A dup
  * shares the lock, a new open of the same inode competes for it. */
@@ -513,7 +608,6 @@ int range_lock(Object *file,u64 begin,u64 size,unsigned mode) {
     *free=(struct RangeLock){file,begin,begin+size,mode==2}; return 0;
 }
 /* Whole-file POSIX locks belong to the process, not to a descriptor. */
-static struct Record { Node *node; int pid; u16 type; } records[128];
 void unlock_records(int pid,Node *node) {
     for (unsigned i=0;i<COUNT(records);i++) {
         struct Record *r=records+i;
@@ -582,9 +676,7 @@ void object_put(Object *o) {
 #ifndef __aarch64__
     if (o->type==SERVICE_OBJ) scm_release(o->id);
 #endif
-    if (o->type==FILE_OBJ && o->node && !--o->node->opens && !*o->node->path) {
-        kfree((void *)o->node->data); o->node->data=NULL;
-    }
+    if (o->type==FILE_OBJ && o->node) close_file(o);
     if (o->type==PIPE_OBJ && o->pipe && !--o->pipe->ends) kfree(o->pipe);
 #ifndef __aarch64__
     if (o->type == WINDOW_OBJ) {
@@ -636,7 +728,7 @@ int open_file(const char *path, unsigned flags, bool fold) {
     Node *node = lookup(path, fold);
     if (node && (flags & 0xc0) == 0xc0) return -E_EXIST;
     if (!node && (flags & 64)) {
-        int rc=vfs_change(CREATE_FILE,path,NULL,0644,0);
+        int rc=vfs_change(CREATE_FILE,path,NULL,0644);
         if (rc) return rc;
         node=lookup(path,false);
     }
@@ -645,9 +737,8 @@ int open_file(const char *path, unsigned flags, bool fold) {
     if ((flags & 65536) && node->kind != DIRECTORY) return -E_NOTDIR;
     if ((flags & 3) && node->kind==DIRECTORY) return -E_ISDIR;
     if ((flags & 3) && !(node->mode & 0222) && !node->disk) return -E_ROFS;
-    if ((flags&512) && section_busy(node,0)) return -E_BUSY;
-    if ((flags&512) && node->disk) {
-        int rc=volume_change(TRUNCATE,path,NULL,0,0);
+    if ((flags&512) && (node->disk || node->kind==TMPFILE)) {
+        int rc=vfs_setattr(node,TRUNCATE,0,0);
         if (rc) return rc;
     }
     int fd = install(FILE_OBJ, 0);
@@ -660,10 +751,9 @@ int open_file(const char *path, unsigned flags, bool fold) {
             o->tty=node->path[8]-'1';
         if (equal(node->path,"/dev/ttyS0")) o->tty=0;
     }
-    node->opens++;
+    o->next_file=node->opened; node->opened=o;
     o->flags = flags;
     if (flags & 0x80000) current->files->cloexec |= 1u << fd;
-    if ((flags & 512) && node->kind == TMPFILE) node->size = 0;
     return fd;
 }
 int close_fd(int fd) {
@@ -783,20 +873,21 @@ i64 file_read(int fd, u64 dst, size_t n, u64 *offset) {
     *pos += n;
     return n;
 }
-static i64 write_tmp(Node *node,u64 pos,const void *src,size_t n) {
-    if (node->kind!=TMPFILE) return -E_ROFS;
-    if (pos>TMP_MAX || n>TMP_MAX-pos) return -E_FBIG;
-    int rc=tmp_reserve(node,pos+n); if (rc) return rc;
+static i64 write_memory(Node *node,u64 pos,const void *src,size_t n) {
+    if (node->kind!=TMPFILE && !(node->disk && node->kind==REGULAR && !*node->path)) return -E_ROFS;
+    if (n>UINT64_MAX-pos) return -E_FBIG;
+    int rc=reserve_memory(node,pos+n); if (rc) return rc;
     if (pos>node->size) memset((u8 *)node->data+node->size,0,pos-node->size);
     memcpy((u8 *)node->data+pos,src,n);
     if (pos+n>node->size) node->size=pos+n;
+    node->mtime=boot_time+ticks/HZ;
     return n;
 }
 i64 write_regular(const Task *owner,Node *node,u64 pos,const void *src,size_t n) {
     if (!n) return 0;
     if (node->disk && (!permitted_for(owner,DISK_WRITE) || service_database(node->path,false))) return -E_ACCES;
     u64 old=node->size;
-    i64 done=node->disk?volume_write(node,pos,src,n):write_tmp(node,pos,src,n);
+    i64 done=node->disk && node->links?volume_write(node,pos,src,n):write_memory(node,pos,src,n);
     if (done>0) {
         if (pos>old) section_update(node,old,NULL,pos-old);
         section_update(node,pos,node->disk?src:node->data+pos,done);

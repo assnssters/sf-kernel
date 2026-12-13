@@ -99,7 +99,9 @@ EXPORT Handle CreateFileW(const uint16_t *path,Dword access,Dword share,Security
     Attributes attr = {sizeof(attr),NULL,&name,64 | (security && security->inherit ? 2 : 0),NULL,NULL};
     Io io;
     Handle h;
-    int rc = NtCreateFile(&h,access,&attr,&io,NULL,flags,share,modes[disposition],32,NULL,0);
+    Dword options=32 | (flags&0x200000); /* FILE_OPEN_REPARSE_POINT */
+    if (flags&0x04000000) { access|=0x10000; options|=0x1000; } /* FILE_FLAG_DELETE_ON_CLOSE */
+    int rc = NtCreateFile(&h,access,&attr,&io,NULL,flags,share,modes[disposition],options,NULL,0);
     if (rc) { SetLastError((Dword)rc==0xc0000035?80:RtlNtStatusToDosError(rc)); return (Handle)-1; }
     if (disposition==2 || disposition==4) SetLastError(io.count==1?183:0);
     return h;

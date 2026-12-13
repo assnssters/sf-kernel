@@ -282,6 +282,13 @@ static u32 next_utf8(const char **cursor) {
     *cursor+=n;
     return c;
 }
+unsigned next_utf16(const char **cursor,u16 *out) {
+    u32 c=next_utf8(cursor);
+    if (c<=65535) { out[0]=c; return 1; }
+    c-=65536;
+    out[0]=0xd800+(c>>10); out[1]=0xdc00+(c&1023);
+    return 2;
+}
 /* The shell has already split the arguments. Escape quotes and trailing
  * backslashes when rebuilding the Windows command line for other CRTs. */
 static bool parameters(Vm *vm, const Args *args) {
@@ -311,13 +318,7 @@ static bool parameters(Vm *vm, const Args *args) {
                 if (*s=='"' || (quoted && !*s)) slashes=slashes*2+(*s=='"');
                 if (used+slashes+4>=COUNT(line)) return false;
                 while (slashes--) line[used++]='\\';
-                if (*s) {
-                    u32 c=next_utf8(&s);
-                    if (c>65535) {
-                        c-=65536; line[used++]=0xd800+(c>>10); c=0xdc00+(c&1023);
-                    }
-                    line[used++]=c;
-                }
+                if (*s) used+=next_utf16(&s,line+used);
             }
             if (quoted) line[used++] = '"';
         }

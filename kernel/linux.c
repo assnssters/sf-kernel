@@ -28,6 +28,7 @@ static int path_flags(int dirfd, u64 ptr, char *path,bool follow) {
         Object *dir = object(dirfd, FILE_OBJ);
         if (!dir) return -E_BADF;
         if (dir->node->kind != DIRECTORY) return -E_NOTDIR;
+        if (!*dir->node->path) return -E_NOENT;
         base=dir->node->path;
     }
     return resolve_path(base,src,path,follow);
@@ -43,7 +44,7 @@ static int openat(int dir, u64 src, int flags,int mode) {
     int fd=open_file(path,flags,false);
     if (fd>=0 && create) {
         n=object(fd,FILE_OBJ)->node;
-        if (n->disk) rc=vfs_change(CHMOD,path,NULL,mode&~current->umask,0);
+        if (n->disk) rc=vfs_setattr(n,CHMOD,mode&~current->umask,0);
         else n->mode=0100000|(mode&0777&~current->umask);
         if (rc) { close_fd(fd); return rc; }
     }
@@ -51,7 +52,7 @@ static int openat(int dir, u64 src, int flags,int mode) {
 }
 static int stat_node(Node *node, u64 dst) {
     if (!node) return -E_NOENT;
-    struct Stat st = {.dev=1, .ino=(u64)node / sizeof(Node), .nlink=1, .mode=node->mode,
+    struct Stat st = {.dev=1, .ino=(u64)node / sizeof(Node), .nlink=!!*node->path, .mode=node->mode,
                       .size=node->size, .blksize=4096, .blocks=(node->size + 511)/512};
     if (node->disk) { st.dev=2; st.ino=node->ino; st.nlink=node->links; }
     st.uid=node->uid; st.gid=node->gid;
@@ -105,7 +106,7 @@ static int statx(int fd,u64 name,unsigned flags,u64 ptr) {
         u32 mask,blksize; u64 attr; u32 links,uid,gid; u16 mode,pad;
         u64 ino,size,blocks,supported; struct Timespec atime,btime,ctime,mtime;
         u32 rmajor,rminor,major,minor; u64 reserved[14];
-    } st={.mask=0x7ff,.blksize=4096,.links=n->disk?n->links:1,.mode=n->mode,.uid=n->uid,.gid=n->gid,
+    } st={.mask=0x7ff,.blksize=4096,.links=n->disk?n->links:!!*n->path,.mode=n->mode,.uid=n->uid,.gid=n->gid,
           .ino=n->disk?n->ino:(u64)n/sizeof(*n),.size=n->size,.blocks=(n->size+511)/512,.minor=n->disk?2:1,
           .atime={n->atime,0},.ctime={n->mtime,0},.mtime={n->mtime,0}};
     return copyout(ptr,&st,sizeof(st))?0:-E_FAULT;
@@ -463,19 +464,21 @@ static i64 dispatch(Syscall *f) {
     }
     case 76: case 77: case 90: case 91: case 92: case 93: case 94: case 132: case 235:
     case 260: case 268: case 280: {
-        int nr=f->rax; char path[PATH_MAX];
+        int nr=f->rax; Node *n;
         if (nr==77 && object(a,MEMFD_OBJ)) return memfd_resize(object(a,MEMFD_OBJ),b);
         bool at=nr>=260;
         if (nr==77 || nr==91 || nr==93 || (nr==280 && !b)) {
             Object *o=object(a,FILE_OBJ); if (!o) return -E_BADF;
-            strcopy(path,PATH_MAX,o->node->path);
+            if (nr==77 && !(o->flags&3)) return -E_INVAL;
+            n=o->node;
         } else {
+            char path[PATH_MAX];
             int rc=path_flags(at?(int)a:-100,at?b:a,path,nr!=94 && !(nr==280 && d&256));
             if (rc) return rc;
+            n=lookup(path,false); if (!n) return -E_NOENT;
         }
-        Node *n=lookup(path,false); if (!n) return -E_NOENT;
-        if (nr<=77) return vfs_change(TRUNCATE,path,NULL,b,0);
-        if (nr==90 || nr==91 || nr==268) return vfs_change(CHMOD,path,NULL,at?c:b,0);
+        if (nr<=77) return vfs_setattr(n,TRUNCATE,b,0);
+        if (nr==90 || nr==91 || nr==268) return vfs_setattr(n,CHMOD,at?c:b,0);
         if (nr==132 || nr==235 || nr==280) {
             u64 ptr=at?c:b; struct Timespec t[2]={{boot_time+ticks/HZ,0},{boot_time+ticks/HZ,0}};
             if (ptr && nr==132) {
@@ -485,10 +488,10 @@ static i64 dispatch(Syscall *f) {
                 if (t[i].nsec==1073741823) t[i].sec=boot_time+ticks/HZ;
                 if (t[i].nsec==1073741822) t[i].sec=i?n->mtime:n->atime;
             }
-            return vfs_change(TIMES,path,NULL,t[0].sec,t[1].sec);
+            return vfs_setattr(n,TIMES,t[0].sec,t[1].sec);
         }
         u32 uid=at?c:b,gid=at?d:c;
-        return vfs_change(CHOWN,path,NULL,uid==UINT32_MAX?n->uid:uid,gid==UINT32_MAX?n->gid:gid);
+        return vfs_setattr(n,CHOWN,uid==UINT32_MAX?n->uid:uid,gid==UINT32_MAX?n->gid:gid);
     }
     case 82: case 86: case 88: case 264: case 265: case 266: case 316: {
         bool link=f->rax==86 || f->rax==265, sym=f->rax==88 || f->rax==266,at=f->rax>=264;
@@ -498,7 +501,7 @@ static i64 dispatch(Syscall *f) {
         if (sym) {
             if (!userstr(src,PATH_MAX,a)) return -E_FAULT;
             if (!*src) return -E_NOENT;
-            return vfs_change(SYM,dst,src,0,0);
+            return vfs_change(SYM,dst,src,0);
         }
         rc=path_flags(at?(int)a:-100,at?b:a,src,link && at && (e&1024));
         if (rc) return rc;
@@ -506,17 +509,17 @@ static i64 dispatch(Syscall *f) {
             if (e&~1ull) return -E_INVAL;
             if ((e&1) && lookup(dst,false)) return -E_EXIST;
         }
-        return vfs_change(link?LINK:RENAME,src,dst,0,0);
+        return vfs_change(link?LINK:RENAME,src,dst,0);
     }
     case 83: case 84: case 87: case 258: case 263: {
         bool at=f->rax>=258,dir=f->rax==84 || (f->rax==263 && (c&512));
         char path[PATH_MAX]; int rc=path_flags(at?(int)a:-100,at?b:a,path,false);
         if (rc) return rc;
-        if (f->rax==83 || f->rax==258) return vfs_change(MKDIR,path,NULL,(at?c:b)&~current->umask,0);
+        if (f->rax==83 || f->rax==258) return vfs_change(MKDIR,path,NULL,(at?c:b)&~current->umask);
         Node *n=lookup(path,false);
         if (!n) return -E_NOENT;
         if (dir!=(n->kind==DIRECTORY)) return dir?-E_NOTDIR:-E_ISDIR;
-        return vfs_change(dir?RMDIR:REMOVE_FILE,path,NULL,0,0);
+        return vfs_change(dir?RMDIR:REMOVE_FILE,path,NULL,0);
     }
     case 85: return openat(-100,a,577,b);
     case 89: case 267: {

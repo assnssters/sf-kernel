@@ -105,14 +105,14 @@ static u32 save(void) {
     for (char suffix='0';suffix<='9';suffix++) {
         temp[sizeof(temp)-2]=suffix;
         if (lookup(temp,false)) continue;
-        rc=volume_change(CREATE_FILE,temp,NULL,0600,0);
+        rc=volume_change(CREATE_FILE,temp,NULL,0600);
         break;
     }
     if (!rc) {
         Node *n=lookup(temp,false);
         if (!n || !n->disk || volume_write(n,0,db,bytes)!=(i64)bytes) rc=-E_IO;
-        else rc=volume_change(RENAME,temp,SF_SERVICE_DB,0,0);
-        if (rc) volume_change(REMOVE_FILE,temp,NULL,0,0);
+        else rc=volume_change(RENAME,temp,SF_SERVICE_DB,0);
+        if (rc) volume_change(REMOVE_FILE,temp,NULL,0);
     }
     kfree(db);
     return rc?WRITE_ERROR:0;
@@ -260,7 +260,7 @@ static u32 launch(Service *s,u64 input,bool automatic) {
     strcopy(args->env[args->envc++],ARG_SIZE,"HOME=/root");
     int fd=open_file("/dev/null",2,false);
     if (fd<0) { kfree(args); return NO_MEMORY; }
-    Object *null=object(fd,FILE_OBJ),*stdio[]={null,null,null};
+    int stdio[]={fd,fd,fd};
     int pid=nt_spawn(path,"/Windows/System32",args,stdio,false,false,s->denied);
     close_fd(fd); kfree(args);
     if (pid<0) return pid==-E_NOEXEC?BAD_IMAGE:pid==-E_ACCES?ACCESS_DENIED:NO_MEMORY;

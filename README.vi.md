@@ -33,6 +33,10 @@ Khi WinMNG báo `4 RUNNING` và PID khác 0, mở lại địa chỉ trên máy 
 
 Sau khi đăng nhập, [bảng tài nguyên](docs/winmng.md#dashboard) hiển thị tiến trình Linux và Windows, tải CPU, RAM, ổ `C:\` dùng ext4 và lưu lượng trên `sf0`. Chờ một lần cập nhật để xem tốc độ đọc ghi và truyền nhận. Xung nhịp hiển thị là tần số tham chiếu của CPU ảo do SF đo khi khởi động.
 
+Mở [File Manager](docs/winmng.md#file-manager) để duyệt ổ `C:\`, tìm và sửa văn bản UTF-8, tải tệp lên hoặc xuống, sao chép, di chuyển và xoá cả cây thư mục. Mục **Properties** hiển thị dung lượng thư mục và số byte còn trống trên ổ. WinMNG có thể nén và giải nén ZIP, TAR và TAR.GZ.
+
+Chạy `make test-winmng WINMNG=./winmng.exe` để kiểm tra trên volume tạm. Bài thử tạo mật khẩu cho lần chạy đầu, đăng nhập khi chạy từ Bash rồi đăng nhập lại sau khi dịch vụ tự khởi động. Cả hai lần đều đối chiếu tệp 262.148 byte, phần tải xuống qua HTTP 206 và nội dung của ba định dạng nén. Bài thử cũng kiểm tra thư mục `C:\SfFiles` đã được xoá sau lần khởi động thứ hai.
+
 Để WinMNG tự chạy từ lần khởi động SFOS tiếp theo, dùng `sc.exe config WinMNG start= auto`. Kiểm tra `sc.exe qc WinMNG` để thấy `START_TYPE: 2`. SFOS lưu cấu hình tại `/Windows/System32/config/SFServices`. Nếu dùng `WIN_APPS` để đưa tệp EXE vào máy ảo, truyền lại biến này mỗi lần khởi động. Sau khi khởi động lại, dùng `sc.exe query WinMNG` để kiểm tra trạng thái trước khi mở trang web. Chạy trực tiếp bằng `./run.sh exe` hoặc đặt `CMD` sang chương trình khác sẽ bỏ qua bước tự khởi động dịch vụ.
 
 Khi gõ `exit` trên tty1, SFOS gửi `SERVICE_CONTROL_SHUTDOWN` cho các dịch vụ nhận lệnh này và dùng `STOP` cho các dịch vụ chỉ nhận lệnh dừng. Tất cả dịch vụ có chung 5 giây để thoát. Sau đó SFOS kết thúc tiến trình dịch vụ còn lại rồi đồng bộ ổ đĩa.
@@ -290,6 +294,16 @@ SFOS_DIR=state/wintest WIN_APPS='build/win/win10.exe build/win/sfdevice.sys' ./r
 `make -s -j8 test-windows` cần ảnh SFOS, tải ứng dụng vào `SF_CACHE` và kiểm tra SHA256 theo [danh sách nguồn](tools/windows_test.py). Sáu chương trình Windows x64 nguyên bản đã chạy gồm `jq.exe` 1.8.2, `lz4.exe` 1.11.1, `zstd.exe` 1.6.0 cùng `sqlite3.exe`, `sqldiff.exe` và `sqlite3_rsync.exe` 3.55.0. [Log](docs/windows.log) ghi kết quả lọc JSON, so khớp SHA256 sau nén và giải nén, đồng bộ cơ sở dữ liệu và `PRAGMA integrity_check` sau khi boot lại. Bài thử còn nén luồng có 10 MiB byte NUL bằng `zstd.exe`, giải nén bằng `zstd` trên Linux rồi đối chiếu từng byte.
 
 ![Console SFOS chạy các chương trình Windows trong QEMU](docs/windows.png)
+
+### Thao tác với tệp Windows
+
+Khi hai tiến trình Windows mở cùng một tệp, `CreateFileA/W` kiểm tra quyền đọc, ghi và xoá của mỗi bên với chế độ chia sẻ của bên kia, kể cả khi dùng hai liên kết cứng. Mở chỉ để xem thuộc tính không chặn lượt mở khác. `DuplicateHandle` có thể giảm quyền của bản sao nhưng vẫn giữ chế độ chia sẻ ban đầu. Khi chuyển hướng các luồng chuẩn qua `STARTUPINFO`, mỗi luồng giữ quyền riêng, kể cả quyền chỉ ghi nối vào cuối tệp.
+
+`CopyFileExA/W` báo tiến độ theo từng khối 64 KiB. `PROGRESS_STOP` giữ phần đã chép, `PROGRESS_CANCEL` xoá phần đó và `PROGRESS_QUIET` tắt thông báo tiếp theo. `NtQueryDirectoryFile` trả về từng nhóm tên UTF-16. Các handle nhân bản dùng chung vị trí duyệt. Mở lại thư mục tạo lượt duyệt riêng. [Bài thử Windows](tests/winfiles.c) còn kiểm tra mở đường dẫn tương đối sau khi đổi tên thư mục cha và xoá liên kết tượng trưng mà vẫn giữ nguyên đích.
+
+Thông thường, SF đánh dấu tệp chờ xoá cho tới khi đóng hết các lượt mở qua tên đó. Với `FILE_DISPOSITION_FLAG_POSIX_SEMANTICS`, tên biến mất khi đóng handle yêu cầu xoá và mọi bản sao của nó. Các handle khác vẫn đọc, ghi và đổi kích thước được. `make test-storage` kiểm tra 18 điểm trên ext2, ext3 và ext4, gồm ghi qua tên đã xoá khi còn liên kết cứng và tạo tệp mới cùng tên. Khi mất liên kết cuối, SF giữ nội dung tệp còn mở trong RAM, tối đa 128 MiB tuỳ bộ nhớ còn trống.
+
+`GetFinalPathNameByHandleA/W` thường trả về đường dẫn có tiền tố `\\?\`. Riêng với `winmng.exe` và cờ mặc định, SF trả về dạng `C:\…` để WinMNG nhận đúng ổ đĩa khi xem **Properties** và tính chỗ trống trước khi nén.
 
 ### Bộ nhớ chia sẻ trên Windows
 

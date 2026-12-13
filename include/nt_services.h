@@ -43,6 +43,7 @@
     X(NtQuerySystemTime, 0x5a) \
     X(NtQueryPerformanceCounter, 0x31) \
     X(NtQueryInformationFile, 0x11) \
+    X(NtQueryDirectoryFile, 0x35) \
     X(NtSetInformationFile, 0x27) \
     X(NtFlushBuffersFile, 0x4b) \
     X(NtDeviceIoControlFile, 0x07) \

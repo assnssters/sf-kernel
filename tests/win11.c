@@ -13,6 +13,7 @@ NTSYSAPI NTSTATUS NTAPI NtOpenSection(PHANDLE,ACCESS_MASK,POBJECT_ATTRIBUTES);
 NTSYSAPI NTSTATUS NTAPI NtQuerySection(HANDLE,ULONG,PVOID,SIZE_T,PSIZE_T);
 NTSYSAPI NTSTATUS NTAPI NtMapViewOfSection(HANDLE,HANDLE,PVOID *,ULONG_PTR,SIZE_T,PLARGE_INTEGER,PSIZE_T,ULONG,ULONG,ULONG);
 NTSYSAPI NTSTATUS NTAPI NtFlushVirtualMemory(HANDLE,PVOID *,PSIZE_T,PIO_STATUS_BLOCK);
+void file_operations(void);
 typedef struct { void *base; ULONG attributes; LARGE_INTEGER size; } SectionInfo;
 #define CHECK(x) do { if (!(x)) { puts("FAIL win11 " #x); ExitProcess(1); } } while (0)
 
@@ -284,10 +285,13 @@ static void child(void) {
     STARTUPINFOW si;
     GetStartupInfoW(&si);
     si.dwFlags=STARTF_USESTDHANDLES; si.hStdOutput=write;
+    CHECK(DuplicateHandle(me,file,me,&si.hStdInput,GENERIC_READ,TRUE,0));
+    CHECK(DuplicateHandle(me,file,me,&si.hStdError,FILE_APPEND_DATA,TRUE,0));
     PROCESS_INFORMATION pi;
     WCHAR line[]=L"win10.exe --child \"42 🌏\"";
     CHECK(SetEnvironmentVariableW(L"SF_PARENT",L"child value"));
     CHECK(CreateProcessW(NULL,line,NULL,NULL,TRUE,CREATE_SUSPENDED,NULL,L"Z:/root",&si,&pi));
+    CHECK(CloseHandle(si.hStdInput) && CloseHandle(si.hStdError));
     CHECK(CloseHandle(duplicate) && CloseHandle(data)); /* only the child holds the name */
     inspect_child(pi.dwProcessId);
     DWORD code;
@@ -302,6 +306,11 @@ static void child(void) {
     CHECK(!strcmp(message,"child") && !OpenFileMappingA(FILE_MAP_READ,FALSE,"Vùng 🌏") && GetLastError()==ERROR_FILE_NOT_FOUND);
     CHECK(UnmapViewOfFile(message));
     puts("[pass] named mappings across processes, inherited read-only access and child cleanup");
+    char appended;
+    CHECK(GetFileSize(file,NULL)==65536+8 && SetFilePointer(file,-1,NULL,FILE_END)==65536+7);
+    CHECK(ReadFile(file,&appended,1,&n,NULL) && n==1 && appended=='!');
+    CHECK(SetFilePointer(file,-1,NULL,FILE_END)==65536+7 && SetEndOfFile(file));
+    puts("[pass] redirected stdin and stderr retain separate read-only and append-only rights");
     CHECK(!strcmp(view,"from-child") && view[34]=='E' && view[35]=='F' && CloseHandle(mapping) && CloseHandle(file));
     memcpy(view+65536,"persist",7);
     CHECK(!memcmp(tail,"persist",7) && FlushViewOfFile(view+65536,7));
@@ -418,6 +427,7 @@ int main(void) {
     counters();
     sections();
     file_views();
+    file_operations();
     child();
     device();
     return 0;

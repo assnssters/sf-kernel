@@ -24,8 +24,12 @@ IMPORT LONG NtQueryPerformanceCounter(LARGE_INTEGER *,LARGE_INTEGER *);
 static inline BOOL success(LONG status) {
     if (!status) return TRUE;
     switch ((DWORD)status) {
+    case 0x80000006: SetLastError(ERROR_NO_MORE_FILES); break;
+    case 0xc0000101: SetLastError(ERROR_DIR_NOT_EMPTY); break;
+    case 0xc0000103: SetLastError(ERROR_DIRECTORY); break;
     case 0xc0000034: SetLastError(ERROR_FILE_NOT_FOUND); break;
     case 0xc0000035: SetLastError(ERROR_ALREADY_EXISTS); break;
+    case 0xc0000043: SetLastError(ERROR_SHARING_VIOLATION); break;
     case 0xc0000008: case 0xc0000024: SetLastError(ERROR_INVALID_HANDLE); break;
     case 0xc0000017: SetLastError(ERROR_NOT_ENOUGH_MEMORY); break;
     case 0xc0000018: case 0xc0000019: SetLastError(ERROR_INVALID_ADDRESS); break;

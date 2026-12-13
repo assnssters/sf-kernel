@@ -181,24 +181,71 @@ EXPORT BOOL WINAPI MoveFileA(LPCSTR from,LPCSTR to) { return success(SfPath(SF_M
 EXPORT BOOL WINAPI MoveFileW(LPCWSTR from,LPCWSTR to) {
     char a[PATH_CAP],b[PATH_CAP]; return narrow(from,a) && narrow(to,b) && MoveFileA(a,b);
 }
-EXPORT BOOL WINAPI CopyFileA(LPCSTR src,LPCSTR dest,BOOL exclusive) {
+EXPORT BOOL WINAPI CopyFileExA(LPCSTR src,LPCSTR dest,LPPROGRESS_ROUTINE cb,LPVOID data,LPBOOL cancel,DWORD flags) {
+    if (flags&~COPY_FILE_FAIL_IF_EXISTS) { SetLastError(ERROR_NOT_SUPPORTED); return FALSE; }
+    if (cancel && *cancel) { SetLastError(ERROR_REQUEST_ABORTED); return FALSE; }
     HANDLE in=CreateFileA(src,GENERIC_READ,FILE_SHARE_READ,NULL,OPEN_EXISTING,0,NULL);
     if (in==INVALID_HANDLE_VALUE) return FALSE;
-    HANDLE out=CreateFileA(dest,GENERIC_WRITE,0,NULL,exclusive?CREATE_NEW:CREATE_ALWAYS,0,NULL);
-    BOOL ok=out!=INVALID_HANDLE_VALUE;
-    char buf[2048];
-    while (ok) {
-        DWORD n,w;
-        ok=ReadFile(in,buf,sizeof(buf),&n,NULL);
-        if (!ok || !n) break;
-        ok=WriteFile(out,buf,n,&w,NULL) && w==n;
+    HANDLE out=INVALID_HANDLE_VALUE;
+    SfInfo src_info,dst_info;
+    DWORD err=0,reason=CALLBACK_STREAM_SWITCH;
+    BOOL discard=FALSE;
+    const DWORD block=65536;
+    BYTE *buf=NULL;
+    if (!handle_info(in,&src_info)) { err=GetLastError(); goto done; }
+    if (src_info.type!=FILE_TYPE_DISK || (src_info.attributes&FILE_ATTRIBUTE_DIRECTORY)) {
+        err=ERROR_ACCESS_DENIED; goto done;
     }
+    buf=HeapAlloc(GetProcessHeap(),0,block);
+    if (!buf) { err=ERROR_NOT_ENOUGH_MEMORY; goto done; }
+    /* Check identity before truncating, including alternate hard-link names. */
+    out=CreateFileA(dest,GENERIC_WRITE|DELETE,0,NULL,flags&COPY_FILE_FAIL_IF_EXISTS?CREATE_NEW:OPEN_ALWAYS,0,NULL);
+    if (out==INVALID_HANDLE_VALUE || !handle_info(out,&dst_info)) { err=GetLastError(); goto done; }
+    if (src_info.inode==dst_info.inode) { err=ERROR_SHARING_VIOLATION; goto done; }
+    if (dst_info.type!=FILE_TYPE_DISK || (dst_info.attributes&FILE_ATTRIBUTE_READONLY)) {
+        err=ERROR_ACCESS_DENIED; goto done;
+    }
+    if (dst_info.bytes && !SetEndOfFile(out)) { err=GetLastError(); goto done; }
+    LARGE_INTEGER size={.QuadPart=src_info.bytes},copied={0};
+    for (;;) {
+        DWORD action=cb?cb(size,copied,size,copied,1,reason,in,out,data):PROGRESS_CONTINUE;
+        if (action==PROGRESS_QUIET) cb=NULL;
+        if ((cancel && *(volatile BOOL *)cancel) || action==PROGRESS_STOP || action==PROGRESS_CANCEL) {
+            err=ERROR_REQUEST_ABORTED; discard=action!=PROGRESS_STOP; break;
+        }
+        LONGLONG left=size.QuadPart-copied.QuadPart;
+        if (!left) break;
+        DWORD n;
+        if (!ReadFile(in,buf,left<block?(DWORD)left:block,&n,NULL)) { err=GetLastError(); break; }
+        if (!n) { err=ERROR_HANDLE_EOF; break; }
+        for (DWORD pos=0;pos<n;) {
+            DWORD w;
+            if (!WriteFile(out,buf+pos,n-pos,&w,NULL)) { err=GetLastError(); goto done; }
+            if (!w) { err=ERROR_WRITE_FAULT; goto done; }
+            pos+=w; copied.QuadPart+=w;
+        }
+        reason=CALLBACK_CHUNK_FINISHED;
+    }
+done:
+    if (discard) {
+        FILE_DISPOSITION_INFO remove={TRUE};
+        SetFileInformationByHandle(out,FileDispositionInfo,&remove,sizeof(remove));
+    }
+    if (buf) HeapFree(GetProcessHeap(),0,buf);
     CloseHandle(in);
     if (out!=INVALID_HANDLE_VALUE) CloseHandle(out);
-    return ok;
+    if (err) SetLastError(err);
+    return !err;
+}
+EXPORT BOOL WINAPI CopyFileExW(LPCWSTR from,LPCWSTR to,LPPROGRESS_ROUTINE cb,LPVOID data,LPBOOL cancel,DWORD flags) {
+    char a[PATH_CAP],b[PATH_CAP];
+    return narrow(from,a) && narrow(to,b) && CopyFileExA(a,b,cb,data,cancel,flags);
+}
+EXPORT BOOL WINAPI CopyFileA(LPCSTR src,LPCSTR dest,BOOL exclusive) {
+    return CopyFileExA(src,dest,NULL,NULL,NULL,exclusive?COPY_FILE_FAIL_IF_EXISTS:0);
 }
 EXPORT BOOL WINAPI CopyFileW(LPCWSTR from,LPCWSTR to,BOOL exclusive) {
-    char a[PATH_CAP],b[PATH_CAP]; return narrow(from,a) && narrow(to,b) && CopyFileA(a,b,exclusive);
+    return CopyFileExW(from,to,NULL,NULL,NULL,exclusive?COPY_FILE_FAIL_IF_EXISTS:0);
 }
 static DWORD path_text(unsigned op,LPCSTR src,void *out,DWORD count,BOOL wide) {
     char name[PATH_CAP];
@@ -287,6 +334,7 @@ EXPORT BOOL WINAPI FindNextFileA(HANDLE h,LPWIN32_FIND_DATAA data) {
         *data=(WIN32_FIND_DATAA){.dwFileAttributes=f.dwFileAttributes,.ftCreationTime=f.ftCreationTime,
             .ftLastAccessTime=f.ftLastAccessTime,.ftLastWriteTime=f.ftLastWriteTime,
             .nFileSizeHigh=f.nFileSizeHigh,.nFileSizeLow=f.nFileSizeLow};
+        if (f.dwFileAttributes&FILE_ATTRIBUTE_REPARSE_POINT) data->dwReserved0=IO_REPARSE_TAG_SYMLINK;
         copy_text(s->dir.name,data->cFileName,MAX_PATH,FALSE);
         return TRUE;
     }
@@ -311,7 +359,7 @@ EXPORT HANDLE WINAPI FindFirstFileA(LPCSTR path,LPWIN32_FIND_DATAA data) {
 static BOOL wide_data(WIN32_FIND_DATAA *src,WIN32_FIND_DATAW *dst) {
     *dst=(WIN32_FIND_DATAW){.dwFileAttributes=src->dwFileAttributes,.ftCreationTime=src->ftCreationTime,
         .ftLastAccessTime=src->ftLastAccessTime,.ftLastWriteTime=src->ftLastWriteTime,
-        .nFileSizeHigh=src->nFileSizeHigh,.nFileSizeLow=src->nFileSizeLow};
+        .nFileSizeHigh=src->nFileSizeHigh,.nFileSizeLow=src->nFileSizeLow,.dwReserved0=src->dwReserved0};
     return MultiByteToWideChar(CP_UTF8,0,src->cFileName,-1,dst->cFileName,MAX_PATH)>0;
 }
 EXPORT HANDLE WINAPI FindFirstFileW(LPCWSTR path,LPWIN32_FIND_DATAW data) {
