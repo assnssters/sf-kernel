@@ -7,6 +7,7 @@
 static u64 available[MAX_PAGES / 64];
 static u8 references[MAX_PAGES];
 static size_t pages, cursor,total_pages;
+size_t memory_pages(void) { return total_pages; }
 static Spinlock pmm;
 static u64 active_root;
 extern u64 boot_pml4[];

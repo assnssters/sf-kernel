@@ -1,0 +1,46 @@
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <iphlpapi.h>
+#include "nt_files.h"
+#define EXPORT __declspec(dllexport)
+__declspec(dllimport) LONG SfStats(SfNic *,ULONG_PTR);
+EXPORT void WINAPI FreeMibTable(PVOID p) { LocalFree(p); }
+EXPORT DWORD WINAPI GetIfTable2(PMIB_IF_TABLE2 *out) {
+    SfNic nic;
+    if (!out) return ERROR_INVALID_PARAMETER;
+    if (SfStats(&nic,2)) return ERROR_NO_DATA;
+    MIB_IF_TABLE2 *t=LocalAlloc(LPTR,sizeof(*t)); if (!t) return ERROR_NOT_ENOUGH_MEMORY;
+    t->NumEntries=1;
+    MIB_IF_ROW2 *row=t->Table;
+    row->InterfaceIndex=1; row->Type=IF_TYPE_ETHERNET_CSMACD; row->Mtu=1500;
+    row->OperStatus=IfOperStatusUp; row->PhysicalAddressLength=6;
+    for (int i=0;i<6;i++) row->PhysicalAddress[i]=nic.mac[i];
+    row->InOctets=nic.rx; row->OutOctets=nic.tx;
+    lstrcpyW(row->Alias,L"sf0"); lstrcpyW(row->Description,L"VirtIO Ethernet");
+    *out=t; return 0;
+}
+typedef struct {
+    IP_ADAPTER_ADDRESSES a;
+    IP_ADAPTER_UNICAST_ADDRESS u;
+    SOCKADDR_IN ip;
+} Adapter;
+EXPORT ULONG WINAPI GetAdaptersAddresses(ULONG family,ULONG flags,PVOID reserved,PIP_ADAPTER_ADDRESSES data,PULONG size) {
+    if (!size || reserved || (family && family!=AF_INET)) return ERROR_INVALID_PARAMETER;
+    SfNic nic;
+    if (SfStats(&nic,2)) return ERROR_NO_DATA;
+    ULONG cap=*size; *size=sizeof(Adapter);
+    if (!data || cap<*size) return ERROR_BUFFER_OVERFLOW;
+    Adapter *p=(void *)data;
+    for (unsigned i=0;i<sizeof(*p);i++) ((BYTE *)p)[i]=0;
+    data->Length=sizeof(*data); data->IfIndex=1; data->IfType=IF_TYPE_ETHERNET_CSMACD;
+    data->AdapterName="sf0"; data->FriendlyName=L"sf0"; data->Description=L"VirtIO Ethernet";
+    data->Mtu=1500; data->OperStatus=IfOperStatusUp; data->PhysicalAddressLength=6;
+    for (int i=0;i<6;i++) data->PhysicalAddress[i]=nic.mac[i];
+    if (!(flags&GAA_FLAG_SKIP_UNICAST)) {
+        data->FirstUnicastAddress=&p->u; p->u.Length=sizeof(p->u);
+        p->ip.sin_family=AF_INET; p->ip.sin_addr.s_addr=nic.address;
+        p->u.Address=(SOCKET_ADDRESS){(void *)&p->ip,sizeof(p->ip)};
+        p->u.OnLinkPrefixLength=__builtin_popcount(nic.mask);
+    }
+    return 0;
+}

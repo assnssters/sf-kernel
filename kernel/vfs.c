@@ -507,6 +507,7 @@ void object_put(Object *o) {
     if (o->type==FILE_OBJ) for (unsigned i=0;i<COUNT(ranges);i++) if (ranges[i].file==o) ranges[i].file=NULL;
     release_lock(o);
     if (o->type==SOCK_OBJ) socket_free(o->private);
+    if (o->type==AFD_OBJ) { object_put(o->completion); kfree(o->private); }
     if (o->type==EPOLL_OBJ || o->type==PORT_OBJ) kfree(o->private);
     if (o->type==SECTION_OBJ) nt_section_free(o->section);
     if (o->type==FILE_OBJ && o->node && !--o->node->opens && !*o->node->path) {
@@ -628,14 +629,18 @@ static i64 pipe_io(Object *o,u64 ptr,size_t n,bool write) {
     return count;
 }
 i64 random_bytes(u64 dst,size_t n) {
-    static u64 seed=0x9e3779b97f4a7c15ull;
+    if (!n) return 0;
     if (!vm_check(current->vm,dst,n,RW)) return -E_FAULT;
-    u32 lo,hi;
-    __asm__ volatile("rdtsc":"=a"(lo),"=d"(hi));
-    seed^=(u64)hi<<32|lo;
-    for (size_t i=0;i<n;i++) {
-        seed^=seed<<13; seed^=seed>>7; seed^=seed<<17;
-        ((u8 *)dst)[i]=seed;
+    u32 features;
+    u32 leaf=1;
+    __asm__ volatile("cpuid":"=c"(features),"+a"(leaf)::"ebx","edx");
+    if (!(features&(1u<<30))) return -E_IO;
+    for (size_t i=0;i<n;i+=8) {
+        u64 bits; bool ok;
+        unsigned tries=10;
+        do { __asm__ volatile("rdrand %0":"=r"(bits),"=@ccc"(ok)); } while (!ok && --tries);
+        if (!ok) return -E_IO;
+        memcpy((void *)(dst+i),&bits,MIN(n-i,8));
     }
     return n;
 }

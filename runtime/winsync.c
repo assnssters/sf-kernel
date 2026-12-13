@@ -15,7 +15,7 @@ IMPORT LONG NtDuplicateObject(HANDLE,HANDLE,HANDLE,HANDLE *,DWORD,ULONG,ULONG);
 IMPORT LONG SfSection(HANDLE,ULONG_PTR,ULONGLONG,void *,DWORD,BOOL);
 IMPORT LONG SfFlushSection(const void *,SIZE_T);
 IMPORT LONG NtUnmapViewOfSection(HANDLE,void *);
-IMPORT LONG SfPort(HANDLE,void *,ULONG_PTR);
+IMPORT LONG SfPort(HANDLE,void *,ULONG_PTR,ULONG_PTR);
 IMPORT LONG SfWaitAddress(ULONG_PTR,volatile void *,const void *,DWORD);
 
 EXPORT DWORD WINAPI WaitForSingleObjectEx(HANDLE h,DWORD ms,BOOL alertable) {
@@ -250,23 +250,40 @@ EXPORT BOOL WINAPI FlushViewOfFile(LPCVOID p,SIZE_T bytes) {
 }
 typedef struct { ULONG_PTR key; OVERLAPPED *ptr; ULONGLONG bytes; } Packet;
 EXPORT HANDLE WINAPI CreateIoCompletionPort(HANDLE file,HANDLE port,ULONG_PTR key,DWORD threads) {
-    (void)key; (void)threads;
-    if (file!=INVALID_HANDLE_VALUE || port) { SetLastError(ERROR_NOT_SUPPORTED); return NULL; }
-    return success(SfPort(NULL,&port,0))?port:NULL;
+    (void)threads;
+    BOOL create=!port;
+    if (create && !success(SfPort(NULL,&port,0,0))) return NULL;
+    if (file!=INVALID_HANDLE_VALUE && !success(SfPort(port,file,2,key))) {
+        if (create) CloseHandle(port);
+        return NULL;
+    }
+    return port;
 }
 EXPORT BOOL WINAPI PostQueuedCompletionStatus(HANDLE port,DWORD bytes,ULONG_PTR key,LPOVERLAPPED ptr) {
-    Packet data={key,ptr,bytes}; return port && success(SfPort(port,&data,1));
+    Packet data={key,ptr,bytes}; return port && success(SfPort(port,&data,1,0));
 }
 EXPORT BOOL WINAPI GetQueuedCompletionStatus(HANDLE port,LPDWORD bytes,PULONG_PTR key,LPOVERLAPPED *ptr,DWORD ms) {
     if (!port || !ptr || !bytes || !key) return FALSE;
     ULONGLONG start=GetTickCount64();
     Packet data;
     for (;;) {
-        LONG rc=SfPort(port,&data,0);
+        LONG rc=SfPort(port,&data,0,0);
         if (!rc) { *bytes=data.bytes; *key=data.key; *ptr=data.ptr; return TRUE; }
         *ptr=NULL;
         if (rc!=WAIT_TIMEOUT) return success(rc);
         if (ms!=INFINITE && GetTickCount64()-start>=ms) { SetLastError(WAIT_TIMEOUT); return FALSE; }
         Sleep(1);
     }
+}
+EXPORT BOOL WINAPI GetQueuedCompletionStatusEx(HANDLE port,LPOVERLAPPED_ENTRY out,ULONG cap,PULONG n,DWORD ms,BOOL alertable) {
+    (void)alertable;
+    if (!out || !n || !cap) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    *n=0;
+    do {
+        OVERLAPPED_ENTRY *e=&out[*n];
+        if (!GetQueuedCompletionStatus(port,&e->dwNumberOfBytesTransferred,&e->lpCompletionKey,&e->lpOverlapped,*n?0:ms))
+            return *n!=0;
+        e->Internal=0; ++*n;
+    } while (*n<cap);
+    return TRUE;
 }

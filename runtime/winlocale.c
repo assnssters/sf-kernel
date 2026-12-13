@@ -48,6 +48,13 @@ EXPORT BOOL WINAPI EnumSystemLocalesW(LOCALE_ENUMPROCW fn,DWORD flags) {
     fn(en); return TRUE;
 }
 static int wlen(LPCWSTR s) { int n=0; while (s[n]) n++; return n; }
+EXPORT int WINAPI lstrlenW(LPCWSTR s) { return s?wlen(s):0; }
+EXPORT LPWSTR WINAPI lstrcpyW(LPWSTR out,LPCWSTR in) {
+    if (!out || !in) return NULL;
+    LPWSTR dst=out;
+    while ((*dst++=*in++)) {}
+    return out;
+}
 static int put(LPCWSTR s,LPWSTR buf,int size) {
     int n=wlen(s)+1;
     if (!size) return n;
@@ -118,6 +125,9 @@ EXPORT int WINAPI CompareStringW(LCID id,DWORD flags,LPCWSTR a,int na,LPCWSTR b,
         if (x!=y) return x<y?CSTR_LESS_THAN:CSTR_GREATER_THAN;
     }
     return na==nb?CSTR_EQUAL:na<nb?CSTR_LESS_THAN:CSTR_GREATER_THAN;
+}
+EXPORT int WINAPI CompareStringOrdinal(LPCWSTR a,int na,LPCWSTR b,int nb,BOOL fold) {
+    return CompareStringW(LOCALE_INVARIANT,fold?NORM_IGNORECASE:0,a,na,b,nb);
 }
 EXPORT int WINAPI LCMapStringW(LCID id,DWORD flags,LPCWSTR src,int n,LPWSTR dst,int cap) {
     if (!src || !n || !IsValidLocale(id,0)) { SetLastError(ERROR_INVALID_PARAMETER); return 0; }

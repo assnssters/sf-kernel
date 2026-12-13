@@ -58,6 +58,10 @@ static u32 create_file(u64 *a) {
     bool inherit;
     if (!file_path(a[2],path,&inherit)) return INVALID_PARAMETER;
     if (!vm_check(current->vm,a[0],8,RW) || !vm_check(current->vm,a[3],16,RW)) return FAULT;
+    if (iequal(path,"/Device/Afd/Mio")) {
+        IoStatus io={SUCCESS,1}; copyout(a[3],&io,sizeof(io));
+        return publish(install(AFD_OBJ,0),a[0]);
+    }
     unsigned disposition = (u32)a[7];
     bool write = a[1] & 0x40000006, read = a[1] & 0x80000001;
     unsigned flags = write ? (read ? 2 : 1) : 0;
@@ -132,6 +136,11 @@ static u32 file_info(u64 *a,bool set) {
 static u32 path_service(u64 *a) {
     char path[PATH_MAX],buf[PATH_MAX],dst[PATH_MAX];
     if (a[0]==SF_CWD) strcopy(path,PATH_MAX,current->cwd);
+    else if (a[0]==SF_REALPATH) {
+        Object *o=object(slot(a[1]),FILE_OBJ);
+        if (!o || !dos_path(o->node->path,buf)) return INVALID_HANDLE;
+        return copyout(a[2],buf,strlen(buf)+1)?SUCCESS:FAULT;
+    }
     else if (!userstr(buf,sizeof(buf),a[1]) || win_path(buf,path)) return NOT_FOUND;
     Node *node=lookup(path,false);
     if (!node && a[0]!=SF_FULL && a[0]!=SF_MKDIR) return NOT_FOUND;
@@ -155,10 +164,10 @@ static u32 path_service(u64 *a) {
         rc=vfs_change(a[0]==SF_RMDIR?RMDIR:REMOVE_FILE,path,NULL,0,0); break;
     case SF_MODE: rc=vfs_change(CHMOD,path,NULL,(node->mode&~0222u)|(a[2]&1?0:0200),0); break;
     case SF_TIMES: rc=vfs_change(TIMES,path,NULL,a[2],a[3]); break;
-    case SF_MOVE:
+    case SF_MOVE: case SF_LINK:
         if (!userstr(buf,sizeof(buf),a[2]) || win_path(buf,dst)) return INVALID_PARAMETER;
-        if (lookup(dst,false)) return EXISTS;
-        rc=vfs_change(RENAME,path,dst,0,0); break;
+        if (lookup(dst,false) && (!a[3] || a[0]==SF_LINK)) return EXISTS;
+        rc=vfs_change(a[0]==SF_MOVE?RENAME:LINK,path,dst,0,0); break;
     default: return INVALID_PARAMETER;
     }
     return !rc?SUCCESS:rc==-E_EXIST?EXISTS:rc==-E_NOENT?NOT_FOUND:DENIED;
@@ -173,7 +182,10 @@ static u32 directory(u64 *a) {
     if (rc<=0) return rc?NOT_FOUND:END_OF_FILE;
     return copyout(a[1],&item,sizeof(item))?SUCCESS:FAULT;
 }
+static u32 afd_poll(Object *,u64 *);
 static u32 device_io(u64 *a) {
+    Object *afd=object(slot(a[0]),AFD_OBJ);
+    if (afd) return afd_poll(afd,a);
     Object *o=object(slot(a[0]),FILE_OBJ);
     if (!o) return INVALID_HANDLE;
     if (!vm_check(current->vm,a[4],16,RW)) return FAULT;
@@ -668,6 +680,62 @@ static u32 flush_section(u64 *a) {
 }
 typedef struct { u64 key,ptr,bytes; } Packet;
 typedef struct { unsigned first,count; Packet data[64]; } Port;
+typedef struct { u64 timeout; u32 count,exclusive; u64 handle; u32 events,status; } PollInfo;
+typedef struct { u64 iosb,context,output,serial; int pid; bool cancelled; PollInfo request; } Watch;
+/* AFD_POLL keeps the IOSB and output buffer live until IOCP dequeue. Recheck
+ * the mapping and socket identity on completion, including after close/reuse. */
+static u32 afd_poll(Object *afd,u64 *a) {
+    PollInfo info;
+    if ((u32)a[5]!=0x12024 || a[1] || a[2] || !afd->completion) return UNSUPPORTED;
+    if ((u32)a[7]<sizeof(info) || (u32)a[9]<sizeof(info) || !copyin(&info,a[6],sizeof(info)) ||
+        info.count!=1 || !vm_check(current->vm,a[8],sizeof(info),RW)) return INVALID_PARAMETER;
+    Object *sock=object(slot(info.handle),SOCK_OBJ);
+    if (!sock) return INVALID_HANDLE;
+    if (!afd->private) afd->private=kmalloc(MAX_FD*sizeof(Watch));
+    Watch *list=afd->private;
+    if (!list) return NO_MEMORY;
+    for (unsigned i=0;i<MAX_FD;i++) if (!list[i].iosb) {
+        IoStatus pending={0x103,0};
+        if (!copyout(a[4],&pending,sizeof(pending))) return FAULT;
+        list[i]=(Watch){a[4],a[3],a[8],sock->pos,current->pid,false,info};
+        return 0x103;
+    }
+    return NO_MEMORY;
+}
+static u32 cancel_io(u64 *a) {
+    Object *afd=object(slot(a[0]),AFD_OBJ);
+    if (afd && afd->private) for (Watch *w=afd->private;w<(Watch *)afd->private+MAX_FD;w++) {
+        if (!w->iosb || w->pid!=current->pid || (a[1] && w->iosb!=a[1])) continue;
+        IoStatus result={0,0};
+        if (!copyout(a[2],&result,sizeof(result))) return FAULT;
+        w->cancelled=true; return SUCCESS;
+    }
+    return 0xc0000225;
+}
+static u32 poll_port(Object *port,u64 out) {
+    for (int i=0;i<MAX_FD;i++) {
+        Object *afd=object(i,AFD_OBJ);
+        if (!afd || afd->completion!=port || !afd->private) continue;
+        for (Watch *w=afd->private;w<(Watch *)afd->private+MAX_FD;w++) {
+            if (!w->iosb || w->pid!=current->pid) continue;
+            PollInfo info=w->request;
+            Object *s=object(slot(info.handle),SOCK_OBJ);
+            unsigned events=32; /* local close */
+            if (s && s->pos==w->serial) {
+                unsigned revents=socket_events(s);
+                events=((revents&1?129:0)|(revents&4?4:0)|(revents&8?272:0)|(revents&16?8:0))&info.events;
+                if (!events && !w->cancelled) continue;
+            }
+            info.events=w->cancelled?0:events; info.status=0;
+            IoStatus iosb={w->cancelled?0xc0000120u:0,w->cancelled?0:sizeof(info)};
+            Packet pkt={afd->pos,w->context,iosb.info};
+            if (!copyout(out,&pkt,sizeof(pkt))) return FAULT;
+            bool ok=copyout(w->output,&info,sizeof(info)) && copyout(w->iosb,&iosb,sizeof(iosb));
+            w->iosb=0; return ok?SUCCESS:FAULT;
+        }
+    }
+    return TIMEOUT;
+}
 static u32 port(u64 *a) {
     if (!a[0]) {
         int fd=install(PORT_OBJ,0);
@@ -678,12 +746,17 @@ static u32 port(u64 *a) {
     Object *o=object(slot(a[0]),PORT_OBJ);
     if (!o) return INVALID_HANDLE;
     Port *p=o->private;
+    if (a[2]==2) {
+        Object *afd=object(slot(a[1]),AFD_OBJ);
+        if (!afd || afd->completion) return INVALID_PARAMETER;
+        afd->completion=o; o->refs++; afd->pos=a[3]; return SUCCESS;
+    }
     if (a[2]) {
         if (p->count==COUNT(p->data)) return NO_MEMORY;
         if (!copyin(&p->data[(p->first+p->count)%COUNT(p->data)],a[1],sizeof(Packet))) return FAULT;
         p->count++;
     } else {
-        if (!p->count) return TIMEOUT;
+        if (!p->count) return poll_port(o,a[1]);
         if (!copyout(a[1],&p->data[p->first],sizeof(Packet))) return FAULT;
         p->first=(p->first+1)%COUNT(p->data); p->count--;
     }
@@ -725,6 +798,35 @@ static u32 window_service(u32 nr, u64 *a) {
 }
 static u32 dispatch(u32 nr, u64 *a) {
     switch (nr) {
+    case NtCancelIoFileEx: return cancel_io(a);
+    case SfEnumKey: {
+        Object *key=object(slot(a[0]),KEY_OBJ);
+        if (!key) return INVALID_HANDLE;
+        for (unsigned i=0;i<value_count;i++) if (values[i].key==key->id && !a[1]--)
+            return copyout(a[2],values[i].name,strlen(values[i].name)+1)?SUCCESS:FAULT;
+        return 0x8000001a;
+    }
+    case SfRandom: return random_bytes(a[0],a[1])<0?0xc0000001:SUCCESS;
+    case SfStats: {
+        if (a[1]==2) return net_info(a[0])?SUCCESS:NOT_FOUND;
+        StatFs st={0};
+        if (a[1] && volume_stats(&st)) return UNSUPPORTED;
+        SfStatsInfo info={memory_pages(),free_pages(),ticks,st.blocks*st.bsize,st.bavail*st.bsize,current->tty+1,current->pid};
+        return copyout(a[0],&info,sizeof(info))?SUCCESS:FAULT;
+    }
+    case NtQueryInformationProcess: {
+        Object *o=object(slot(a[0]),PROCESS_OBJ);
+        Task *t=a[0]==UINT64_MAX?current:o?task_find(o->id):NULL;
+        if (!t) return INVALID_HANDLE;
+        u64 info[]={0x103,t->pid==current->pid?0x7ff9f000:0,1,8,t->pid,t->ppid};
+        u32 size=sizeof(info);
+        if ((u32)a[1]==26) { info[0]=0; size=8; }
+        else if ((u32)a[1]==24) { info[0]=t->tty+1; size=4; }
+        else if ((u32)a[1]) return UNSUPPORTED;
+        if (a[4] && !copyout(a[4],&size,4)) return FAULT;
+        if ((u32)a[3]<size) return 0xc0000004;
+        return copyout(a[2],info,size)?SUCCESS:FAULT;
+    }
     case SfPath: return path_service(a);
     case SfPipe: return pipe_service(a);
     case SfSpawn: return spawn(a);
@@ -829,10 +931,29 @@ static u32 dispatch(u32 nr, u64 *a) {
     default: return UNSUPPORTED;
     }
 }
+static i64 winsock(u64 cmd,u64 ptr) {
+    u64 arg[6];
+    if (!copyin(arg,ptr,sizeof(arg))) return -E_FAULT;
+    if (cmd!=41) {
+        int fd=slot(arg[0]); Object *o=object(fd,SOCK_OBJ);
+        if (!o) return -E_BADF;
+        if (cmd==16) { o->flags=(o->flags&~2048u)|(arg[1]?2048:0); return 0; }
+        if (cmd==3) return close_fd(fd);
+        arg[0]=fd;
+    }
+    if (cmd<41 || cmd>55 || cmd==53) return -E_INVAL;
+    Frame call={.rax=cmd,.rdi=arg[0],.rsi=arg[1],.rdx=arg[2],.r10=arg[3],.r8=arg[4],.r9=arg[5]};
+    /* WinSock accept inherits FIONBIO. Linux accept needs explicit SOCK_NONBLOCK. */
+    if (cmd==43) { call.rax=288; call.r10=object(arg[0],SOCK_OBJ)->flags&2048; }
+    i64 rc=socket_call(&call);
+    if (current->state==IO_WAIT || rc<0) return rc;
+    return cmd==41 || cmd==43?(i64)handle(rc):rc;
+}
 void nt_call(Frame *f) {
     u64 a[11] = {f->r10,f->rdx,f->r8,f->r9};
     unsigned extra = 0;
     switch ((u32)f->rax) {
+    case SfSocket: f->rax=winsock(a[0],a[1]); return;
     case SfModule: f->rax=pe_module(a[0],a[1],a[2],a[3]); return;
     case NtDeviceIoControlFile: extra=6; break;
     case NtDuplicateObject: extra=3; break;
@@ -843,7 +964,7 @@ void nt_call(Frame *f) {
     case NtReadFile: case NtWriteFile: extra = 5; break;
     case NtCreateKey: extra = 3; break;
     case NtQueryValueKey: case NtSetValueKey: case NtAllocateVirtualMemory: case NtQueryVirtualMemory: extra = 2; break;
-    case NtQueryInformationThread: case NtProtectVirtualMemory: extra = 1; break;
+    case NtQueryInformationThread: case NtQueryInformationProcess: case NtProtectVirtualMemory: extra = 1; break;
     }
     if (extra && !copyin(a+4,f->rsp+40,8*extra)) { f->rax = FAULT; return; }
     f->rax = dispatch(f->rax,a);

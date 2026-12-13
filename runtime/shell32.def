@@ -1,0 +1,4 @@
+EXPORTS
+    IsUserAnAdmin @680
+    CommandLineToArgvW
+    ShellExecuteW

@@ -63,6 +63,7 @@ void memory_init(void);
 u64 page_alloc(void);
 void page_free(u64);
 size_t free_pages(void);
+size_t memory_pages(void);
 size_t memory_info(char *,size_t,bool);
 void *kmalloc(size_t);
 void kfree(void *);
@@ -146,7 +147,7 @@ typedef struct {
 } Window;
 typedef struct { unsigned ends, head, used; u8 data[8192]; } Pipe;
 enum ObjectKind { FILE_OBJ, THREAD_OBJ, KEY_OBJ, MUTEX_OBJ, WINDOW_OBJ, PIPE_OBJ, SOCK_OBJ, EPOLL_OBJ,
-                  EVENT_OBJ, SEMAPHORE_OBJ, SECTION_OBJ, PORT_OBJ, PROCESS_OBJ };
+                  EVENT_OBJ, SEMAPHORE_OBJ, SECTION_OBJ, PORT_OBJ, PROCESS_OBJ, AFD_OBJ };
 typedef struct Object {
     enum ObjectKind type;
     unsigned refs;
@@ -155,7 +156,7 @@ typedef struct Object {
     unsigned flock;
     u8 stream,tty;
     char *nt_name;
-    struct Object *lock_next;
+    struct Object *lock_next,*completion;
     union { Node *node; int id; Mutex mutex; Window *window; Pipe *pipe; void *private; struct SharedSection *section; };
 } Object;
 typedef struct {
@@ -191,6 +192,7 @@ void unlock_records(int,Node *);
 int pipe_create(u64,int);
 void net_init(void);
 void net_poll(void);
+bool net_info(u64);
 void socket_free(void *);
 unsigned socket_events(Object *);
 i64 socket_io(Object *,u64,size_t,bool,int,u64,u64);

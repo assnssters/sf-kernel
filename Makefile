@@ -18,6 +18,7 @@ IPFLAGS := -I$(IP)/include -U_FORTIFY_SOURCE
 KERNEL += $(patsubst %.c,build/%.o,$(wildcard $(IP)/core/*.c $(IP)/core/ipv4/*.c $(IP)/netif/*.c))
 SYS := build/root/Windows/System32
 WINLIBS := $(addprefix $(SYS)/,ntdll.dll kernel32.dll kernelbase.dll user32.dll msvcrt.dll ucrtbase.dll vcruntime140.dll shlwapi.dll advapi32.dll ntoskrnl.exe)
+WINLIBS += $(addprefix $(SYS)/,shell32.dll bcrypt.dll bcryptprimitives.dll ws2_32.dll userenv.dll wtsapi32.dll gdi32.dll iphlpapi.dll psapi.dll pdh.dll powrprof.dll winmm.dll oleaut32.dll)
 MUSL_LOADER ?= /lib/ld-musl-x86_64.so.1
 GLIBC_LOADER ?= /lib64/ld-linux-x86-64.so.2
 GLIBC ?= /lib/x86_64-linux-gnu/libc.so.6
@@ -187,7 +188,7 @@ boot-disk build/sfos/boot.img: $(DISK_INPUTS) tools/pack.py $(WINLIBS) build/roo
 
 # The OS project supplies a pristine filesystem. Preserve the writable copy
 # across boots, including when only the kernel is rebuilt.
-.PHONY: boot-disk sfos sfos-image test-apt test-windows
+.PHONY: boot-disk sfos sfos-image test-apt test-windows test-winmng
 SFOS_FS ?= ../sfos/build/sfos.ext4
 SFOS_DIR ?= state/sfos
 sfos sfos-image: override BOOT_DIR = $(SFOS_DIR)
@@ -205,6 +206,9 @@ test-apt:
 WIN_TEST := build/win/win10.exe build/win/win11.exe build/root/bin/plugin.dll build/win/sfdevice.sys
 test-windows: $(WIN_TEST)
 	python3 tools/windows_test.py "$(SFOS_FS)" $(WIN_TEST)
+WINMNG ?= ./winmng.exe
+test-winmng: build/sfos/boot.img
+	python3 tools/winmng_test.py "$(SFOS_FS)" "$(WINMNG)"
 build/sf.img: build/initramfs $(DISK_INPUTS)
 	python3 tools/disk.py build/boot.bin build/kernel.bin $< $@
 app-image: $(ROOT) $(DISK_INPUTS)
@@ -275,16 +279,25 @@ build/win/math/%.o: $(MATH)/%.c $(wildcard $(MATH)/*.h)
 $(SYS)/msvcrt.dll: runtime/msvcrt.c runtime/crt_io.c runtime/crt_start.c runtime/jump.S runtime/crt.h third_party/nanoprintf.h include/nt_files.h include/pe_start.h runtime/crt.def $(MATH_OBJS) build/libntdll.a
 	@mkdir -p $(@D)
 	$(WINCC) $(WINFLAGS) -shared -Wl,-e,0,--image-base,0x180000000 $(filter %.c %.S %.def %.o %.a,$^) -o $@ -lkernel32 -lgcc
-$(SYS)/ntdll.dll build/libntdll.a &: runtime/ntdll.S runtime/loader.c runtime/unwind.c runtime/wdm.c include/nt_services.h include/pe_start.h
+$(SYS)/ntdll.dll build/libntdll.a &: runtime/ntdll.S runtime/loader.c runtime/unwind.c runtime/wdm.c runtime/rtl.c include/nt_services.h include/pe_start.h
 	@mkdir -p $(SYS)
 	$(WINCC) $(WINFLAGS) -shared -Wl,-e,0,--export-all-symbols,--image-base,0x180000000,--out-implib,build/libntdll.a $(filter %.S %.c,$^) -o $(SYS)/ntdll.dll
 WIN_TIME := $(addprefix build/win/math/,__secs_to_tm.o __tm_to_secs.o __year_to_secs.o __month_to_secs.o)
-$(SYS)/kernel32.dll: runtime/kernel32.c runtime/kernel32.def runtime/winbase.c runtime/winfile.c runtime/winsys.c runtime/winsync.c runtime/winheap.c runtime/winprocess.c runtime/winlocale.c runtime/win.h include/nt_files.h include/pe_start.h build/libntdll.a $(WIN_TIME)
+$(SYS)/kernel32.dll: runtime/kernel32.c runtime/kernel32.def runtime/winbase.c runtime/winfile.c runtime/winsys.c runtime/winsync.c runtime/winheap.c runtime/winprocess.c runtime/winlocale.c runtime/winextra.c runtime/win.h include/nt_files.h include/pe_start.h build/libntdll.a $(WIN_TIME)
 	$(WINCC) $(WINFLAGS) -shared -Wl,-e,0,--image-base,0x190000000 $(filter %.c %.def %.o %.a,$^) -o $@
 $(SYS)/user32.dll: runtime/user32.c build/libntdll.a
-	$(WINCC) $(WINFLAGS) -shared -Wl,-e,0,--image-base,0x180000000 $^ -o $@
-$(SYS)/advapi32.dll: runtime/advapi32.c build/libntdll.a
+	$(WINCC) $(WINFLAGS) -shared -Wl,-e,0,--image-base,0x1a0000000 $^ -o $@ -lkernel32
+$(SYS)/advapi32.dll: runtime/advapi32.c runtime/services.c build/libntdll.a
 	$(WINCC) $(WINFLAGS) -shared -Wl,-e,0,--image-base,0x1d0000000 $^ -o $@ -lkernel32
+$(SYS)/shell32.dll: runtime/shell32.c third_party/wine/argv.c runtime/shell32.def
+	@mkdir -p $(@D)
+	$(WINCC) $(WINFLAGS) -shared -Wl,-e,0,--image-base,0x1e1000000 $^ -o $@ -lkernel32
+$(SYS)/bcryptprimitives.dll: runtime/bcryptprimitives.def runtime/forward.S
+	@mkdir -p $(@D)
+	$(WINCC) $(WINFLAGS) -shared -Wl,-e,0,--image-base,0x1e2000000 $^ -o $@
+$(SYS)/%.dll: runtime/%.c build/libntdll.a
+	$(WINCC) $(WINFLAGS) -shared -Wl,-e,0,--enable-auto-image-base $(filter %.c %.a,$^) -o $@ -lkernel32 -lgcc
+$(SYS)/iphlpapi.dll build/kernel/net.o: include/nt_files.h
 $(SYS)/shlwapi.dll: runtime/shlwapi.c
 	@mkdir -p $(@D)
 	$(WINCC) $(WINFLAGS) -shared -Wl,-e,0,--image-base,0x1b0000000 $< -o $@ -lkernel32

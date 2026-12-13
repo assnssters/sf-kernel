@@ -1,5 +1,6 @@
 #include "io.h"
 #include "virtio.h"
+#include "nt_files.h"
 #include <lwip/init.h>
 #include <lwip/netif.h>
 #include <lwip/etharp.h>
@@ -15,6 +16,13 @@ static struct netif nic;
 static Ring rx,tx;
 static u8 *frames;
 static bool active;
+static SfNic counters;
+bool net_info(u64 out) {
+    if (!active) return false;
+    counters.address=nic.ip_addr.addr; counters.mask=nic.netmask.addr; counters.gateway=nic.gw.addr;
+    counters.dns=dns_getserver(0)->addr; memcpy(counters.mac,nic.hwaddr,6);
+    return copyout(out,&counters,sizeof(counters));
+}
 u32 sys_now(void) { return ticks*(1000/HZ); }
 u32 net_random(void) {
     u32 value;
@@ -24,6 +32,7 @@ u32 net_random(void) {
 static err_t transmit(struct netif *dev,struct pbuf *p) {
     (void)dev;
     if (p->tot_len>1518) return ERR_BUF;
+    counters.tx+=p->tot_len;
     u8 buf[1528]={0};
     pbuf_copy_partial(p,buf+10,p->tot_len,0);
     tx.desc[0]=(Desc){dma(buf),10u+p->tot_len,0,0};
@@ -70,6 +79,7 @@ void net_poll(void) {
     for (int i=0;active && i<32 && complete(&rx,&u);i++) {
         CHECK(u.id<rx.size);
         if (u.len>=24 && u.len<=2048) {
+            counters.rx+=u.len-10;
             struct pbuf *p=pbuf_alloc(PBUF_RAW,u.len-10,PBUF_RAM);
             if (p) {
                 pbuf_take(p,frames+u.id*2048+10,u.len-10);
@@ -152,9 +162,11 @@ void socket_free(void *ptr) {
     kfree(s);
 }
 static int store(Socket *s,int flags) {
+    static u64 serial;
     int fd=install(SOCK_OBJ,0);
     if (fd<0) { socket_free(s); return fd; }
     Object *o=object(fd,SOCK_OBJ); o->private=s; o->flags=(flags&2048)|2;
+    o->pos=++serial;
     if (flags&0x80000) current->files->cloexec|=1u<<fd;
     return fd;
 }

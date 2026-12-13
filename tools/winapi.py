@@ -1,4 +1,4 @@
-"""Inspect named PE32+ exports in the actual SF runtime binaries."""
+"""Inspect PE32+ exports in the actual SF runtime binaries."""
 import argparse
 from pathlib import Path
 from struct import unpack_from
@@ -32,12 +32,16 @@ def image(path):
     return read, offset, section, string, pe
 
 
-def exports(path):
+def exports(path, ordinals=None):
     read, offset, section, string, pe = image(path)
     address, length = read('II', pe+136)
     if not length:
         return
-    names, table, strings, indices = read('IIII', offset(address)+24)
+    base, count, names, table, strings, indices = read('IIIIII', offset(address)+16)
+    if ordinals is not None:
+        for index in range(count):
+            if read('I',offset(table)+4*index)[0]:
+                ordinals.add((path.name.lower(),f'#{base+index}'))
     for i in range(names):
         name, = read('I', offset(strings)+4*i)
         index, = read('H', offset(indices)+2*i)
@@ -82,7 +86,7 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('directory', nargs='?', type=Path, default=Path('build/root/Windows/System32'))
     parser.add_argument('--list', action='store_true')
-    parser.add_argument('--check', type=Path, nargs='+', help='compare named imports against System32')
+    parser.add_argument('--check', type=Path, nargs='+', help='compare named and ordinal imports against System32')
     parser.add_argument('--forward', type=Path, nargs=2, metavar=('DLL', 'DEF'))
     args = parser.parse_args()
     if args.forward:
@@ -96,7 +100,7 @@ if __name__ == '__main__':
         parser.error('No DLLs found. Run make winapi first.')
     total, available = [], set()
     for path in files:
-        rows = list(exports(path))
+        rows = list(exports(path,available))
         total.extend(rows)
         available.update((path.name.lower(), name) for name, _ in rows)
         kinds = [kind for _, kind in rows]

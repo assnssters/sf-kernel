@@ -55,6 +55,12 @@
     X(SfExitCode, 0x200c) \
     X(SfHandleFlags, 0x200d) \
     X(SfFlushSection, 0x200e) \
+    X(SfSocket, 0x200f) \
+    X(SfRandom, 0x2010) \
+    X(SfStats, 0x2011) \
+    X(NtCancelIoFileEx, 0x2012) \
+    X(SfEnumKey, 0x2013) \
+    X(NtQueryInformationProcess, 0x19) \
     X(NtUserMessageBox, 0x1001) \
     X(NtUserCreateWindowEx, 0x1002) \
     X(NtUserShowWindow, 0x1003) \

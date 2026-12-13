@@ -57,6 +57,18 @@ EXPORT LONG WINAPI RegCreateKeyExW(HKEY key,LPCWSTR path,DWORD reserved,LPWSTR c
 EXPORT LONG WINAPI RegCloseKey(HKEY key) {
     return prefix(key) || CloseHandle(key)?ERROR_SUCCESS:ERROR_INVALID_HANDLE;
 }
+__declspec(dllimport) LONG SfEnumKey(HKEY,ULONG,char *);
+EXPORT LONG WINAPI RegEnumValueW(HKEY key,DWORD index,LPWSTR name,LPDWORD n,LPDWORD reserved,LPDWORD type,LPBYTE data,LPDWORD size) {
+    if (!n || reserved) return ERROR_INVALID_PARAMETER;
+    char buf[64];
+    LONG rc=SfEnumKey(key,index,buf);
+    if ((DWORD)rc==0x8000001a) return ERROR_NO_MORE_ITEMS;
+    if (rc) return error(rc);
+    DWORD needed=MultiByteToWideChar(CP_UTF8,0,buf,-1,NULL,0);
+    if (!name || *n<needed) return ERROR_MORE_DATA;
+    MultiByteToWideChar(CP_UTF8,0,buf,-1,name,*n); *n=needed-1;
+    return RegQueryValueExW(key,name,NULL,type,data,size);
+}
 EXPORT LONG WINAPI RegSetValueExW(HKEY key,LPCWSTR name,DWORD reserved,DWORD type,const BYTE *data,DWORD len) {
     if (reserved || (!data && len)) return ERROR_INVALID_PARAMETER;
     UNICODE_STRING value; RtlInitUnicodeString(&value,name);

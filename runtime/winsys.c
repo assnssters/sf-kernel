@@ -283,7 +283,11 @@ EXPORT void WINAPI OutputDebugStringW(LPCWSTR s) {
 }
 EXPORT BOOL WINAPI ReadConsoleW(HANDLE h,LPVOID data,DWORD len,LPDWORD read,PCONSOLE_READCONSOLE_CONTROL control) {
     DWORD mode,n=0;
-    if (control || !data || !read || !GetConsoleMode(h,&mode)) return FALSE;
+    if (!data || !read || (control && (control->nLength!=sizeof(*control) || control->nInitialChars>len))) {
+        SetLastError(ERROR_INVALID_PARAMETER); return FALSE;
+    }
+    if (!GetConsoleMode(h,&mode)) return FALSE;
+    if (control) { n=control->nInitialChars; control->dwControlKeyState=0; }
     while (n<len) {
         char buf[4]; DWORD used;
         if (!ReadFile(h,buf,1,&used,NULL)) return FALSE;
@@ -293,7 +297,7 @@ EXPORT BOOL WINAPI ReadConsoleW(HANDLE h,LPVOID data,DWORD len,LPDWORD read,PCON
         int units=MultiByteToWideChar(CP_UTF8,0,buf,bytes,(WCHAR *)data+n,len-n);
         if (!units) return FALSE;
         n+=units;
-        if (c=='\n' || !(mode&ENABLE_LINE_INPUT)) break;
+        if (c=='\n' || !(mode&ENABLE_LINE_INPUT) || (control && c<32 && (control->dwCtrlWakeupMask&(1u<<c)))) break;
     }
     *read=n; return TRUE;
 }
@@ -305,6 +309,22 @@ EXPORT BOOL WINAPI GetConsoleScreenBufferInfo(HANDLE h,PCONSOLE_SCREEN_BUFFER_IN
     return TRUE;
 }
 static LPTOP_LEVEL_EXCEPTION_FILTER filter;
+static PVECTORED_EXCEPTION_HANDLER handlers[16];
+EXPORT PVOID WINAPI AddVectoredExceptionHandler(ULONG first,PVECTORED_EXCEPTION_HANDLER handler) {
+    if (!handler) return NULL;
+    for (int i=0;i<16;i++) {
+        int slot=first?7-i:8+i;
+        if (slot<0 || slot>=16) break;
+        PVECTORED_EXCEPTION_HANDLER empty=NULL;
+        if (__atomic_compare_exchange_n(&handlers[slot],&empty,handler,0,__ATOMIC_RELEASE,__ATOMIC_RELAXED))
+            return &handlers[slot];
+    }
+    return NULL;
+}
+EXPORT ULONG WINAPI RemoveVectoredExceptionHandler(PVOID handle) {
+    for (unsigned i=0;i<16;i++) if (handle==&handlers[i]) return __atomic_exchange_n(&handlers[i],NULL,__ATOMIC_ACQ_REL)!=NULL;
+    return 0;
+}
 EXPORT LPTOP_LEVEL_EXCEPTION_FILTER WINAPI SetUnhandledExceptionFilter(LPTOP_LEVEL_EXCEPTION_FILTER fn) {
     return __atomic_exchange_n(&filter,fn,__ATOMIC_ACQ_REL);
 }
@@ -321,5 +341,9 @@ EXPORT void WINAPI RaiseException(DWORD code,DWORD flags,DWORD n,const ULONG_PTR
         for (DWORD i=0;i<record.NumberParameters;i++) record.ExceptionInformation[i]=args[i];
     }
     EXCEPTION_POINTERS info={&record,&context};
+    for (unsigned i=0;i<16;i++) {
+        PVECTORED_EXCEPTION_HANDLER fn=__atomic_load_n(&handlers[i],__ATOMIC_ACQUIRE);
+        if (fn && fn(&info)==EXCEPTION_CONTINUE_EXECUTION && !record.ExceptionFlags) return;
+    }
     if (UnhandledExceptionFilter(&info)!=EXCEPTION_CONTINUE_EXECUTION || record.ExceptionFlags) ExitProcess(code);
 }

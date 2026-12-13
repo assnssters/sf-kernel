@@ -160,6 +160,15 @@ EXPORT SIZE_T WINAPI HeapCompact(HANDLE handle,DWORD flags) {
     release(h); return largest;
 }
 EXPORT HLOCAL WINAPI LocalFree(HLOCAL ptr) { return HeapFree(&process,0,ptr)?NULL:ptr; }
+EXPORT HGLOBAL WINAPI GlobalAlloc(UINT flags,SIZE_T n) {
+    return HeapAlloc(&process,(flags&GMEM_ZEROINIT)?HEAP_ZERO_MEMORY:0,n);
+}
+EXPORT HGLOBAL WINAPI GlobalFree(HGLOBAL h) { return HeapFree(&process,0,h)?NULL:h; }
+EXPORT SIZE_T WINAPI GlobalSize(HGLOBAL h) {
+    SIZE_T size=HeapSize(&process,0,h); return size==EMPTY?0:size;
+}
+EXPORT LPVOID WINAPI GlobalLock(HGLOBAL h) { return GlobalSize(h)?h:NULL; }
+EXPORT BOOL WINAPI GlobalUnlock(HGLOBAL h) { SetLastError(GlobalSize(h)?0:ERROR_INVALID_HANDLE); return FALSE; }
 EXPORT HLOCAL WINAPI LocalAlloc(UINT flags,SIZE_T n) {
     if (flags&LMEM_MOVEABLE) { SetLastError(ERROR_NOT_SUPPORTED); return NULL; }
     return HeapAlloc(&process,flags&LMEM_ZEROINIT?HEAP_ZERO_MEMORY:0,n);

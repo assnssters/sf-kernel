@@ -1,0 +1,83 @@
+"""Run a supplied WinMNG release on a disposable SFOS volume."""
+import hashlib
+from http.client import HTTPConnection
+import os
+from pathlib import Path
+import re
+import secrets
+import shlex
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+
+from serial import Serial
+
+
+def fetch(port, path):
+    connection = HTTPConnection('127.0.0.1', port, timeout=10)
+    try:
+        connection.request('GET', path, headers={'Connection': 'close'})
+        response = connection.getresponse()
+        data = response.read()
+        print(f'GET {path} HTTP {response.status}, {len(data)} bytes')
+        if path == '/':
+            if response.status != 303 or response.getheader('Location') != '/login':
+                raise RuntimeError('Missing redirect to /login')
+        elif response.status != 200 or b'WinMNG' not in data or b'</html>' not in data:
+            raise RuntimeError('Incomplete WinMNG login page')
+    finally:
+        connection.close()
+
+
+def run(work, seed, program):
+    app = work/'winmng.exe'
+    shutil.copyfile(program, app)
+    print(hashlib.sha256(app.read_bytes()).hexdigest(), app.name, flush=True)
+    subprocess.run([sys.executable, 'tools/winapi.py', '--check', app], check=True)
+    os.environ.update(SFOS_DIR=str(work), SFOS_FS=str(seed), WIN_APPS='', SF_FORWARD='')
+    result = subprocess.run(['./run.sh', 'exe', app, '--help'], input=b'', capture_output=True, timeout=60)
+    if result.returncode or result.stderr or b'WinMNG' not in result.stdout or b'--host' not in result.stdout:
+        raise RuntimeError((result.returncode, result.stdout[:256], result.stderr[:1024]))
+    print('winmng.exe --help exited 0')
+    with socket.socket() as sock:
+        sock.bind(('127.0.0.1', 0))
+        port = sock.getsockname()[1]
+    os.environ.update(WIN_APPS=shlex.quote(str(app)), SF_FORWARD=f'{port}:8765')
+    tty = Serial(['timeout', '-k', '4', '100', './run.sh', 'sfos'], 'build/winmng.log', terminal=True)
+    password = secrets.token_hex(12)
+    try:
+        tty.expect('sfos# ', 40)
+        tty.send('cd /Windows/Apps\n')
+        tty.expect('sfos# ')
+        tty.send('./winmng.exe\n')
+        prompt = r'Create WinMNG password .*: |WinMNG listening on http://0\.0\.0\.0:8765'
+        tty.expect(prompt)
+        if b'Create WinMNG password' in tty.log:
+            tty.send(password+'\n')
+            tty.expect('Confirm password: ')
+            tty.send(password+'\n')
+            tty.expect(r'WinMNG listening on http://0\.0\.0\.0:8765', 45)
+        fetch(port, '/')
+        for _ in range(3):
+            fetch(port, '/login')
+        tty.send('\x03')
+        tty.expect('sfos# ')
+        tty.send('exit 0\n')
+        tty.expect(r'\[init\] status=0 .*\n')
+        if tty.guest.wait(timeout=8) or re.search(rb'PANIC|\[exception\]|panicked at|\[pe\] unresolved', tty.log):
+            raise RuntimeError('WinMNG guest failed')
+    finally:
+        if tty.guest.poll() is None:
+            tty.guest.terminate()
+            tty.guest.wait(timeout=8)
+        tty.log = tty.log.replace(password.encode(), b'[test input]')
+        tty.close()
+    subprocess.run(['e2fsck', '-fn', work/'rootfs.ext4'], check=True)
+
+
+if __name__ == '__main__':
+    with tempfile.TemporaryDirectory(dir='build') as temp:
+        run(Path(temp).resolve(), Path(sys.argv[1]).resolve(strict=True), Path(sys.argv[2]).resolve(strict=True))
+    print('WinMNG startup, redirect, login HTML, repeat connections and shutdown verified')

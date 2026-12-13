@@ -46,7 +46,19 @@ case "${1:-shell}" in
         else
             seed=${2:-"$seed"}
         fi
-        set -- -netdev user,id=net0 -device virtio-net-pci,netdev=net0,disable-modern=on \
+        forward=
+        if [ -n "${SF_FORWARD:-}" ]; then
+            host_port=${SF_FORWARD%:*}
+            guest_port=${SF_FORWARD#*:}
+            for port in "$host_port" "$guest_port"; do
+                case $port in ''|*[!0-9]*) echo 'Expected SF_FORWARD=host_port:guest_port' >&2; exit 2 ;; esac
+                if [ "${#port}" -gt 5 ] || [ "$port" -lt 1 ] || [ "$port" -gt 65535 ]; then
+                    echo 'Port must be 1..65535' >&2; exit 2
+                fi
+            done
+            forward=,hostfwd=tcp:127.0.0.1:$host_port-:$guest_port
+        fi
+        set -- -netdev "user,id=net0$forward" -device virtio-net-pci,netdev=net0,disable-modern=on \
             -drive "if=none,id=root,format=raw,file=$root" -device virtio-blk-pci,drive=root,disable-modern=on ;;
     *) echo 'Usage: ./run.sh [shell|test|sfos [sfos.ext4|sfos.ext4.gz]|exe file.exe [args...]]' >&2; exit 2 ;;
 esac

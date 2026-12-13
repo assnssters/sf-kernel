@@ -176,7 +176,11 @@ static bool imports(Loader *l, Module *m) {
                 if (!read_name(l,m,thunk+2,name,sizeof(name))) return false;
                 address = symbol(l,dll,name,0,0);
             }
-            if (!address) { logstr("[pe] unresolved "); logstr(dll->path); putc('!'); logstr(name); putc('\n'); return false; }
+            if (!address) {
+                logstr("[pe] unresolved "); logstr(dll->path); putc('!');
+                if (thunk>>63) { putc('#'); number((u16)thunk); } else logstr(name);
+                putc('\n'); return false;
+            }
             if (!inside(m,imp.iat+i,8) || !vm_put(l->vm,m->base+imp.iat+i,&address,8)) return false;
             ++l->imports;
         }
@@ -255,8 +259,8 @@ static Module *map_image(Loader *l, Node *file, enum ImageType type) {
     return m;
 }
 
-#define PEB 0x7ffdf000ull
-#define TEB 0x7ffde000ull
+#define PEB 0x7ff9f000ull
+#define TEB (PEB-PAGE)
 bool setup_teb(Vm *vm, u64 addr, u64 top, int tid) {
     u64 teb[14] = {[1]=top,[2]=top-STACK_SIZE,[6]=addr,[8]=current->pid,[9]=tid,
                    [11]=addr+PE_TLS_VECTOR,[12]=PEB};
@@ -378,6 +382,10 @@ bool load_pe(Node *file, Image *img, const Args *args) {
     while (n && file->path[n-1] != '/') --n;
     memcpy(l->directory,file->path,n);
     if (!vm_map(l->vm,TEB,2*PAGE+PE_PARAMS_SIZE,RW | NX) || !parameters(l->vm,args)) return false;
+    /* KUSER_SHARED_DATA: version and native architecture read directly by CRTs. */
+    u32 shared=0x7ffe0000,version[]={10,0},build=22621,arch=9u<<16|1;
+    if (!vm_map(l->vm,shared,PAGE,NX) || !vm_put(l->vm,shared+0x26c,version,8) ||
+        !vm_put(l->vm,shared+0x260,&build,4) || !vm_put(l->vm,shared+0x268,&arch,4)) return false;
     /* Reserve ntdll's preferred base before any library that can be rebased. */
     Module *ntdll = library(l,"ntdll.dll",true);
     if (!ntdll) return false;

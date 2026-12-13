@@ -25,7 +25,7 @@ static unsigned index_of(const char *key) {
 static BOOL set_variable(const char *key,const char *value) {
     unsigned i=index_of(key),k=keylen(key);
     if (!value) {
-        if (i==count) { SetLastError(ERROR_ENVVAR_NOT_FOUND); return FALSE; }
+        if (i==count) return TRUE;
         HeapFree(GetProcessHeap(),0,variables[i]); variables[i]=variables[--count]; return TRUE;
     }
     if (i>=sizeof(variables)/sizeof(*variables)) { SetLastError(ERROR_NOT_ENOUGH_MEMORY); return FALSE; }
