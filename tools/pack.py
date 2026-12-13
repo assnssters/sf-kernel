@@ -1,8 +1,10 @@
 """Build a deterministic SVR4 newc archive from a directory."""
 from pathlib import Path
 import argparse
+from ipaddress import IPv4Address
 import os
 import shlex
+import struct
 import sys
 
 parser = argparse.ArgumentParser(description=__doc__)
@@ -90,6 +92,16 @@ if args.external:
         parser.error('CMD exceeds argv limits')
     data=b''.join(w.encode()+b'\0' for w in [args.options,*words])
     add(1,'.sfroot',0o100444,data)
+    if os.environ.get('SF_DNS'):
+        address,sep,port=os.environ['SF_DNS'].partition(':')
+        try:
+            address=IPv4Address(address)
+            port=int(port) if sep else 53
+            if not 1<=port<=65535 or address.is_unspecified:
+                raise ValueError
+        except ValueError:
+            parser.error('Expected SF_DNS=IPv4[:port]')
+        add(502,'.sfdns',0o100444,address.packed+struct.pack('<H',port))
     ca_bundle()
     if not words or words[0]=='/.sfinit':
         add(500,'.sfinit',0o100555,(root.parent/'sfinit').read_bytes())

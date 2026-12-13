@@ -16,7 +16,7 @@ case "${1:-shell}" in
         memory=896M
         root=${SFOS_DIR:-state/sfos}/rootfs.ext4
         seed=${SFOS_FS:-"$PWD/../sfos/build/sfos.ext4"}
-        if [ "$1" = exe ] || [ -n "${WIN_APPS:-}" ]; then
+        if [ "$1" = exe ] || [ -n "${WIN_APPS:-}${SF_DNS:-}" ]; then
             if [ ! -f build/kernel.bin ] || [ ! -f build/root/Windows/System32/ntdll.dll ]; then
                 echo 'Missing kernel or Windows runtime. Run: make build/sfos/boot.img' >&2
                 exit 1

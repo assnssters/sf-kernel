@@ -2,7 +2,7 @@
 #define WINSOCK_API_LINKAGE
 #include <winsock2.h>
 #include <ws2tcpip.h>
-#include <stdint.h>
+#include "nt_files.h"
 #ifndef SIO_BASE_HANDLE
 #define SIO_BSP_HANDLE _WSAIOR(IOC_WS2,27)
 #define SIO_BSP_HANDLE_SELECT _WSAIOR(IOC_WS2,28)
@@ -98,6 +98,7 @@ EXPORT int WINAPI WSAIoctl(SOCKET s,DWORD code,LPVOID in,DWORD ni,LPVOID out,DWO
     *(SOCKET *)out=s; *used=sizeof(s); return 0;
 }
 static int opt(int level,int name) {
+    if (level==IPPROTO_IP) return name==IP_TTL?2:-1;
     if (level!=SOL_SOCKET) return name;
     switch (name) {
     case SO_REUSEADDR: return 2;
@@ -131,26 +132,176 @@ static BOOL ipv4(const char *s,ULONG *address) {
     *address=htonl(n); return TRUE;
 }
 EXPORT unsigned long WINAPI inet_addr(const char *s) { ULONG ip; return s && ipv4(s,&ip)?ip:INADDR_NONE; }
-EXPORT void WINAPI freeaddrinfo(PADDRINFOA info) { HeapFree(GetProcessHeap(),0,info); }
-EXPORT int WINAPI getaddrinfo(PCSTR host,PCSTR service,const ADDRINFOA *hint,PADDRINFOA *out) {
-    if (!out || (!host && !service)) return EAI_NONAME;
+EXPORT int WINAPI inet_pton(int family,PCSTR text,void *out) {
+    if (family!=AF_INET) return fail(WSAEAFNOSUPPORT);
+    if (!text || !out) return fail(WSAEFAULT);
+    return ipv4(text,out);
+}
+EXPORT int WINAPI InetPtonW(int family,PCWSTR text,void *out) {
+    char s[16];
+    if (!text) return fail(WSAEFAULT);
+    if (!WideCharToMultiByte(CP_UTF8,0,text,-1,s,sizeof(s),NULL,NULL)) return 0;
+    return inet_pton(family,s,out);
+}
+EXPORT PCSTR WINAPI inet_ntop(int family,const void *src,char *out,size_t cap) {
+    if (family!=AF_INET) { fail(WSAEAFNOSUPPORT); return NULL; }
+    if (!src || !out) { fail(WSAEFAULT); return NULL; }
+    char text[16]; unsigned n=0;
+    for (unsigned i=0;i<4;i++) {
+        unsigned b=((const BYTE *)src)[i];
+        if (i) text[n++]='.';
+        if (b>=100) text[n++]='0'+b/100;
+        if (b>=10) text[n++]='0'+(b/10)%10;
+        text[n++]='0'+b%10;
+    }
+    if (n>=cap) { fail(WSAEFAULT); return NULL; }
+    for (unsigned i=0;i<n;i++) out[i]=text[i];
+    out[n]=0; return out;
+}
+EXPORT PCWSTR WINAPI InetNtopW(int family,const void *src,WCHAR *out,size_t cap) {
+    char text[16];
+    if (!inet_ntop(family,src,text,cap)) return NULL;
+    if (!out) { fail(WSAEFAULT); return NULL; }
+    for (unsigned i=0;;i++) if (!(out[i]=text[i])) return out;
+}
+static BOOL same(const char *text,const char *lower) {
+    while (*lower && (*text|32)==*lower) { ++text; ++lower; }
+    return !*text && !*lower;
+}
+static int resolve(const char *host,int flags,ULONG *ip) {
+    if (!host) { *ip=flags&AI_PASSIVE?0:htonl(INADDR_LOOPBACK); return 0; }
+    if (ipv4(host,ip)) return 0;
+    if (flags&AI_NUMERICHOST) return EAI_NONAME;
+    if (same(host,"localhost")) { *ip=htonl(INADDR_LOOPBACK); return 0; }
+    intptr_t rc=SfSocket(SF_SOCKET_RESOLVE,(uintptr_t[]){(uintptr_t)host,(uintptr_t)ip,0,0,0,0});
+    return rc==-11?EAI_AGAIN:rc?EAI_NONAME:0;
+}
+static int lookup(PCSTR host,PCSTR service,const ADDRINFOA *hint,PADDRINFOA *out,BOOL wide) {
+    if (!out) return EAI_FAIL;
     *out=NULL;
+    if (!host && !service) return EAI_NONAME;
+    int flags=hint?hint->ai_flags:0,type=hint?hint->ai_socktype:0,protocol=hint?hint->ai_protocol:0;
+    if (flags&~(AI_PASSIVE|AI_CANONNAME|AI_NUMERICHOST|AI_NUMERICSERV|AI_ADDRCONFIG|AI_V4MAPPED|AI_ALL)) return EAI_BADFLAGS;
     if (hint && hint->ai_family && hint->ai_family!=AF_INET) return EAI_FAMILY;
+    if (type && type!=SOCK_STREAM && type!=SOCK_DGRAM && type!=SOCK_RAW) return EAI_SOCKTYPE;
+    if (type==SOCK_STREAM && protocol && protocol!=IPPROTO_TCP) return EAI_SOCKTYPE;
+    if (type==SOCK_DGRAM && protocol && protocol!=IPPROTO_UDP) return EAI_SOCKTYPE;
+    if (!protocol && type==SOCK_STREAM) protocol=IPPROTO_TCP;
+    if (!protocol && type==SOCK_DGRAM) protocol=IPPROTO_UDP;
+    if (!type && protocol==IPPROTO_TCP) type=SOCK_STREAM;
+    if (!type && protocol==IPPROTO_UDP) type=SOCK_DGRAM;
     unsigned port=0;
-    if (service) while (*service) {
-        if (*service<'0' || *service>'9' || (port=port*10+*service++-'0')>65535) return EAI_SERVICE;
+    if (service && *service) {
+        if (*service>='0' && *service<='9') {
+            while (*service) if (*service<'0' || *service>'9' || (port=port*10+*service++-'0')>65535) return EAI_SERVICE;
+        } else if (flags&AI_NUMERICSERV) return EAI_NONAME;
+        else if (same(service,"domain")) port=53;
+        else if (type!=SOCK_DGRAM && same(service,"http")) port=80;
+        else if (type!=SOCK_DGRAM && same(service,"https")) port=443;
+        else return EAI_SERVICE;
     }
-    ULONG ip=htonl(INADDR_LOOPBACK);
-    if (!host) { if (hint && (hint->ai_flags&AI_PASSIVE)) ip=0; }
-    else if (!ipv4(host,&ip)) {
-        const char *s="localhost";
-        while (*s && (*host|32)==*s) { ++s; ++host; }
-        if (*s || *host || (hint && (hint->ai_flags&AI_NUMERICHOST))) return EAI_NONAME;
+    ULONG ip;
+    int rc=resolve(host,flags,&ip);
+    if (rc) return rc;
+    size_t bytes=0;
+    if ((flags&AI_CANONNAME) && host) {
+        while (host[bytes]) bytes++;
+        bytes=(bytes+1)*(wide?sizeof(WCHAR):1);
     }
-    ADDRINFOA *ai=HeapAlloc(GetProcessHeap(),HEAP_ZERO_MEMORY,sizeof(*ai)+sizeof(SOCKADDR_IN));
+    ADDRINFOA *ai=HeapAlloc(GetProcessHeap(),HEAP_ZERO_MEMORY,sizeof(*ai)+sizeof(SOCKADDR_IN)+bytes);
     if (!ai) return EAI_MEMORY;
     SOCKADDR_IN *a=(void *)(ai+1);
     a->sin_family=ai->ai_family=AF_INET; a->sin_addr.s_addr=ip; a->sin_port=htons(port);
-    ai->ai_socktype=hint?hint->ai_socktype:0; ai->ai_protocol=hint?hint->ai_protocol:0;
+    ai->ai_socktype=type; ai->ai_protocol=protocol;
+    if (bytes) {
+        ai->ai_canonname=(void *)(a+1);
+        if (wide) MultiByteToWideChar(CP_UTF8,0,host,-1,(WCHAR *)(a+1),bytes/sizeof(WCHAR));
+        else for (size_t i=0;i<bytes;i++) ai->ai_canonname[i]=host[i];
+    }
     ai->ai_addr=(void *)a; ai->ai_addrlen=sizeof(*a); *out=ai; return 0;
+}
+EXPORT void WINAPI freeaddrinfo(PADDRINFOA info) { if (info) HeapFree(GetProcessHeap(),0,info); }
+EXPORT void WINAPI FreeAddrInfoW(PADDRINFOW info) { freeaddrinfo((PADDRINFOA)info); }
+EXPORT int WINAPI getaddrinfo(PCSTR host,PCSTR service,const ADDRINFOA *hint,PADDRINFOA *out) {
+    int rc=lookup(host,service,hint,out,FALSE);
+    SetLastError(rc); return rc;
+}
+EXPORT int WINAPI GetAddrInfoW(PCWSTR host,PCWSTR service,const ADDRINFOW *hint,PADDRINFOW *out) {
+    char name[256],port[32];
+    ADDRINFOA options={0},*result=NULL;
+    if (hint) {
+        options.ai_family=hint->ai_family; options.ai_flags=hint->ai_flags;
+        options.ai_socktype=hint->ai_socktype; options.ai_protocol=hint->ai_protocol;
+    }
+    int rc;
+    if (!out) rc=EAI_FAIL;
+    else if (host && !WideCharToMultiByte(CP_UTF8,0,host,-1,name,sizeof(name),NULL,NULL)) rc=EAI_NONAME;
+    else if (service && !WideCharToMultiByte(CP_UTF8,0,service,-1,port,sizeof(port),NULL,NULL)) rc=EAI_SERVICE;
+    else rc=lookup(host?name:NULL,service?port:NULL,&options,&result,TRUE);
+    if (out) *out=(PADDRINFOW)result;
+    SetLastError(rc); return rc;
+}
+
+/* The NT bridge uses the same event bits as poll(2). Windows has a different
+ * bit layout, and select uses arrays of handles rather than a bitmap. */
+EXPORT int WINAPI WSAPoll(WSAPOLLFD *fds,ULONG n,INT timeout) {
+    SfPoll p[FD_SETSIZE];
+    if (!fds || !n || n>FD_SETSIZE) return fail(WSAEINVAL);
+    for (ULONG i=0;i<n;i++) {
+        int e=fds[i].events;
+        if (e&~(POLLIN|POLLOUT)) return fail(WSAEINVAL);
+        p[i]=(SfPoll){.handle=fds[i].fd,.events=((e&POLLRDNORM)?1:0)|((e&POLLOUT)?4:0)};
+    }
+    int rc=CALL(SF_SOCKET_POLL,p,n,timeout,0,0,0);
+    if (rc<0) return rc;
+    for (ULONG i=0;i<n;i++) {
+        int e=p[i].revents;
+        fds[i].revents=((e&1)?POLLRDNORM:0)|((e&4)?POLLOUT:0)|((e&8)?POLLERR:0)|
+            ((e&16)?POLLHUP:0)|((e&32)?POLLNVAL:0);
+    }
+    return rc;
+}
+EXPORT int WINAPI __WSAFDIsSet(SOCKET s,fd_set *set) {
+    if (set) for (unsigned i=0;i<set->fd_count;i++) if (set->fd_array[i]==s) return 1;
+    return 0;
+}
+EXPORT int WINAPI select(int nfds,fd_set *read,fd_set *write,fd_set *except,const TIMEVAL *delay) {
+    (void)nfds;
+    fd_set *sets[]={read,write,except};
+    WSAPOLLFD poll[FD_SETSIZE];
+    int events[]={POLLRDNORM,POLLOUT,0},ms=-1;
+    if (delay) {
+        if (delay->tv_sec<0 || delay->tv_usec<0 || delay->tv_usec>=1000000) return fail(WSAEINVAL);
+        int64_t t=1000LL*delay->tv_sec+(delay->tv_usec+999)/1000;
+        ms=t>INT_MAX?INT_MAX:t;
+    }
+    unsigned n=0;
+    for (unsigned i=0;i<3;i++) if (sets[i]) {
+        if (sets[i]->fd_count>FD_SETSIZE) return fail(WSAEINVAL);
+        for (unsigned j=0;j<sets[i]->fd_count;j++) {
+            SOCKET s=sets[i]->fd_array[j]; unsigned k=0;
+            while (k<n && poll[k].fd!=s) k++;
+            if (k==n) {
+                if (n==FD_SETSIZE) return fail(WSAEINVAL);
+                poll[n++]=(WSAPOLLFD){.fd=s};
+            }
+            poll[k].events|=events[i];
+        }
+    }
+    if (WSAPoll(poll,n,ms)<0) return SOCKET_ERROR;
+    for (unsigned k=0;k<n;k++) if (poll[k].revents&POLLNVAL) return fail(WSAENOTSOCK);
+    int count=0;
+    for (unsigned i=0;i<3;i++) if (sets[i]) {
+        unsigned used=0;
+        for (unsigned j=0;j<sets[i]->fd_count;j++) {
+            SOCKET s=sets[i]->fd_array[j]; unsigned k=0;
+            while (k<n && poll[k].fd!=s) k++;
+            if (k==n) continue;
+            int e=poll[k].revents;
+            if (i==0?(e&(POLLRDNORM|POLLHUP)):i==1?((e&POLLOUT) && !(e&POLLERR)):(e&POLLERR))
+                sets[i]->fd_array[used++]=s;
+        }
+        sets[i]->fd_count=used; count+=used;
+    }
+    return count;
 }

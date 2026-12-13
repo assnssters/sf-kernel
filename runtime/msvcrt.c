@@ -183,6 +183,11 @@ EXPORT int strncmp(const char *a, const char *b, size_t n) {
     return 0;
 }
 EXPORT int strcmp(const char *a, const char *b) { return strncmp(a,b,SIZE_MAX); }
+EXPORT int wcsncmp(const wchar_t *a,const wchar_t *b,size_t n) {
+    while (n && *a && *a==*b) { a++; b++; n--; }
+    return n?(int)*a-(int)*b:0;
+}
+EXPORT int wcscmp(const wchar_t *a,const wchar_t *b) { return wcsncmp(a,b,SIZE_MAX); }
 EXPORT void *memmove(void *dest,const void *src,size_t n) {
     if ((uintptr_t)dest<=(uintptr_t)src) return memcpy(dest,src,n);
     while (n) { --n; ((char *)dest)[n]=((const char *)src)[n]; }

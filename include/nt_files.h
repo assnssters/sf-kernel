@@ -5,6 +5,8 @@
 enum SfPathOp { SF_CWD, SF_CHDIR, SF_FULL, SF_INFO, SF_MKDIR, SF_RMDIR, SF_DELETE, SF_MODE, SF_TIMES, SF_MOVE, SF_LINK, SF_REALPATH };
 typedef struct { uint64_t pages,free,ticks,disk,available; uint32_t session,pid; } SfStatsInfo;
 typedef struct { uint64_t rx,tx; uint32_t address,mask,gateway,dns; uint8_t mac[6]; } SfNic;
+enum { SF_SOCKET_POLL=0x100, SF_SOCKET_RESOLVE=0x101 };
+typedef struct { uint64_t handle; uint16_t events,revents; uint32_t reserved; } SfPoll;
 typedef struct {
     uint64_t bytes, position;
     uint32_t attributes, type, inode, links, access, modified;

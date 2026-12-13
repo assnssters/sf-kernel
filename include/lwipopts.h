@@ -12,6 +12,8 @@
 #define LWIP_RAW 1
 #define LWIP_DHCP 1
 #define LWIP_DNS 1
+extern unsigned short sf_dns_port;
+#define DNS_SERVER_PORT sf_dns_port
 #define LWIP_DHCP_DOES_ACD_CHECK 0
 #define LWIP_NETIF_LOOPBACK 1
 #define LWIP_HAVE_LOOPIF 1

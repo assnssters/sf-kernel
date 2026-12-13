@@ -17,6 +17,7 @@ static Ring rx,tx;
 static u8 *frames;
 static bool active;
 static SfNic counters;
+unsigned short sf_dns_port=53;
 bool net_info(u64 out) {
     if (!active) return false;
     counters.address=nic.ip_addr.addr; counters.mask=nic.netmask.addr; counters.gateway=nic.gw.addr;
@@ -50,6 +51,13 @@ static err_t ethernet_init(struct netif *dev) {
 }
 static void lease(struct netif *dev) {
     if (!dev->ip_addr.addr) return;
+    Node *config_dns=lookup("/.sfdns",false);
+    if (config_dns && !config_dns->disk && config_dns->size==6) {
+        ip_addr_t server;
+        memcpy(&server.addr,config_dns->data,4);
+        memcpy(&sf_dns_port,config_dns->data+4,2);
+        dns_setserver(0,&server);
+    }
     logstr("[net] DHCP "); logstr(ip4addr_ntoa(&dev->ip_addr));
     logstr(" gateway "); logstr(ip4addr_ntoa(&dev->gw));
     static char config[40]="nameserver ";
@@ -57,6 +65,43 @@ static void lease(struct netif *dev) {
     logstr(" DNS "); logstr(addr); putc('\n');
     strcopy(config+11,sizeof(config)-11,addr); config[11+strlen(addr)]='\n'; config[12+strlen(addr)]=0;
     set_dns(config);
+}
+/* lwIP owns the in-flight lookup and may finish after the caller exits. Only
+ * save the thread ID in callback data, never a task or user-space pointer. */
+static void dns_done(const char *name,const ip_addr_t *address,void *arg) {
+    Task *task=task_find((int)(u64)arg);
+    if (!task || task->dns_state!=1 || !iequal(task->dns_name,name)) return;
+    task->dns_state=address?2:-E_NOENT;
+    if (address) task->dns_address=address->addr;
+}
+i64 net_resolve(u64 src,u64 out) {
+    char name[256];
+    if (!userstr(name,sizeof(name),src) || !vm_check(current->vm,out,4,RW)) return -E_FAULT;
+    size_t len=strlen(name);
+    if (len && name[len-1]=='.') name[--len]=0;
+    if (!len || len>253) return -E_NOENT;
+    unsigned label=0;
+    for (size_t i=0;i<=len;i++) {
+        if (name[i] && name[i]!='.') { label++; continue; }
+        if (!label || label>63) return -E_NOENT;
+        label=0;
+    }
+    if (!current->dns_state || !iequal(name,current->dns_name)) {
+        ip_addr_t address;
+        strcopy(current->dns_name,sizeof(current->dns_name),name);
+        current->dns_state=1;
+        err_t rc=dns_gethostbyname(name,&address,dns_done,(void *)(u64)current->tid);
+        if (rc!=ERR_INPROGRESS) {
+            current->dns_state=0;
+            if (rc!=ERR_OK) return rc==ERR_MEM?-E_AGAIN:-E_NOENT;
+            return copyout(out,&address.addr,4)?0:-E_FAULT;
+        }
+    }
+    if (current->dns_state==1) return io_wait(0);
+    int state=current->dns_state;
+    current->dns_state=0;
+    if (state<0) return state;
+    return copyout(out,&current->dns_address,4)?0:-E_FAULT;
 }
 void net_init(void) {
     lwip_init();
@@ -104,7 +149,7 @@ typedef struct Socket {
     size_t buffered;
     Addr dst;
 } Socket;
-enum { STREAM=1,DGRAM=2,ICMP=3,LOCAL=4 };
+enum { STREAM=1,DGRAM=2,RAW=3,LOCAL=4 };
 static Addr address(u32 ip,u16 port) { return (Addr){2,lwip_htons(port),ip,0}; }
 static bool enqueue(Socket *s,struct pbuf *p,const void *src,size_t n,Addr from) {
     if (s->buffered+n>131072) return false;
@@ -124,7 +169,7 @@ static void datagram(void *arg,struct udp_pcb *pcb,struct pbuf *p,const ip_addr_
     (void)pcb;
     enqueue(arg,p,NULL,p->tot_len,address(ip->addr,port)); pbuf_free(p);
 }
-static u8 icmp_recv(void *arg,struct raw_pcb *pcb,struct pbuf *p,const ip_addr_t *ip) {
+static u8 raw_received(void *arg,struct raw_pcb *pcb,struct pbuf *p,const ip_addr_t *ip) {
     (void)pcb;
     enqueue(arg,p,NULL,p->tot_len,address(ip->addr,0)); return 0;
 }
@@ -170,15 +215,15 @@ static int store(Socket *s,int flags) {
     if (flags&0x80000) current->files->cloexec|=1u<<fd;
     return fd;
 }
-static int create_socket(int type,int flags) {
+static int create_socket(int type,int flags,unsigned protocol) {
     Socket *s=kmalloc(sizeof(*s)); if (!s) return -E_NOMEM;
     s->type=type;
     if (type==STREAM) {
         struct tcp_pcb *tcp=tcp_new(); if (tcp) attach(s,tcp);
     } else if (type==DGRAM) {
         s->udp=udp_new(); if (s->udp) udp_recv(s->udp,datagram,s);
-    } else if (type==ICMP) {
-        s->raw=raw_new(1); if (s->raw) raw_recv(s->raw,icmp_recv,s);
+    } else if (type==RAW) {
+        s->raw=raw_new(protocol); if (s->raw) raw_recv(s->raw,raw_received,s);
     }
     if (type!=LOCAL && !s->tcp && !s->udp && !s->raw) { kfree(s); return -E_NOMEM; }
     return store(s,flags);
@@ -234,7 +279,8 @@ i64 socket_io(Object *o,u64 buf,size_t n,bool write,int flags,u64 addr,u64 len) 
     }
     Addr dst=s->dst;
     if (addr && (len<sizeof(dst) || !copyin(&dst,addr,sizeof(dst)))) return -E_FAULT;
-    if (n>1472) return -90;
+    if (dst.family!=2) return -97;
+    if (n>(s->raw?1480u:1472u)) return -90;
     ip_addr_t ip={dst.addr};
     struct pbuf *p=pbuf_alloc(PBUF_TRANSPORT,n,PBUF_RAM); if (!p) return -E_NOMEM;
     pbuf_take(p,(void *)buf,n);
@@ -246,14 +292,15 @@ i64 socket_call(Frame *f) {
     if (nr==41) {
         if (a!=2) return -97;
         int type=b&15;
-        if (type!=1 && type!=2 && !(type==3 && c==1)) return -93;
-        return create_socket(type,b);
+        if ((type!=STREAM && type!=DGRAM && type!=RAW) || (type==RAW && (!c || c>254)) ||
+            (type==STREAM && c && c!=6) || (type==DGRAM && c && c!=17)) return -93;
+        return create_socket(type,b,c);
     }
     if (nr==53) {
         if (a!=1 || (b&15)!=1) return -97;
         if (!vm_check(current->vm,d,8,RW)) return -E_FAULT;
-        int pair[2]; pair[0]=create_socket(LOCAL,b); if (pair[0]<0) return pair[0];
-        pair[1]=create_socket(LOCAL,b); if (pair[1]<0) { close_fd(pair[0]); return pair[1]; }
+        int pair[2]; pair[0]=create_socket(LOCAL,b,0); if (pair[0]<0) return pair[0];
+        pair[1]=create_socket(LOCAL,b,0); if (pair[1]<0) { close_fd(pair[0]); return pair[1]; }
         Socket *left=object(pair[0],SOCK_OBJ)->private,*right=object(pair[1],SOCK_OBJ)->private;
         left->peer=right; right->peer=left; copyout(d,pair,8); return 0;
     }
@@ -289,6 +336,7 @@ i64 socket_call(Frame *f) {
         Addr out=s->dst;
         if (nr==51 && s->tcp) out=address(s->tcp->local_ip.addr,s->tcp->local_port);
         if (nr==51 && s->udp) out=address(s->udp->local_ip.addr,s->udp->local_port);
+        if (nr==51 && s->raw) out=address(s->raw->local_ip.addr,0);
         if (s->type==LOCAL) out.family=1;
         return put_address(b,c,out);
     }
@@ -296,9 +344,11 @@ i64 socket_call(Frame *f) {
         int val=0; u32 size=4;
         if (nr==55) {
             if (b==0 && c==11 && s->udp) val=s->recverr;
-            else if (c==4) { val=s->error; s->error=0; }
-            else if (c==3) val=s->type;
-            else if (c==7 || c==8) val=32768;
+            else if (b==0 && c==2 && s->raw) val=s->raw->ttl;
+            else if (b==1 && c==4) { val=s->error; s->error=0; }
+            else if (b==1 && c==3) val=s->type;
+            else if (b==1 && (c==7 || c==8)) val=32768;
+            else if (b==1 && c==9 && s->tcp) val=!!ip_get_option(s->tcp,SOF_KEEPALIVE);
             else return -92;
             return copyout(d,&val,4) && copyout(e,&size,4)?0:-E_FAULT;
         }
@@ -309,7 +359,12 @@ i64 socket_call(Frame *f) {
             if (s->udp) { if (val) ip_set_option(s->udp,SOF_REUSEADDR); else ip_reset_option(s->udp,SOF_REUSEADDR); }
         } else if (b==6 && c==1 && s->tcp && !s->listen) {
             if (val) tcp_nagle_disable(s->tcp); else tcp_nagle_enable(s->tcp);
-        } else if (b==0 && c==2 && s->raw) s->raw->ttl=val;
+        } else if (b==1 && c==9 && s->tcp) {
+            if (val) ip_set_option(s->tcp,SOF_KEEPALIVE); else ip_reset_option(s->tcp,SOF_KEEPALIVE);
+        } else if (b==0 && c==2 && s->raw) {
+            if (val<1 || val>255) return -E_INVAL;
+            s->raw->ttl=val;
+        }
         else if (b==1 && c==6 && s->raw) ip_set_option(s->raw,SOF_BROADCAST);
         else if (!(b==1 && (c==7 || c==8))) return -92;
         return 0;

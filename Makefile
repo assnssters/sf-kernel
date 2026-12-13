@@ -57,6 +57,7 @@ ifneq ($(strip $(DOCKER_EXPORT)),)
 endif
 	$(MAKE) -s test-distros
 	$(MAKE) -s test-net
+	$(MAKE) -s test-winsock
 	$(MAKE) -s test-ptrace
 	$(MAKE) -s test-sigsys
 	$(MAKE) -s test-native
@@ -162,7 +163,9 @@ test-interop: sfrun $(DISK_INPUTS)
 	python3 tools/interop.py
 test-net: build/nettest $(DISK_INPUTS)
 	python3 tools/nettest.py
-.PHONY: test-tls
+.PHONY: test-tls test-winsock
+test-winsock: build/win/winsock.exe $(DISK_INPUTS) $(WINLIBS) build/sfinit
+	python3 tools/nettest.py --winsock
 test-tls: build/busybox $(DISK_INPUTS) $(WINLIBS) build/sfinit
 	python3 tools/tls_test.py
 build/nettest: tests/network.c
@@ -262,6 +265,9 @@ build/root/bin/client.exe: tests/client.c build/libplugin.a
 	@mkdir -p $(@D)
 	$(WINCC) -Os -s -Wl,--no-insert-timestamp $^ -o $@
 WIN_TARGET := -Os -s -Wall -Wextra -Werror -D_WIN32_WINNT=0x0a00 -Wl,--no-insert-timestamp,--subsystem,console:10.0
+build/win/winsock.exe: tests/winsock.c
+	@mkdir -p $(@D)
+	$(WINCC) $(WIN_TARGET) $< -o $@ -lws2_32 -liphlpapi
 build/win/win10.exe: tests/win10.c
 	@mkdir -p $(@D)
 	$(WINCC) $(WIN_TARGET) -DNTDDI_VERSION=0x0A000008 $< -o $@ -lsynchronization
@@ -297,7 +303,7 @@ $(SYS)/bcryptprimitives.dll: runtime/bcryptprimitives.def runtime/forward.S
 	$(WINCC) $(WINFLAGS) -shared -Wl,-e,0,--image-base,0x1e2000000 $^ -o $@
 $(SYS)/%.dll: runtime/%.c build/libntdll.a
 	$(WINCC) $(WINFLAGS) -shared -Wl,-e,0,--enable-auto-image-base $(filter %.c %.a,$^) -o $@ -lkernel32 -lgcc
-$(SYS)/iphlpapi.dll build/kernel/net.o: include/nt_files.h
+$(SYS)/iphlpapi.dll $(SYS)/ws2_32.dll build/kernel/net.o: include/nt_files.h
 $(SYS)/shlwapi.dll: runtime/shlwapi.c
 	@mkdir -p $(@D)
 	$(WINCC) $(WINFLAGS) -shared -Wl,-e,0,--image-base,0x1b0000000 $< -o $@ -lkernel32

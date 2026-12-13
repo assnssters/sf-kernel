@@ -194,6 +194,7 @@ int pipe_create(u64,int);
 void net_init(void);
 void net_poll(void);
 bool net_info(u64);
+i64 net_resolve(u64,u64);
 void socket_free(void *);
 unsigned socket_events(Object *);
 i64 socket_io(Object *,u64,size_t,bool,int,u64,u64);
@@ -245,6 +246,9 @@ typedef struct task_struct {
     u64 robust,io_deadline,alarm;
     int pgid, sid;
     u8 tty;
+    u32 dns_address;
+    int dns_state;
+    char dns_name[256];
 } Task;
 extern Task *current;
 int mutex_acquire(Object *, u64);

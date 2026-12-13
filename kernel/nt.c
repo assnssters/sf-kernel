@@ -935,9 +935,27 @@ static u32 dispatch(u32 nr, u64 *a) {
     default: return UNSUPPORTED;
     }
 }
+static i64 socket_poll(u64 ptr,u64 count,int timeout) {
+    SfPoll items[MAX_FD];
+    if (!count || count>MAX_FD) return -E_INVAL;
+    if (!copyin(items,ptr,count*sizeof(*items))) return -E_FAULT;
+    unsigned ready=0;
+    for (unsigned i=0;i<count;i++) {
+        Object *o=object(slot(items[i].handle),SOCK_OBJ);
+        items[i].revents=o?(socket_events(o)&(items[i].events|24)):32;
+        if (items[i].revents) ready++;
+    }
+    if (!ready && timeout) {
+        if (!current->io_deadline) current->io_deadline=timeout<0?UINT64_MAX:ticks+((u64)timeout+9)/10;
+        if (ticks<current->io_deadline) return io_wait(0);
+    }
+    return copyout(ptr,items,count*sizeof(*items))?(i64)ready:-E_FAULT;
+}
 static i64 winsock(u64 cmd,u64 ptr) {
     u64 arg[6];
     if (!copyin(arg,ptr,sizeof(arg))) return -E_FAULT;
+    if (cmd==SF_SOCKET_POLL) return socket_poll(arg[0],arg[1],arg[2]);
+    if (cmd==SF_SOCKET_RESOLVE) return net_resolve(arg[0],arg[1]);
     if (cmd!=41) {
         int fd=slot(arg[0]); Object *o=object(fd,SOCK_OBJ);
         if (!o) return -E_BADF;
@@ -957,7 +975,10 @@ void nt_call(Frame *f) {
     u64 a[11] = {f->r10,f->rdx,f->r8,f->r9};
     unsigned extra = 0;
     switch ((u32)f->rax) {
-    case SfSocket: f->rax=winsock(a[0],a[1]); return;
+    case SfSocket:
+        f->rax=winsock(a[0],a[1]);
+        if (current->state!=IO_WAIT) current->io_deadline=0;
+        return;
     case SfModule: f->rax=pe_module(a[0],a[1],a[2],a[3]); return;
     case NtDeviceIoControlFile: extra=6; break;
     case NtDuplicateObject: extra=3; break;

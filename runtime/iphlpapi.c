@@ -22,8 +22,17 @@ EXPORT DWORD WINAPI GetIfTable2(PMIB_IF_TABLE2 *out) {
 typedef struct {
     IP_ADAPTER_ADDRESSES a;
     IP_ADAPTER_UNICAST_ADDRESS u;
-    SOCKADDR_IN ip;
+    IP_ADAPTER_DNS_SERVER_ADDRESS dns;
+    IP_ADAPTER_GATEWAY_ADDRESS gateway;
+    IP_ADAPTER_PREFIX prefix;
+    SOCKADDR_IN ip,server,router,network;
+    char name[4];
+    WCHAR friendly[4],description[16];
 } Adapter;
+static SOCKET_ADDRESS ipv4(SOCKADDR_IN *a,ULONG ip) {
+    a->sin_family=AF_INET; a->sin_addr.s_addr=ip;
+    return (SOCKET_ADDRESS){(void *)a,sizeof(*a)};
+}
 EXPORT ULONG WINAPI GetAdaptersAddresses(ULONG family,ULONG flags,PVOID reserved,PIP_ADAPTER_ADDRESSES data,PULONG size) {
     if (!size || reserved || (family && family!=AF_INET)) return ERROR_INVALID_PARAMETER;
     SfNic nic;
@@ -33,14 +42,31 @@ EXPORT ULONG WINAPI GetAdaptersAddresses(ULONG family,ULONG flags,PVOID reserved
     Adapter *p=(void *)data;
     for (unsigned i=0;i<sizeof(*p);i++) ((BYTE *)p)[i]=0;
     data->Length=sizeof(*data); data->IfIndex=1; data->IfType=IF_TYPE_ETHERNET_CSMACD;
-    data->AdapterName="sf0"; data->FriendlyName=L"sf0"; data->Description=L"VirtIO Ethernet";
+    p->name[0]='s'; p->name[1]='f'; p->name[2]='0'; data->AdapterName=p->name;
+    if (!(flags&GAA_FLAG_SKIP_FRIENDLY_NAME)) data->FriendlyName=lstrcpyW(p->friendly,L"sf0");
+    data->Description=lstrcpyW(p->description,L"VirtIO Ethernet");
+    data->Flags=IP_ADAPTER_DHCP_ENABLED|IP_ADAPTER_IPV4_ENABLED;
     data->Mtu=1500; data->OperStatus=IfOperStatusUp; data->PhysicalAddressLength=6;
     for (int i=0;i<6;i++) data->PhysicalAddress[i]=nic.mac[i];
     if (!(flags&GAA_FLAG_SKIP_UNICAST)) {
         data->FirstUnicastAddress=&p->u; p->u.Length=sizeof(p->u);
-        p->ip.sin_family=AF_INET; p->ip.sin_addr.s_addr=nic.address;
-        p->u.Address=(SOCKET_ADDRESS){(void *)&p->ip,sizeof(p->ip)};
+        p->u.Address=ipv4(&p->ip,nic.address);
         p->u.OnLinkPrefixLength=__builtin_popcount(nic.mask);
+        p->u.PrefixOrigin=IpPrefixOriginDhcp; p->u.SuffixOrigin=IpSuffixOriginDhcp;
+        p->u.DadState=IpDadStatePreferred;
+    }
+    if (nic.dns && !(flags&GAA_FLAG_SKIP_DNS_SERVER)) {
+        data->FirstDnsServerAddress=&p->dns; p->dns.Length=sizeof(p->dns);
+        p->dns.Address=ipv4(&p->server,nic.dns);
+    }
+    if (nic.gateway && (flags&GAA_FLAG_INCLUDE_GATEWAYS)) {
+        data->FirstGatewayAddress=&p->gateway; p->gateway.Length=sizeof(p->gateway);
+        p->gateway.Address=ipv4(&p->router,nic.gateway);
+    }
+    if (flags&GAA_FLAG_INCLUDE_PREFIX) {
+        data->FirstPrefix=&p->prefix; p->prefix.Length=sizeof(p->prefix);
+        p->prefix.Address=ipv4(&p->network,nic.address&nic.mask);
+        p->prefix.PrefixLength=__builtin_popcount(nic.mask);
     }
     return 0;
 }
