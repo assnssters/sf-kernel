@@ -65,7 +65,21 @@ cd /Windows/Apps
 ./winmng.exe
 ```
 
-Open `http://127.0.0.1:8765/` on the host. Ctrl+C returns to Bash. The [local regression](tools/winmng_test.py) checks startup, HTTP redirects, complete login pages, clean shutdown and profile persistence over two boots. Supply your own executable for this check.
+Open `http://127.0.0.1:8765/` on the host. Press Ctrl+C to stop the console instance before starting the service on the same port.
+
+### Windows services
+
+Register WinMNG once from the guest Bash prompt. Keep the single quotes and the space after `binPath=`.
+
+```sh
+sc.exe create WinMNG binPath= 'C:\Apps\winmng.exe --windows-service --root C:\Users\root\.winmng'
+sc.exe start WinMNG
+sc.exe query WinMNG
+```
+
+`4 RUNNING` and a nonzero PID mean that WinMNG reported readiness. `sc.exe stop WinMNG` waits for `1 STOPPED` and PID 0. You can then restart it immediately. SFOS saves the registration on the volume. After a reboot, start the service again and supply `WIN_APPS` at boot if that is how you provided the EXE. Use `sc.exe qc WinMNG` to check the command line and `sc.exe delete WinMNG` to remove the registration.
+
+The [local service manager](docs/winmng.md#run-winmng-as-a-windows-service) supports up to 16 separate-process services with demand or disabled startup. `make test-services` checks the Windows APIs, policy and recovery from timeouts over three boots. The [WinMNG regression](tools/winmng_test.py) uses your executable to verify console startup, service restarts, HTTP responses and profile persistence over two SFOS boots.
 
 ## Run Windows programs
 
@@ -123,7 +137,7 @@ The image backend locks the volume, extracts a temporary tree, then writes chang
 
 - [Networking](docs/network.md) uses virtio-net and lwIP for Linux sockets and Winsock. External guests get IPv4, a gateway and DNS via DHCP. `SF_DNS=IPv4[:port]` overrides the resolver. The optional port applies to the kernel resolver. Raw IPv4 supports protocols 1–254. QEMU user networking limits external traffic.
 - When the guest lacks a CA bundle, the packer supplies distribution-selected Mozilla roots. Set `SF_CA_BUNDLE=/path/to/roots.pem` when packing to supply a PEM bundle, or use an empty value to disable the fallback. `make test-tls` checks trusted HTTPS and rejection of incorrect hostnames and untrusted issuers.
-- [Process policy](docs/policy.md) applies executable-specific rules to both ABIs. Use `SF_POLICY=policy.json ./run.sh sfos` with `audit` or `enforce`. Restrictions accumulate across fork, threads and exec. The current permissions cover disk writes, IPv4, raw sockets, writable executable pages, mounts and registry changes. SF uses its own policy format.
+- [Process policy](docs/policy.md) applies executable-specific rules to both ABIs. Use `SF_POLICY=policy.json ./run.sh sfos` with `audit` or `enforce`. Restrictions accumulate across fork, threads, exec and service launches. The permissions cover disk writes, IPv4, raw sockets, writable executable pages, mounts, registry changes and Windows service control.
 
 ## ARM64
 
@@ -141,7 +155,7 @@ Run `./test-qemu.sh` for all three suites, or choose one. [GitHub Actions](.gith
 
 | Command | Checks |
 | --- | --- |
-| `./test-qemu.sh core` | x86-64 kernel, Bash, sfsh, PS/2, storage, rootfs formats, Linux sockets, Winsock, policy, HTTPS and desktop |
+| `./test-qemu.sh core` | x86-64 kernel, Bash, sfsh, PS/2, storage, rootfs formats, Linux sockets, Winsock, Windows services, policy, HTTPS and desktop |
 | `./test-qemu.sh arm64` | Static and dynamic AArch64 programs and the persisted ext4 file |
 | `./test-qemu.sh sfos` | Desktop on SFOS, Windows ABI, upstream executables, reboot and host launcher |
 | `WINMNG=./winmng.exe ./test-qemu.sh sfos` | Also run your local WinMNG build on a temporary volume |

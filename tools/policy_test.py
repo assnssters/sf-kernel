@@ -11,7 +11,7 @@ with tempfile.TemporaryDirectory(dir='build') as tmp:
     root.mkdir()
     shutil.copy2('build/policy',root/'policy')
     for mode in ('audit','enforce','offline'):
-        rules={'/policy':['disk-write','raw','wx','mount'], '/Windows/Apps/policy.exe':['registry-write']}
+        rules={'/policy':['disk-write','raw','wx','mount','service-control'], '/Windows/Apps/policy.exe':['registry-write']}
         if mode=='offline':
             rules['/policy'].remove('raw')
             rules['*']=['network']

@@ -1,4 +1,5 @@
 #include "win.h"
+#include "win_command.h"
 
 IMPORT LONG SfSpawn(const SfSpawnInfo *,PROCESS_INFORMATION *);
 IMPORT LONG SfExitCode(HANDLE,DWORD *);
@@ -102,33 +103,6 @@ EXPORT LPWCH WINAPI GetEnvironmentStringsW(void) {
 EXPORT BOOL WINAPI FreeEnvironmentStringsW(LPWCH p) { return HeapFree(GetProcessHeap(),0,p); }
 EXPORT BOOL WINAPI GetExitCodeProcess(HANDLE h,LPDWORD status) { return success(SfExitCode(h,status)); }
 
-/* In-place inverse of the loader's quoting for backslashes and double quotes. */
-static BOOL split(char *src,char **argv) {
-    char *dst=src;
-    unsigned n=0;
-    while (*src) {
-        while (*src==' ' || *src=='\t') ++src;
-        if (!*src) break;
-        if (n==64) return FALSE;
-        argv[n++]=dst;
-        BOOL quote=FALSE;
-        while (*src && (quote || (*src!=' ' && *src!='\t'))) {
-            unsigned slashes=0;
-            while (*src=='\\') { src++; slashes++; }
-            unsigned copy=*src=='"'?slashes/2:slashes;
-            while (copy--) *dst++='\\';
-            if (*src=='"') {
-                src++;
-                if (slashes%2) *dst++='"';
-                else if (quote && *src=='"') *dst++=*src++;
-                else quote=!quote;
-            } else if (*src && (quote || (*src!=' ' && *src!='\t'))) *dst++=*src++;
-        }
-        if (*src) src++;
-        *dst++=0;
-    }
-    argv[n]=NULL; return n>0;
-}
 EXPORT BOOL WINAPI CreateProcessW(LPCWSTR app,LPWSTR cmd,LPSECURITY_ATTRIBUTES pa,LPSECURITY_ATTRIBUTES ta,
         BOOL inherit,DWORD flags,LPVOID environment,LPCWSTR dir,LPSTARTUPINFOW si,LPPROCESS_INFORMATION out) {
     if (!si || !out || (!app && !cmd)) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
@@ -143,7 +117,7 @@ EXPORT BOOL WINAPI CreateProcessW(LPCWSTR app,LPWSTR cmd,LPSECURITY_ATTRIBUTES p
     WCHAR *block=environment?environment:GetEnvironmentStringsW();
     if (!block) goto end;
     if (cmd && *cmd) {
-        if (!line || !split(line,argv)) { SetLastError(ERROR_INVALID_PARAMETER); goto end; }
+        if (!line || !win_split(line,argv,64)) { SetLastError(ERROR_INVALID_PARAMETER); goto end; }
     } else if (app) argv[0]=name;
     else { SetLastError(ERROR_INVALID_PARAMETER); goto end; }
     unsigned i=0;

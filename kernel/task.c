@@ -65,7 +65,7 @@ static Task *new_task(void) {
     }
     return NULL;
 }
-static void wake(Task *t, i64 result) {
+void task_wake(Task *t, i64 result) {
     object_put(t->waiting_on);
     t->waiting_on = NULL;
     t->frame.rax = result;
@@ -103,7 +103,7 @@ static void handoff(Object *o, bool abandoned) {
         if (t->state == MUTEX_WAIT && t->waiting_on == o) {
             m->owner = t->tid;
             m->depth = 1;
-            wake(t, abandoned ? 0x80 : 0);
+            task_wake(t, abandoned ? 0x80 : 0);
             break;
         }
     }
@@ -254,12 +254,12 @@ int nt_thread(u64 start, u64 arg, u64 wrapper) {
     return tid;
 }
 /* Build an independent image and initialize child DLLs on the child's stack. */
-int nt_spawn(const char *path,const char *cwd,const Args *args,Object **stdio,bool suspended,bool inherit) {
+int nt_spawn(const char *path,const char *cwd,const Args *args,Object **stdio,bool suspended,bool inherit,unsigned denied) {
     Task *parent=current,*t=new_task();
     if (!t) return -E_AGAIN;
     t->ppid=parent->pid; t->pgid=parent->pgid; t->sid=parent->sid;
     t->tty=parent->tty;
-    t->denied=parent->denied;
+    t->denied=parent->denied|denied;
     t->nt_child=true; t->suspended=suspended; t->umask=parent->umask;
     strcopy(t->cwd,PATH_MAX,cwd);
     t->files=files_create(NULL);
@@ -286,7 +286,7 @@ int futex_wake(u64 addr, int n) {
     for (int i = 0; i < MAX_TASK && woke < n; ++i) {
         Task *t = &tasks[i];
         if (t->vm == current->vm && t->state == FUTEX && t->wait_key == addr) {
-            wake(t, 0);
+            task_wake(t, 0);
             woke++;
         }
     }
@@ -345,6 +345,7 @@ static void finish_code(Task *t, int status,u32 code) {
     if (last) unlock_records(t->pid,NULL);
 #ifndef __aarch64__
     if (last) display_detach(t->pid);
+    if (t->abi==WINDOWS) scm_detach(t->tid,last?t->pid:0);
 #endif
     files_release(t->files); t->files = NULL;
     vm_release(t->vm); t->vm = NULL;
@@ -356,8 +357,8 @@ static void finish_code(Task *t, int status,u32 code) {
                 if (o && (o->type==PROCESS_OBJ || o->type==THREAD_OBJ) && o->id==t->tid) o->flags=code;
             }
         }
-        if (p->state == WAIT_THREAD && (int)p->wait_key == t->tid) wake(p, 0);
-        if (p->state == WAIT_CHILD && child_of(p, t, (int)p->wait_key)) wake(p, reap(p, t, p->wait_out));
+        if (p->state == WAIT_THREAD && (int)p->wait_key == t->tid) task_wake(p, 0);
+        if (p->state == WAIT_CHILD && child_of(p, t, (int)p->wait_key)) task_wake(p, reap(p, t, p->wait_out));
         if (p->ppid == t->tid) p->ppid = 1;
     }
     if (t->tid != t->pid || t->nt_child) t->state = UNUSED;
@@ -370,6 +371,18 @@ static void finish_code(Task *t, int status,u32 code) {
     }
 }
 static void finish(Task *t,int status) { finish_code(t,status,status); }
+#ifndef __aarch64__
+/* A fatal Windows exception or failed service startup ends the whole image.
+ * Release the main thread last so process waiters observe completed teardown. */
+void nt_abort(int pid,unsigned sig) {
+    for (int i=0;i<MAX_TASK;i++) {
+        Task *t=&tasks[i];
+        if (t->pid==pid && t->tid!=pid && t->state!=UNUSED && t->state!=ZOMBIE) finish(t,sig);
+    }
+    Task *leader=task_find(pid);
+    if (leader && leader->state!=ZOMBIE) finish(leader,sig);
+}
+#endif
 void task_exit(int code, bool group) {
     /* NT handles keep the full DWORD. waitpid sees the POSIX low byte. */
     if (group) for (int i = 0; i < MAX_TASK; ++i) {
@@ -390,11 +403,19 @@ int send_signal(int tid, unsigned sig) {
     u64 bit = 1ull << (sig-1);
     t->sender[sig-1] = current->pid;
     t->pending |= bit;
-    if (!(t->sigmask & bit) && t->state != READY) wake(t, -E_INTR);
+    if (!(t->sigmask & bit) && t->state != READY) {
+#ifndef __aarch64__
+        if (t->state==WAIT_SERVICE) scm_detach(t->tid,0);
+#endif
+        task_wake(t,-E_INTR);
+    }
     return 0;
 }
 void task_fault(unsigned sig) {
-    if (current->abi == WINDOWS || current->actions[sig-1].handler <= 1 ||
+#ifndef __aarch64__
+    if (current->abi==WINDOWS) { nt_abort(current->pid,sig); return; }
+#endif
+    if (current->actions[sig-1].handler <= 1 ||
         (current->sigmask & (1ull << (sig-1)))) finish(current, sig);
     else send_signal(current->tid, sig);
 }
@@ -428,6 +449,7 @@ static void deliver(void) {
     if (current->abi==WINDOWS && idx==1 && current->vm->console_handler) {
         if (nt_thread(current->vm->console_handler,0,current->vm->thread_start)>0) return;
     }
+    if (current->abi==WINDOWS) { nt_abort(current->pid,idx+1); return; }
 #endif
     Action a = current->actions[idx];
     if (a.handler == 1 || (!a.handler && idx == 16)) return;
@@ -500,6 +522,9 @@ Frame *schedule(bool timer) {
     if (rotate || timer || current->state != READY) ++start;
     rotate = false;
     for (;;) {
+#ifndef __aarch64__
+        scm_tick();
+#endif
         for (int i = 0; i < MAX_TASK; ++i) {
             Task *t = &tasks[(start + i) % MAX_TASK];
             if (t->state!=UNUSED && t->alarm && t->alarm<=ticks) {
@@ -508,9 +533,9 @@ Frame *schedule(bool timer) {
             }
             if (t->state==IO_WAIT && t->wake_at<=ticks) {
                 t->frame.rip-=SYSCALL_SIZE;
-                wake(t,t->frame.rax);
+                task_wake(t,t->frame.rax);
             } else if (t->state > ZOMBIE && t->wake_at && t->wake_at <= ticks)
-                wake(t, t->state == FUTEX ? -E_TIMEDOUT : t->state == SLEEPING ? 0 : 0x102);
+                task_wake(t, t->state == FUTEX ? -E_TIMEDOUT : t->state == SLEEPING ? 0 : 0x102);
             if (t->state != READY || t->suspended) continue;
             current = t;
             deliver();

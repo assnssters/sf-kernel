@@ -19,6 +19,7 @@ KERNEL += $(patsubst %.c,build/%.o,$(wildcard $(IP)/core/*.c $(IP)/core/ipv4/*.c
 SYS := build/root/Windows/System32
 WINLIBS := $(addprefix $(SYS)/,ntdll.dll kernel32.dll kernelbase.dll user32.dll msvcrt.dll ucrtbase.dll vcruntime140.dll shlwapi.dll advapi32.dll ntoskrnl.exe)
 WINLIBS += $(addprefix $(SYS)/,shell32.dll bcrypt.dll bcryptprimitives.dll ws2_32.dll userenv.dll wtsapi32.dll gdi32.dll iphlpapi.dll psapi.dll pdh.dll powrprof.dll winmm.dll oleaut32.dll)
+WINLIBS += $(SYS)/sc.exe
 MUSL_LOADER ?= /lib/ld-musl-x86_64.so.1
 GLIBC_LOADER ?= /lib64/ld-linux-x86-64.so.2
 GLIBC ?= /lib/x86_64-linux-gnu/libc.so.6
@@ -59,6 +60,7 @@ endif
 	$(MAKE) -s test-net
 	$(MAKE) -s test-winsock
 	$(MAKE) -s test-policy
+	$(MAKE) -s test-services
 	$(MAKE) -s test-ptrace
 	$(MAKE) -s test-sigsys
 	$(MAKE) -s test-native
@@ -141,6 +143,7 @@ build/%.o: %.c include/kernel.h include/screen.h arch/x86_64/io.h include/nt_ser
 	$(KCC) $(KFLAGS) -c $< -o $@
 build/kernel/pe.o: include/pe_start.h
 build/kernel/nt.o: include/nt_files.h
+build/kernel/scm.o: include/nt_scm.h include/win_command.h
 build/entry.o: arch/x86_64/entry.S
 	@mkdir -p $(@D)
 	$(KCC) -m64 -c $< -o $@
@@ -164,7 +167,9 @@ test-interop: sfrun $(DISK_INPUTS)
 	python3 tools/interop.py
 test-net: build/nettest $(DISK_INPUTS)
 	python3 tools/nettest.py
-.PHONY: test-tls test-winsock test-policy
+.PHONY: test-tls test-winsock test-policy test-services
+test-services: build/win/services.exe build/busybox $(DISK_INPUTS) $(WINLIBS) build/sfinit
+	python3 tools/services_test.py
 test-policy: build/policy build/win/policy.exe $(DISK_INPUTS) $(WINLIBS) build/sfinit
 	python3 tools/policy_test.py
 build/policy: tests/policy.c
@@ -271,12 +276,18 @@ build/root/bin/client.exe: tests/client.c build/libplugin.a
 	@mkdir -p $(@D)
 	$(WINCC) -Os -s -Wl,--no-insert-timestamp $^ -o $@
 WIN_TARGET := -Os -s -Wall -Wextra -Werror -D_WIN32_WINNT=0x0a00 -Wl,--no-insert-timestamp,--subsystem,console:10.0
+$(SYS)/sc.exe: user/sc.c
+	@mkdir -p $(@D)
+	$(WINCC) $(WIN_TARGET) $< -o $@ -ladvapi32
 build/win/winsock.exe: tests/winsock.c
 	@mkdir -p $(@D)
 	$(WINCC) $(WIN_TARGET) $< -o $@ -lws2_32 -liphlpapi
 build/win/policy.exe: tests/policy.c
 	@mkdir -p $(@D)
 	$(WINCC) $(WIN_TARGET) $< -o $@ -lws2_32 -ladvapi32
+build/win/services.exe: tests/services.c
+	@mkdir -p $(@D)
+	$(WINCC) $(WIN_TARGET) $< -o $@ -ladvapi32 -lws2_32
 build/win/win10.exe: tests/win10.c
 	@mkdir -p $(@D)
 	$(WINCC) $(WIN_TARGET) -DNTDDI_VERSION=0x0A000008 $< -o $@ -lsynchronization
@@ -298,12 +309,12 @@ $(SYS)/ntdll.dll build/libntdll.a &: runtime/ntdll.S runtime/loader.c runtime/un
 	@mkdir -p $(SYS)
 	$(WINCC) $(WINFLAGS) -shared -Wl,-e,0,--export-all-symbols,--image-base,0x180000000,--out-implib,build/libntdll.a $(filter %.S %.c,$^) -o $(SYS)/ntdll.dll
 WIN_TIME := $(addprefix build/win/math/,__secs_to_tm.o __tm_to_secs.o __year_to_secs.o __month_to_secs.o)
-$(SYS)/kernel32.dll: runtime/kernel32.c runtime/kernel32.def runtime/winbase.c runtime/winfile.c runtime/winsys.c runtime/winsync.c runtime/winheap.c runtime/winprocess.c runtime/winlocale.c runtime/winextra.c runtime/win.h include/nt_files.h include/pe_start.h build/libntdll.a $(WIN_TIME)
+$(SYS)/kernel32.dll: runtime/kernel32.c runtime/kernel32.def runtime/winbase.c runtime/winfile.c runtime/winsys.c runtime/winsync.c runtime/winheap.c runtime/winprocess.c runtime/winlocale.c runtime/winextra.c runtime/win.h include/nt_files.h include/pe_start.h include/win_command.h build/libntdll.a $(WIN_TIME)
 	$(WINCC) $(WINFLAGS) -shared -Wl,-e,0,--image-base,0x190000000 $(filter %.c %.def %.o %.a,$^) -o $@
 $(SYS)/user32.dll: runtime/user32.c build/libntdll.a include/screen.h
 	$(WINCC) $(WINFLAGS) -shared -Wl,-e,0,--image-base,0x1a0000000 $(filter %.c %.a,$^) -o $@ -lkernel32
-$(SYS)/advapi32.dll: runtime/advapi32.c runtime/services.c build/libntdll.a
-	$(WINCC) $(WINFLAGS) -shared -Wl,-e,0,--image-base,0x1d0000000 $^ -o $@ -lkernel32
+$(SYS)/advapi32.dll: runtime/advapi32.c runtime/services.c runtime/scm.c include/nt_scm.h build/libntdll.a
+	$(WINCC) $(WINFLAGS) -shared -Wl,-e,0,--image-base,0x1d0000000 $(filter %.c %.a,$^) -o $@ -lkernel32 -lgcc
 $(SYS)/shell32.dll: runtime/shell32.c third_party/wine/argv.c runtime/shell32.def
 	@mkdir -p $(@D)
 	$(WINCC) $(WINFLAGS) -shared -Wl,-e,0,--image-base,0x1e1000000 $^ -o $@ -lkernel32

@@ -129,7 +129,7 @@ enum { E_PERM=1, E_NOENT=2, E_SRCH=3, E_INTR=4, E_IO=5, E_2BIG=7, E_NOEXEC=8, E_
 
 #define PATH_MAX 192
 #define MAX_FD 32
-enum Permission { DISK_WRITE, NETWORK, RAW_SOCKET, WRITE_EXEC, MOUNT_FS, REGISTRY_WRITE, PERMISSION_COUNT };
+enum Permission { DISK_WRITE, NETWORK, RAW_SOCKET, WRITE_EXEC, MOUNT_FS, REGISTRY_WRITE, SERVICE_CONTROL, PERMISSION_COUNT };
 void policy_init(void);
 bool permitted(enum Permission);
 unsigned policy_exec(const char *);
@@ -179,7 +179,8 @@ typedef struct {
 } Window;
 typedef struct { unsigned ends, head, used; u8 data[8192]; } Pipe;
 enum ObjectKind { FILE_OBJ, THREAD_OBJ, KEY_OBJ, MUTEX_OBJ, WINDOW_OBJ, PIPE_OBJ, SOCK_OBJ, EPOLL_OBJ,
-                  EVENT_OBJ, SEMAPHORE_OBJ, SECTION_OBJ, PORT_OBJ, PROCESS_OBJ, AFD_OBJ, MEMFD_OBJ, COUNTER_OBJ };
+                  EVENT_OBJ, SEMAPHORE_OBJ, SECTION_OBJ, PORT_OBJ, PROCESS_OBJ, AFD_OBJ, MEMFD_OBJ, COUNTER_OBJ,
+                  SCM_OBJ, SERVICE_OBJ };
 typedef struct { size_t size; u64 *pages; } Memfd;
 typedef struct Object {
     enum ObjectKind type;
@@ -219,6 +220,11 @@ int memfd_create(u64,unsigned);
 int memfd_resize(Object *,size_t);
 i64 memfd_io(Object *,u64,size_t,u64 *,bool);
 void nt_section_free(struct SharedSection *);
+#define SF_SERVICE_DB "/Windows/System32/config/SFServices"
+u32 scm_call(u32,int,u64,u64);
+void scm_release(int);
+void scm_detach(int,int);
+void scm_tick(void);
 int install(enum ObjectKind, int);
 int open_file(const char *, unsigned, bool);
 int close_fd(int);
@@ -262,7 +268,7 @@ i64 write_regular(Node *,u64,const void *,size_t);
 i64 file_copy(int,u64,int,u64,size_t,unsigned);
 
 enum Abi { LINUX, WINDOWS };
-enum State { UNUSED, READY, ZOMBIE, WAIT_CHILD, WAIT_THREAD, FUTEX, SLEEPING, MUTEX_WAIT, IO_WAIT };
+enum State { UNUSED, READY, ZOMBIE, WAIT_CHILD, WAIT_THREAD, FUTEX, SLEEPING, MUTEX_WAIT, IO_WAIT, WAIT_SERVICE };
 typedef struct { u64 handler, flags, restorer, mask; } Action;
 #ifdef __aarch64__
 void arm_deliver(unsigned,Action *);
@@ -302,6 +308,8 @@ _Noreturn void run_init(void);
 Task *task_find(int);
 int task_clone(u64, u64, u64, u64, u64);
 int nt_thread(u64, u64, u64);
+void nt_abort(int,unsigned);
+void task_wake(Task *,i64);
 void task_exit(int, bool);
 void task_fault(unsigned);
 int wait_child(int, u64, unsigned);
@@ -322,7 +330,7 @@ void strace_summary(void);
 typedef struct { Vm *vm; u64 entry, sp, gs; enum Abi abi; } Image;
 int exec_image(const char *, const Args *);
 int copy_strings(u64,char [][ARG_SIZE]);
-int nt_spawn(const char *,const char *,const Args *,Object **,bool,bool);
+int nt_spawn(const char *,const char *,const Args *,Object **,bool,bool,unsigned);
 bool load_elf(Node *, Image *, const Args *);
 bool load_pe(Node *, Image *, const Args *);
 bool setup_teb(Vm *, u64, u64, int);

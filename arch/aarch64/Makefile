@@ -2,7 +2,7 @@ ARM_PREFIX ?= aarch64-linux-gnu-
 ARMCC = $(ARM_PREFIX)gcc
 ARMDIR := build/aarch64
 ARMFLAGS = $(filter-out -m64 -mno-red-zone -Iarch/x86_64,$(KFLAGS)) -Iarch/aarch64 -mno-outline-atomics
-ARMSRC := $(filter-out kernel/nt.c kernel/pe.c kernel/ext2.c kernel/fat32.c,$(wildcard kernel/*.c))
+ARMSRC := $(filter-out kernel/nt.c kernel/pe.c kernel/scm.c kernel/ext2.c kernel/fat32.c,$(wildcard kernel/*.c))
 ARMSRC += $(wildcard arch/aarch64/*.c $(EXT)/src/*.c $(IP)/core/*.c $(IP)/core/ipv4/*.c $(IP)/netif/*.c)
 ARMOBJ := $(patsubst %.c,$(ARMDIR)/%.o,$(ARMSRC)) $(ARMDIR)/entry.o
 ARMQEMU = qemu-system-aarch64 -accel tcg -machine virt,gic-version=2 -cpu max -smp 1 -m 256M \

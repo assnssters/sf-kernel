@@ -250,7 +250,7 @@ if __name__ == '__main__':
         directory = Path(tmp)
         apps = [Path('build/root/bin/hello.exe'), *map(Path, sys.argv[2:]), *tools(directory)]
         check = subprocess.run([sys.executable, 'tools/winapi.py', '--check', *apps, *sorted(SYSTEM.glob('*.dll')),
-                                SYSTEM/'ntoskrnl.exe'], stdout=subprocess.PIPE, text=True)
+                                SYSTEM/'ntoskrnl.exe', SYSTEM/'sc.exe'], stdout=subprocess.PIPE, text=True)
         record(check.stdout)
         check.check_returncode()
         boot(directory, seed, apps, False)

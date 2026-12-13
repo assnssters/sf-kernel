@@ -16,7 +16,24 @@ Sau khi cài các gói [bên dưới](#biên-dịch-và-chạy-thử), chạy `m
 
 Kéo thanh tiêu đề để di chuyển cửa sổ. Alt+Tab chuyển cửa sổ, Alt+Enter phóng to hoặc khôi phục, Alt+M thu nhỏ và Alt+F4 đóng. Ctrl+Alt+F1 đến F4 chuyển giữa bốn terminal độc lập. Esc trả về Bash. `exit` ở tty1 đồng bộ đĩa và tắt máy. Xem thêm [cách dùng sfscreen và giới hạn giao thức](docs/desktop.md).
 
-Để chạy `./winmng.exe` với SFOS đã có sẵn, dùng `make -j8 build/sfos/boot.img`, sau đó chạy `SF_FORWARD=8765:8765 WIN_APPS=./winmng.exe ./run.sh sfos`. Nếu tệp đã nằm sẵn trong `/Windows/Apps` trên volume, bỏ `WIN_APPS`. Trong máy ảo, gõ `cd /Windows/Apps` rồi `./winmng.exe`. Làm theo hướng dẫn khởi tạo và mở `http://127.0.0.1:8765/` trên máy chủ. Ctrl+C dừng chương trình.
+## Chạy WinMNG và quản lý dịch vụ Windows
+
+Để chạy `./winmng.exe` với SFOS đã có sẵn, dùng `make -j8 build/sfos/boot.img`, sau đó chạy `SF_FORWARD=8765:8765 WIN_APPS=./winmng.exe ./run.sh sfos`. Nếu tệp đã nằm sẵn trong `/Windows/Apps` trên volume, bỏ `WIN_APPS`. Trong máy ảo, gõ `cd /Windows/Apps` rồi `./winmng.exe`. Làm theo hướng dẫn khởi tạo và mở `http://127.0.0.1:8765/` trên máy chủ. Nhấn Ctrl+C để dừng chương trình và giải phóng cổng 8765 trước khi chạy dịch vụ.
+
+Đăng ký WinMNG một lần trong Bash của máy ảo. Giữ nguyên dấu nháy đơn và khoảng trắng sau `binPath=`.
+
+```sh
+sc.exe create WinMNG binPath= 'C:\Apps\winmng.exe --windows-service --root C:\Users\root\.winmng'
+sc.exe qc WinMNG
+sc.exe start WinMNG
+sc.exe query WinMNG
+```
+
+Khi WinMNG báo `4 RUNNING` và PID khác 0, mở lại địa chỉ trên máy chủ. `sc.exe stop WinMNG` chờ dịch vụ dừng hẳn. Khi thấy `1 STOPPED` và PID 0, bạn có thể chạy ngay `sc.exe start WinMNG`. SFOS lưu cấu hình dịch vụ tại `/Windows/System32/config/SFServices`. Sau khi khởi động lại, chạy lại lệnh `start`. Nếu dùng `WIN_APPS` để đưa tệp EXE vào máy ảo, truyền lại biến này mỗi lần khởi động.
+
+`sc.exe query` liệt kê các dịch vụ. Dùng `sc.exe config WinMNG start= disabled` để chặn khởi động hoặc `start= demand` để cho phép khởi động thủ công. `sc.exe delete WinMNG` xoá đăng ký và giữ lại dữ liệu trong `/root/.winmng`. [Trình quản lý dịch vụ](docs/winmng.md#run-winmng-as-a-windows-service) hỗ trợ tối đa 16 dịch vụ cục bộ, mỗi dịch vụ chạy trong một tiến trình riêng. Hiện chưa hỗ trợ tự khởi động, quan hệ phụ thuộc hoặc tài khoản riêng cho dịch vụ.
+
+[Chính sách](docs/policy.md) `service-control` giới hạn quyền tạo, sửa, xoá, khởi động và gửi lệnh đến dịch vụ. Thay đổi cấu hình cần thêm quyền `registry-write` và `disk-write` trên volume ngoài. Dịch vụ kế thừa các giới hạn của tiến trình đăng ký, sửa cấu hình và khởi động, cùng quy tắc dành cho tệp EXE.
 
 ## Bản phát hành
 
@@ -122,6 +139,8 @@ hello.exe
 | `make test-apt` | Thử cài gói qua Internet trên volume tạm và kiểm tra lại sau khi boot |
 | `make winapi` | Đếm hàm, dữ liệu và chuyển tiếp xuất từ các module thực trong `System32` |
 | `make test-windows` | Kiểm tra ứng dụng Windows x64, runtime và launcher trên volume tạm |
+| `make test-services` | Chạy dịch vụ MinGW qua ba lần boot, kiểm tra phân quyền, lưu cấu hình, xử lý quá hạn và xoá dịch vụ |
+| `make test-winmng WINMNG=./winmng.exe` | Kiểm tra WinMNG trong Bash và dưới dạng dịch vụ, khởi động lại ngay, HTTP và dữ liệu qua hai lần boot SFOS |
 | `make shell-screenshot` | Gõ lệnh bằng PS/2 qua QMP, lưu `build/bash.png` và `build/shell-capture.log` |
 | `make test-screen` / `make test-screen-sfos` | Chạy và chụp desktop qua QMP trên ảnh Bash hoặc bản sao SFOS |
 | `make sfrun` | Biên dịch trình chạy native tĩnh với musl |

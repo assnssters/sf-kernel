@@ -60,6 +60,7 @@
     X(SfStats, 0x2011) \
     X(NtCancelIoFileEx, 0x2012) \
     X(SfEnumKey, 0x2013) \
+    X(SfService, 0x2014) \
     X(NtQueryInformationProcess, 0x19) \
     X(NtUserMessageBox, 0x1001) \
     X(NtUserCreateWindowEx, 0x1002) \

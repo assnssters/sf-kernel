@@ -16,6 +16,16 @@ static Node *mounts[8];
 static bool below(const char *path,const char *dir) {
     return starts(path,dir) && path[strlen(dir)]=='/';
 }
+/* The service manager persists its own records through volume_change().
+ * Protect the database and its location on both guest syscall paths. */
+static bool service_database(const char *path,bool subtree) {
+#ifndef __aarch64__
+    return external_root && (equal(path,SF_SERVICE_DB) || (subtree && below(SF_SERVICE_DB,path)));
+#else
+    (void)path; (void)subtree;
+    return false;
+#endif
+}
 static unsigned tmp_mount(const char *path) {
     unsigned id=0;
     for (unsigned i=0;i<COUNT(mounts);i++) if (mounts[i]) {
@@ -31,7 +41,7 @@ static void unlink_tmp(Node *n) {
     if (!n->opens) { kfree((void *)n->data); n->data=NULL; }
 }
 int vfs_mount(const char *path,const char *type) {
-    if (!permitted(MOUNT_FS)) return -E_ACCES;
+    if (!permitted(MOUNT_FS) || service_database(path,true)) return -E_ACCES;
     if (!equal(type,"tmpfs")) return -E_INVAL;
     Node *dir=lookup(path,false);
     if (!dir || dir->kind!=DIRECTORY) return -E_NOTDIR;
@@ -355,6 +365,8 @@ static int tmp_reserve(Node *n,u64 end) {
     return 0;
 }
 int vfs_change(enum Mutation op,const char *path,const char *dst,u64 a,u64 b) {
+    if (service_database(path,op==RENAME || op==RMDIR) ||
+        (dst && op!=SYM && service_database(dst,op==RENAME))) return -E_ACCES;
     unsigned id=tmp_mount(path);
     if (dst && op!=SYM && tmp_mount(dst)!=id) return -E_XDEV;
     if (!id) return permitted(DISK_WRITE)?volume_change(op,path,dst,a,b):-E_ACCES;
@@ -537,6 +549,7 @@ void object_put(Object *o) {
     if (o->type==EPOLL_OBJ || o->type==PORT_OBJ) kfree(o->private);
 #ifndef __aarch64__
     if (o->type==SECTION_OBJ) nt_section_free(o->section);
+    if (o->type==SERVICE_OBJ) scm_release(o->id);
 #endif
     if (o->type==FILE_OBJ && o->node && !--o->node->opens && !*o->node->path) {
         kfree((void *)o->node->data); o->node->data=NULL;
@@ -597,7 +610,7 @@ int open_file(const char *path, unsigned flags, bool fold) {
         node=lookup(path,false);
     }
     if (!node) return -E_NOENT;
-    if (node->disk && (flags&(3|512)) && !permitted(DISK_WRITE)) return -E_ACCES;
+    if (node->disk && (flags&(3|512)) && (!permitted(DISK_WRITE) || service_database(node->path,false))) return -E_ACCES;
     if ((flags & 65536) && node->kind != DIRECTORY) return -E_NOTDIR;
     if ((flags & 3) && node->kind==DIRECTORY) return -E_ISDIR;
     if ((flags & 3) && !(node->mode & 0222) && !node->disk) return -E_ROFS;
@@ -733,7 +746,7 @@ i64 file_read(int fd, u64 dst, size_t n, u64 *offset) {
 }
 i64 write_regular(Node *node,u64 pos,const void *src,size_t n) {
     if (!n) return 0;
-    if (node->disk) return permitted(DISK_WRITE)?volume_write(node,pos,src,n):-E_ACCES;
+    if (node->disk) return permitted(DISK_WRITE) && !service_database(node->path,false)?volume_write(node,pos,src,n):-E_ACCES;
     if (node->kind!=TMPFILE) return -E_ROFS;
     if (pos>TMP_MAX || n>TMP_MAX-pos) return -E_FBIG;
     int rc=tmp_reserve(node,pos+n); if (rc) return rc;

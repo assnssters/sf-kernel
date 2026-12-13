@@ -220,6 +220,17 @@ EXPORT DWORD WINAPI FormatMessageW(DWORD flags,LPCVOID src,DWORD id,DWORD lang,L
     case ERROR_INVALID_PARAMETER: msg=L"The parameter is incorrect.\r\n"; break;
     case ERROR_HANDLE_EOF: msg=L"Reached the end of the file.\r\n"; break;
     case ERROR_ALREADY_EXISTS: msg=L"Cannot create a file when that file already exists.\r\n"; break;
+    case ERROR_INVALID_SERVICE_CONTROL: msg=L"The service does not accept this control.\r\n"; break;
+    case ERROR_SERVICE_REQUEST_TIMEOUT: msg=L"The service did not respond in time.\r\n"; break;
+    case ERROR_SERVICE_ALREADY_RUNNING: msg=L"The service is already running.\r\n"; break;
+    case ERROR_SERVICE_DISABLED: msg=L"The service is disabled.\r\n"; break;
+    case ERROR_SERVICE_DOES_NOT_EXIST: msg=L"The specified service is not installed.\r\n"; break;
+    case ERROR_SERVICE_CANNOT_ACCEPT_CTRL: msg=L"The service cannot accept controls right now.\r\n"; break;
+    case ERROR_SERVICE_NOT_ACTIVE: msg=L"The service is not running.\r\n"; break;
+    case ERROR_FAILED_SERVICE_CONTROLLER_CONNECT: msg=L"The process could not connect to the service controller.\r\n"; break;
+    case ERROR_PROCESS_ABORTED: msg=L"The process ended unexpectedly.\r\n"; break;
+    case ERROR_SERVICE_MARKED_FOR_DELETE: msg=L"The service is marked for deletion.\r\n"; break;
+    case ERROR_SERVICE_EXISTS: msg=L"The service already exists.\r\n"; break;
     case WSAEADDRINUSE: msg=L"The socket address is already in use.\r\n"; break;
     case WSAECONNREFUSED: msg=L"The remote computer refused the connection.\r\n"; break;
     case WSAECONNRESET: msg=L"The remote computer reset the connection.\r\n"; break;

@@ -7,7 +7,7 @@ Set `SF_POLICY` to the path of a JSON file on the host when building an external
   "mode": "enforce",
   "deny": {
     "*": ["raw", "wx"],
-    "/Windows/Apps/example.exe": ["disk-write", "registry-write"],
+    "/Windows/Apps/example.exe": ["disk-write", "registry-write", "service-control"],
     "/usr/bin/example": ["network", "mount"]
   }
 }
@@ -17,6 +17,7 @@ Set `SF_POLICY` to the path of a JSON file on the host when building an external
 SF_POLICY=policy.json ./run.sh sfos
 SF_POLICY=policy.json ./run.sh exe ./example.exe
 make test-policy
+make test-services
 ```
 
 Use `audit` for serial log entries without blocking operations. Use `enforce` for denials with the process ID and image path. Labels match the resolved, case-sensitive guest VFS path at exec. The wildcard applies to all processes. Children inherit the accumulated denials across fork, threads, script interpreters, `CreateProcess` and further execs. Failed execs restore the previous set.
@@ -28,6 +29,11 @@ Use `audit` for serial log entries without blocking operations. Use `enforce` fo
 | `raw` | Raw IP sockets, including ICMP. |
 | `wx` | Simultaneous write and execute access on ELF or PE sections and application memory pages. |
 | `mount` | Mounting and unmounting tmpfs. |
-| `registry-write` | Creating registry keys and setting values. |
+| `registry-write` | Creating registry keys, setting values and changing service definitions. |
+| `service-control` | Creating, reconfiguring, deleting, starting or sending controls to Windows services. Listing and querying services remain available with the corresponding handle rights. |
+
+The [Windows service manager](winmng.md#run-winmng-as-a-windows-service) checks the calling process even when it has a full-access handle. Creating, changing or deleting a service also requires `registry-write` and, on an external volume, `disk-write`. Only the manager writes the service database. A service can report its own state through its registered dispatcher.
+
+The manager stores the accumulated restrictions of the processes that created and reconfigured each service. They survive a reboot on the same volume. Each start combines that set with the launcher's restrictions and the current rules for the service executable. The current boot's `audit` or `enforce` mode governs these checks. `make test-services` verifies that a network restriction survives reboot and a new restriction on writable executable memory takes effect when `sc.exe` starts the service.
 
 The checks run in SF's kernel. The host `sfrun` backends use Linux permissions. SF currently implements these specific process restrictions. It has no SELinux policy binary support, inode labels, or complete confinement of interprocess communication. A copy of a binary under a new name has a different path label. Use `*` for restrictions that need to cover every executable.

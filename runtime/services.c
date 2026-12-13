@@ -5,44 +5,6 @@ __declspec(dllimport) LONG SfRandom(void *,SIZE_T);
 EXPORT BOOLEAN WINAPI SystemFunction036(PVOID p,ULONG n) { return !SfRandom(p,n); }
 static BOOL denied(void) { SetLastError(ERROR_ACCESS_DENIED); return FALSE; }
 
-/* Single-process service hosts are launched with SF_SERVICE set to their
- * registered service name. Console launches retain the normal SCM error. */
-static SERVICE_STATUS status;
-static LPHANDLER_FUNCTION_EX handler;
-static void *context;
-static WCHAR name[128];
-static BOOL running;
-static BOOL WINAPI signal_service(DWORD code) {
-    if (!handler || (code!=CTRL_C_EVENT && code!=CTRL_BREAK_EVENT && code!=CTRL_CLOSE_EVENT)) return FALSE;
-    return handler(SERVICE_CONTROL_STOP,0,NULL,context)==NO_ERROR;
-}
-EXPORT BOOL WINAPI StartServiceCtrlDispatcherW(const SERVICE_TABLE_ENTRYW *table) {
-    if (running) { SetLastError(ERROR_SERVICE_ALREADY_RUNNING); return FALSE; }
-    DWORD n=GetEnvironmentVariableW(L"SF_SERVICE",name,128);
-    if (!n || n>=128) { SetLastError(ERROR_FAILED_SERVICE_CONTROLLER_CONNECT); return FALSE; }
-    for (;table && table->lpServiceProc;table++) {
-        if (table->lpServiceName && *table->lpServiceName && CompareStringOrdinal(name,-1,table->lpServiceName,-1,TRUE)!=CSTR_EQUAL) continue;
-        running=TRUE;
-        LPWSTR args[]={name,NULL};
-        table->lpServiceProc(1,args);
-        if (handler) SetConsoleCtrlHandler(signal_service,FALSE);
-        handler=NULL; running=FALSE; return TRUE;
-    }
-    SetLastError(ERROR_SERVICE_NOT_IN_EXE); return FALSE;
-}
-EXPORT SERVICE_STATUS_HANDLE WINAPI RegisterServiceCtrlHandlerExW(LPCWSTR service,LPHANDLER_FUNCTION_EX fn,LPVOID arg) {
-    if (!running || !fn || CompareStringOrdinal(name,-1,service,-1,TRUE)!=CSTR_EQUAL) {
-        SetLastError(ERROR_SERVICE_DOES_NOT_EXIST); return NULL;
-    }
-    if (!SetConsoleCtrlHandler(signal_service,TRUE)) return NULL;
-    handler=fn; context=arg; return (SERVICE_STATUS_HANDLE)&status;
-}
-EXPORT BOOL WINAPI SetServiceStatus(SERVICE_STATUS_HANDLE h,LPSERVICE_STATUS data) {
-    if (!running || h!=(SERVICE_STATUS_HANDLE)&status || !data || !data->dwCurrentState || data->dwCurrentState>SERVICE_PAUSED) {
-        SetLastError(ERROR_INVALID_PARAMETER); return FALSE;
-    }
-    status=*data; return TRUE;
-}
 EXPORT BOOL WINAPI GetUserNameW(LPWSTR out,LPDWORD size) {
     if (!size) return FALSE;
     DWORD cap=*size; *size=5;

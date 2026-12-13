@@ -115,7 +115,7 @@ def policy():
     path=os.environ.get('SF_POLICY')
     if not path:
         return
-    permissions=('disk-write','network','raw','wx','mount','registry-write')
+    permissions=('disk-write','network','raw','wx','mount','registry-write','service-control')
     try:
         config=json.loads((args.win_base/path).read_text())
         if set(config)!={'mode','deny'} or config['mode'] not in ('enforce','audit'):
@@ -199,7 +199,7 @@ if args.external:
     add(4,'Windows/Apps',0o40555,b'')
     windows_dirs()
     system=root/'Windows/System32'
-    files=[*sorted(system.glob('*.dll')),system/'ntoskrnl.exe']
+    files=[*sorted(system.glob('*.dll')),system/'ntoskrnl.exe',system/'sc.exe']
     if len(apps)>256:
         parser.error('Too many files in /Windows/Apps (maximum 256)')
     seen=set()

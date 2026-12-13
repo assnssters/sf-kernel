@@ -6,7 +6,7 @@ typedef struct PACKED { u32 denied; char path[PATH_MAX]; } Rule;
 static const Rule *rules;
 static unsigned count;
 static bool enforcing;
-static const char *const names[PERMISSION_COUNT]={"disk-write","network","raw","wx","mount","registry-write"};
+static const char *const names[PERMISSION_COUNT]={"disk-write","network","raw","wx","mount","registry-write","service-control"};
 
 void policy_init(void) {
     Node *file=lookup("/.sfpolicy",false);

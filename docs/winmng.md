@@ -18,14 +18,44 @@ Follow the first-run prompts, then open `http://127.0.0.1:8765/` on the host. `S
 
 For an existing installation with WinMNG on the volume, omit `WIN_APPS`. `SFOS_DIR` selects the directory containing `rootfs.ext4`. `SFOS_FS` selects the initial image for new volumes. The supplied program and guest data stay outside the repository.
 
+## Run WinMNG as a Windows service
+
+Complete the first run in Bash, then stop the console instance with Ctrl+C to release port 8765. Register the service once, from the guest. Keep the space after `binPath=` and the single quotes around the Windows command line.
+
+```sh
+sc.exe create WinMNG binPath= 'C:\Apps\winmng.exe --windows-service --root C:\Users\root\.winmng'
+sc.exe qc WinMNG
+sc.exe start WinMNG
+sc.exe interrogate WinMNG
+sc.exe query WinMNG
+```
+
+`4 RUNNING` and a nonzero PID indicate that WinMNG reported readiness. Open `http://127.0.0.1:8765/` on the host. The service runs in a separate process with its own process group, `C:\Windows\System32` as the working directory and standard streams connected to `/dev/null`. See `/root/.winmng/winmng.log` for application errors. A second live listener on the same port can cause Winsock error 10048.
+
+```sh
+sc.exe stop WinMNG
+sc.exe start WinMNG
+sc.exe query
+sc.exe stop WinMNG
+```
+
+Wait for `1 STOPPED` with PID 0 before shutting down. The next `start` gets a fresh PID and can reuse the port immediately. SFOS stores service definitions in `/Windows/System32/config/SFServices`. After a reboot, run `sc.exe start WinMNG` again. If `WIN_APPS` supplied the executable, pass it on each boot. A file saved on the volume stays available across boots.
+
+Use `sc.exe config WinMNG start= disabled` to block starts and `sc.exe config WinMNG start= demand` to allow them again. `sc.exe delete WinMNG` removes the registration. Stop the service first so that you can reuse its name once the last open handle closes. Deleting a registration preserves the application's files and profile.
+
+The [local service manager](../kernel/scm.c) supports up to 16 `SERVICE_WIN32_OWN_PROCESS` definitions with demand or disabled startup. It accepts eight additional arguments through `StartService`, independent of the arguments in `binPath`. The dispatcher must connect within 30 seconds. A new checkpoint extends a pending start or stop by 30 seconds. One control can be in flight per service, with a 30-second reply deadline. `pause` and `continue` require support from the service. WinMNG accepts `stop` and `interrogate`. Automatic startup, dependencies, shared processes, custom accounts, driver services and remote management are unsupported.
+
 ## Reproducing the check
 
 ```sh
+make -j8 test-services
 make -j8 test-winmng WINMNG=/path/to/winmng.exe SFOS_FS=../sfos/build/sfos.ext4
 ```
 
-The test creates a disposable volume, checks PE imports, launches `--help` and runs the application from Bash. A fresh first run uses random test input. The host requests the redirect and three complete login pages over independent TCP connections. The test then interrupts the program, shuts down the guest and checks ext4. It boots the same volume again and checks that setup does not repeat and the SHA-256 of `config.json` stays the same. See `build/winmng.log` and `build/winmng-reboot.log`.
+`test-services` uses a [MinGW service and controller](../tests/services.c) and a temporary ext4 volume. The `core` CI job runs it without WinMNG. It covers access rights, ANSI and Unicode calls, enumeration, control delivery, abnormal exits, timeouts, [policy inheritance](policy.md) and deletion over three boots. Logs are in `build/services-*.log`.
+
+`test-winmng` uses a disposable SFOS volume and the executable you supply. It checks imports and `--help`, runs `./winmng.exe` in Bash and supplies random input for initial setup. On each of two boots, the host checks the console listener, sends Ctrl+C, starts and stops the service twice, and checks HTTP responses and PIDs. It verifies the registration survives reboot, setup does not repeat, the SHA-256 of `config.json` stays the same and `e2fsck -fn` succeeds after each shutdown. The last query after deletion must return 1060. See `build/winmng.log` and `build/winmng-reboot.log`.
 
 SFOS maps `C:\Users\root` to `/root`, so WinMNG can reuse `/root/.winmng` on existing volumes. The system DLLs are available at `C:\Windows\System32` and the legacy `C:\System32`. Both paths resolve to `/Windows/System32`. `C:\Program Files`, `C:\ProgramData` and the profile's `AppData` directories are writable on the guest volume.
 
-The WinMNG 2 release with SHA-256 `20fa0afd3e33a04e25c29b0e46a9f999cccbfe59cf6a610ca3ce301da09eca25` resolved 288 of 288 distinct imports. The first request returned 303 and all three login pages returned 200 with 1,816 bytes each. These checks cover startup and serving the login page. They do not exercise every imported API, authenticated operations, remote desktop or sound capture.
+The WinMNG 2 release with SHA-256 `20fa0afd3e33a04e25c29b0e46a9f999cccbfe59cf6a610ca3ce301da09eca25` resolved 288 of 288 distinct imports. Requests to `/` returned 303 to `/login`. All ten login pages returned 200 with 1,816 bytes each. These checks cover startup, service control and serving the login page. They do not exercise every imported API, authenticated operations, remote desktop or sound capture.

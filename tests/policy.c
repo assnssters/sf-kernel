@@ -35,7 +35,14 @@ int main(int argc,char **argv) {
     HKEY key;
     CHECK(RegCreateKeyExW(HKEY_CURRENT_USER,L"PolicyTest",0,NULL,0,KEY_WRITE,NULL,&key,NULL)==
           (enforce?ERROR_ACCESS_DENIED:ERROR_SUCCESS));
-    puts("[pass] PE inherited disk, raw and WX policy plus registry rule");
+    SC_HANDLE manager=OpenSCManagerW(NULL,NULL,SC_MANAGER_CREATE_SERVICE);
+    CHECK(manager);
+    SC_HANDLE service=CreateServiceW(manager,L"PolicyProbe",NULL,DELETE,SERVICE_WIN32_OWN_PROCESS,
+            SERVICE_DEMAND_START,SERVICE_ERROR_NORMAL,L"C:\\Apps\\policy.exe",NULL,NULL,NULL,NULL,NULL);
+    CHECK(enforce?!service && GetLastError()==ERROR_ACCESS_DENIED:service && DeleteService(service));
+    CHECK(!service || CloseServiceHandle(service));
+    CHECK(CloseServiceHandle(manager));
+    puts("[pass] PE inherited disk, raw, WX and service-control policy plus registry rule");
 #else
     int raw=socket(AF_INET,SOCK_RAW,1);
     CHECK(enforce?raw==-1 && errno==EACCES:raw>=0);

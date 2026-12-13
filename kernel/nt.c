@@ -384,7 +384,7 @@ static u32 spawn(u64 *a) {
     args->argc=copy_strings(req.argv,args->argv); args->envc=copy_strings(req.env,args->env);
     if (args->argc<=0 || args->envc<0) { kfree(args); return INVALID_PARAMETER; }
     int proc=install(PROCESS_OBJ,0),thread=install(THREAD_OBJ,0);
-    int id=proc<0 || thread<0?-E_NOMEM:nt_spawn(path,cwd,args,stdio,req.suspended,req.inherit);
+    int id=proc<0 || thread<0?-E_NOMEM:nt_spawn(path,cwd,args,stdio,req.suspended,req.inherit,0);
     kfree(args);
     if (id<0) {
         close_fd(proc); close_fd(thread);
@@ -814,6 +814,7 @@ static u32 window_service(u32 nr, u64 *a) {
 }
 static u32 dispatch(u32 nr, u64 *a) {
     switch (nr) {
+    case SfService: return scm_call(a[0],slot(a[1]),a[2],a[3]);
     case NtCancelIoFileEx: return cancel_io(a);
     case SfEnumKey: {
         Object *key=object(slot(a[0]),KEY_OBJ);

@@ -17,10 +17,11 @@ static void session(unsigned number,int sfos) {
     setenv("HOME",access("/root",F_OK)?"/tmp":"/root",1);
     setenv("TERM","linux",1);
     setenv("USER","root",1);
-    if (!access("/.sfgui/xstart",X_OK)) {
-        char path[512];
-        snprintf(path,sizeof(path),"%s:/.sfgui",getenv("PATH")?getenv("PATH"):"/bin");
-        setenv("PATH",path,1);
+    char path[512];
+    int desktop=!access("/.sfgui/xstart",X_OK);
+    snprintf(path,sizeof(path),"%s:/Windows/System32%s",getenv("PATH")?getenv("PATH"):"/bin",desktop?":/.sfgui":"");
+    setenv("PATH",path,1);
+    if (desktop) {
         setenv("DISPLAY",":0",1);
         setenv("WAYLAND_DISPLAY","wayland-0",1);
         setenv("XDG_RUNTIME_DIR","/tmp",1);

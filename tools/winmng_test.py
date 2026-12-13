@@ -47,13 +47,44 @@ def run(work, seed, program):
         raise RuntimeError('WinMNG configuration changed after reboot')
 
 
+def service(tty, port, reboot):
+    def command(line, *expected):
+        tty.send(line+' && echo done\n')
+        text = re.sub(r'\x1b\[[?0-9;]*[a-zA-Z]', '', tty.expect('sfos# ', 40)).partition('\n')[2]
+        if 'done\n' not in text or any(marker not in text for marker in expected):
+            tty.send('tail /root/.winmng/winmng.log\n')
+            tty.expect('sfos# ')
+            raise RuntimeError(f'{line}: {text!r}')
+        return text
+
+    binary = r'C:\Apps\winmng.exe --windows-service --root C:\Users\root\.winmng'
+    if not reboot:
+        command('sc.exe create WinMNG binPath= '+shlex.quote(binary), 'CreateService SUCCESS')
+    command('sc.exe qc winmng', binary)
+    command('sc.exe query WinMNG', '1 STOPPED', 'PID: 0')
+    previous = None
+    for _ in range(2):
+        text = command('sc.exe start WinMNG', '4 RUNNING', 'WIN32_EXIT_CODE: 0')
+        pid = re.search(r'PID: ([1-9][0-9]*)\n', text)
+        if not pid or pid[1] == previous:
+            raise RuntimeError('Expected a new WinMNG service PID')
+        previous = pid[1]
+        command('sc.exe interrogate WinMNG', '4 RUNNING', pid[0])
+        fetch(port, '/')
+        fetch(port, '/login')
+        command('sc.exe stop WinMNG', '1 STOPPED', 'PID: 0', 'WIN32_EXIT_CODE: 0', 'SERVICE_EXIT_CODE: 0')
+    if reboot:
+        command('sc.exe delete WinMNG', 'DeleteService SUCCESS')
+        command('! sc.exe query WinMNG', 'OpenService FAILED 1060')
+
+
 def boot(app, reboot):
     with socket.socket() as sock:
         sock.bind(('127.0.0.1', 0))
         port = sock.getsockname()[1]
     os.environ.update(WIN_APPS=shlex.quote(str(app)), SF_FORWARD=f'{port}:8765')
     log = 'build/winmng-reboot.log' if reboot else 'build/winmng.log'
-    tty = Serial(['timeout', '-k', '4', '100', './run.sh', 'sfos'], log, terminal=True)
+    tty = Serial(['timeout', '-k', '4', '160', './run.sh', 'sfos'], log, terminal=True)
     password = secrets.token_hex(12)
     try:
         tty.expect('sfos# ', 40)
@@ -74,6 +105,7 @@ def boot(app, reboot):
             fetch(port, '/login')
         tty.send('\x03')
         tty.expect('sfos# ')
+        service(tty, port, reboot)
         tty.send('sha256sum /root/.winmng/config.json\n')
         text = re.sub(r'\x1b\[[?0-9;]*[a-zA-Z]', '', tty.expect('sfos# '))
         checksum = re.search(r'^([0-9a-f]{64})  /root/\.winmng/config.json$', text, re.M)
@@ -96,4 +128,4 @@ def boot(app, reboot):
 if __name__ == '__main__':
     with tempfile.TemporaryDirectory(dir='build') as temp:
         run(Path(temp).resolve(), Path(sys.argv[1]).resolve(strict=True), Path(sys.argv[2]).resolve(strict=True))
-    print('WinMNG startup, redirect, login HTML, repeat connections, shutdown and configuration across reboot verified')
+    print('WinMNG console, SCM restart, redirect, login HTML, controls, shutdown, persistence and deletion verified')
