@@ -24,12 +24,12 @@ with native_workspace() as (work,uid,host):
     tty=Serial(['timeout','35','make','-s','--no-print-directory','boot',f'BOOT_DIR={work}',
                 f'ROOTFS={disk}','CMD=','OPTIONS=sf.strace=1'],log)
     try:
-        boot=tty.expect('/ # ')
-        assert 'pid=1 ring=3' in boot and 'external root mounted on /' in boot
+        boot=tty.expect('sf# ')
+        assert '/.sfinit pid=1 ring=3' in boot and 'external root mounted on /' in boot
         tty.send('/root/check\n')
-        assert f'\n{first}\n' in tty.expect('/ # ')
+        assert f'\n{first}\n' in tty.expect('sf# ')
         tty.send(f'echo {second} >>/root/latest && rm /root/check && sync\n')
-        tty.expect('/ # ')
+        tty.expect('sf# ')
         tty.send('exit\n')
         tty.expect(r'\[init\] status=0 .*\n')
         assert tty.guest.wait(timeout=5)==0
