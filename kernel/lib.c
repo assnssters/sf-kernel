@@ -72,10 +72,23 @@ void serial_init(void) {
     outb(COM, 1); outb(COM+1, 0);
     outb(COM+3, 3); outb(COM+2, 0xc7); outb(COM+4, 11);
 }
-void putc(char c) {
-    if (c == '\n') putc('\r');
+static void serial_byte(u8 c) {
     while (!(inb(COM+5) & 32)) __asm__ volatile("pause");
     outb(COM, c);
+}
+void putc(char c) {
+    if (c == '\n') serial_byte('\r');
+    serial_byte(c);
+}
+/* In run.sh exe mode a NUL, stream number and little-endian byte count
+ * separate binary stdio from the text-only boot and exit diagnostics. */
+void serial_output(unsigned stream,const char *data,size_t len) {
+    while (len) {
+        unsigned n=MIN(len,65535);
+        serial_byte(0); serial_byte(stream); serial_byte(n); serial_byte(n>>8);
+        for (unsigned i=0;i<n;i++) serial_byte(data[i]);
+        data+=n; len-=n;
+    }
 }
 void logstr(const char *s) { while (*s) putc(*s++); }
 void number(u64 n) {

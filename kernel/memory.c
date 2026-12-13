@@ -5,6 +5,7 @@
 #define VALID 1
 #define USER 4
 static u64 available[MAX_PAGES / 64];
+static u8 references[MAX_PAGES];
 static size_t pages, cursor,total_pages;
 static Spinlock pmm;
 static u64 active_root;
@@ -71,7 +72,7 @@ static u64 allocate(size_t count) {
         run = is_free(n) ? run + 1 : 0;
         if (run != count) continue;
         size_t start = n + 1 - count;
-        for (size_t i = start; i <= n; ++i) mark(i, false);
+        for (size_t i = start; i <= n; ++i) { mark(i, false); references[i]=1; }
         if (count == 1) cursor = n + 1;
         unlock(&pmm);
         memset(phys(start * PAGE), 0, count * PAGE);
@@ -84,13 +85,22 @@ u64 page_alloc(void) { return allocate(1); }
 void page_free(u64 addr) {
     size_t n = addr / PAGE;
     lock(&pmm);
-    CHECK(n >= USER_MIN / PAGE && n < MAX_PAGES && !is_free(n));
-    mark(n, true);
+    CHECK(n >= USER_MIN / PAGE && n < MAX_PAGES && !is_free(n) && references[n]);
+    if (!--references[n]) mark(n, true);
     if (cursor > n) cursor = n;
     unlock(&pmm);
 }
+static bool page_ref(u64 addr) {
+    size_t n=addr/PAGE;
+    lock(&pmm);
+    bool ok=n>=USER_MIN/PAGE && n<MAX_PAGES && !is_free(n) && references[n] && references[n]!=UINT8_MAX;
+    if (ok) references[n]++;
+    unlock(&pmm);
+    return ok;
+}
 
-/* Page-backed heap with splitting and coalescing within each extent. */
+/* Small allocations share a page. Keep larger extents whole so a long-lived
+ * object (e.g. a recurring lwIP timer) cannot pin a freed multi-page block. */
 typedef struct Block {
     struct Block *next;
     size_t bytes, extent;
@@ -112,7 +122,7 @@ void *kmalloc(size_t size) {
         *b = (Block){blocks, count * PAGE - sizeof(*b), count, false};
         blocks = b;
     }
-    if (b->bytes >= size + sizeof(*b) + 16) {
+    if (b->extent <= 1 && b->bytes >= size + sizeof(*b) + 16) {
         Block *tail = (void *)((u8 *)(b + 1) + size);
         *tail = (Block){b->next, b->bytes - size - sizeof(*b), 0, false};
         b->next = tail;
@@ -217,6 +227,8 @@ void vm_release(Vm *vm) {
     if (!vm || --vm->refs) return;
     if (active_root == vm->root) vm_switch(NULL);
     free_table(vm->root, 4);
+    for (unsigned i=0;i<COUNT(vm->regions);i++) object_put(vm->regions[i].section);
+    kfree(vm->loader);
     kfree(vm);
 }
 static bool range(u64 va, size_t n) {
@@ -252,6 +264,20 @@ bool vm_map(Vm *vm, u64 va, size_t n, u64 flags) {
         }
         *ent = page | USER | flags | (flags & NOACCESS ? 0 : VALID);
         invalidate(vm, a);
+    }
+    return true;
+}
+bool vm_map_pages(Vm *vm,u64 va,const u64 *pages,size_t count,u64 flags) {
+    if (va%PAGE || !count || count>SIZE_MAX/PAGE || !range(va,count*PAGE)) return false;
+    for (size_t i=0;i<count;i++) {
+        u64 *links[3],*ent=walk(vm,va+i*PAGE,true,links);
+        if (!ent || *ent || !page_ref(pages[i])) {
+            if (ent && !*ent) prune(links,COUNT(links));
+            vm_unmap(vm,va,i*PAGE);
+            return false;
+        }
+        *ent=pages[i]|USER|flags|(flags&NOACCESS?0:VALID);
+        invalidate(vm,va+i*PAGE);
     }
     return true;
 }

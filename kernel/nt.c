@@ -1,12 +1,14 @@
 #include "kernel.h"
 #include "nt_services.h"
+#include "nt_files.h"
 
 #define NUMBER(name, id) name = id,
 enum Service { NT_SERVICES(NUMBER) };
 enum Status {
     SUCCESS=0, TIMEOUT=0x102, INVALID_HANDLE=0xc0000008, INVALID_PARAMETER=0xc000000d,
     NO_MEMORY=0xc0000017, DENIED=0xc0000022, BUFFER_SMALL=0xc0000023, FAULT=0xc0000005,
-    NOT_FOUND=0xc0000034, EXISTS=0xc0000035, END_OF_FILE=0xc0000011, UNSUPPORTED=0xc0000002
+    NOT_FOUND=0xc0000034, EXISTS=0xc0000035, END_OF_FILE=0xc0000011, UNSUPPORTED=0xc0000002,
+    NAME_EXISTS=0x40000000, TYPE_MISMATCH=0xc0000024
 };
 typedef struct { u16 length, maximum; u32 pad; u64 buffer; } Unicode;
 typedef struct { u64 size, root, name, flags, security, qos; } Attributes;
@@ -22,49 +24,39 @@ static u32 publish(int index, u64 ptr) {
     close_fd(index);
     return FAULT;
 }
-static bool unicode(u64 ptr, char *out, size_t n) {
+bool nt_unicode(u64 ptr, char *out, size_t n) {
     Unicode s;
     if (!copyin(&s,ptr,sizeof(s)) || s.length > s.maximum || s.length%2 || s.length/2 >= n) return false;
+    size_t used=0;
     for (unsigned i=0; i<s.length/2; i++) {
         u16 ch;
-        if (!copyin(&ch,s.buffer+i*2,2) || ch >= 128 || !ch) return false;
-        out[i] = ch;
+        if (!copyin(&ch,s.buffer+i*2,2) || !ch) return false;
+        u32 c=ch;
+        if (ch>=0xd800 && ch<=0xdfff) {
+            if (ch>=0xdc00 || ++i>=s.length/2 || !copyin(&ch,s.buffer+i*2,2) || ch<0xdc00 || ch>0xdfff) return false;
+            c=65536+((c-0xd800)<<10)+(ch-0xdc00);
+        }
+        unsigned bytes=c<128?1:c<2048?2:c<65536?3:4;
+        if (used+bytes>=n) return false;
+        for (unsigned j=bytes-1;j;j--) { out[used+j]=128+(c&63); c>>=6; }
+        out[used]=c|(bytes==1?0:bytes==2?192:bytes==3?224:240);
+        used+=bytes;
     }
-    out[s.length/2] = 0;
+    out[used]=0;
     return true;
 }
-static bool prefix(const char *s, const char *pattern) {
-    while (*pattern) {
-        if (!*s || (*s | 32) != (*pattern | 32)) return false;
-        ++s; ++pattern;
-    }
-    return true;
-}
-static bool file_path(u64 ptr, char *out) {
+static bool file_path(u64 ptr, char *out,bool *inherit) {
     Attributes attr;
     char buf[PATH_MAX];
     if (!copyin(&attr,ptr,sizeof(attr)) || (u32)attr.size < sizeof(attr) || attr.root ||
-        !unicode(attr.name,buf,sizeof(buf))) return false;
-    const char *p = buf;
-    if (prefix(p,"\\??\\") || prefix(p,"\\\\?\\")) p += 4;
-    if (iequal(p,"\\Device\\Null") || iequal(p,"NUL")) return strcopy(out,PATH_MAX,"/dev/null");
-    if (iequal(p,"\\Device\\Console") || iequal(p,"CONOUT$")) return strcopy(out,PATH_MAX,"/dev/console");
-    const char *volume = "\\Device\\HarddiskVolume1";
-    if (prefix(p,volume)) p += strlen(volume);
-    else if (prefix(p,"C:")) p += 2;
-    size_t i = 0;
-    if (*p != '\\' && *p != '/') out[i++] = '/';
-    while (*p && i < PATH_MAX-1) {
-        char c = *p++;
-        if (c == '\\') c = '/';
-        out[i++] = (c >= 'A' && c <= 'Z') ? c+32 : c;
-    }
-    out[i] = 0;
-    return !*p;
+        !nt_unicode(attr.name,buf,sizeof(buf))) return false;
+    *inherit=attr.flags&2;
+    return !win_path(buf,out);
 }
 static u32 create_file(u64 *a) {
     char path[PATH_MAX];
-    if (!file_path(a[2],path)) return INVALID_PARAMETER;
+    bool inherit;
+    if (!file_path(a[2],path,&inherit)) return INVALID_PARAMETER;
     if (!vm_check(current->vm,a[0],8,RW) || !vm_check(current->vm,a[3],16,RW)) return FAULT;
     unsigned disposition = (u32)a[7];
     bool write = a[1] & 0x40000006, read = a[1] & 0x80000001;
@@ -76,13 +68,14 @@ static u32 create_file(u64 *a) {
     bool exists = lookup(path,true) != NULL;
     int fd = open_file(path,flags,true);
     if (fd < 0) return fd == -E_NOENT ? NOT_FOUND : fd == -E_EXIST ? EXISTS : DENIED;
+    current->files->handle_flags[fd]=inherit;
     IoStatus io = {SUCCESS,exists ? 1 : 2};
     copyout(a[3],&io,sizeof(io));
     return publish(fd,a[0]);
 }
 static u32 io_file(u64 *a, bool write) {
     int fd = slot(a[0]);
-    if (!object(fd,FILE_OBJ)) return INVALID_HANDLE;
+    if (!object(fd,FILE_OBJ) && !object(fd,PIPE_OBJ)) return INVALID_HANDLE;
     if (!vm_check(current->vm,a[4],16,RW)) return FAULT;
     u64 offset = 0, *at = NULL;
     if (a[7]) {
@@ -90,10 +83,114 @@ static u32 io_file(u64 *a, bool write) {
         if (offset != (u64)-2) at = &offset;
     }
     i64 len = write ? file_write(fd,a[5],(u32)a[6],at) : file_read(fd,a[5],(u32)a[6],at);
+    if (current->state==IO_WAIT) return current->frame.rax;
     IoStatus io = {len < 0 ? (len == -E_FAULT ? FAULT : DENIED) :
                    !write && !len && (u32)a[6] ? END_OF_FILE : SUCCESS, len > 0 ? len : 0};
     copyout(a[4],&io,sizeof(io));
     return io.status;
+}
+static SfInfo describe(Node *n) {
+    if (!n) return (SfInfo){.type=3}; /* pipe */
+    bool file=n->kind==REGULAR || n->kind==TMPFILE || n->kind==DIRECTORY;
+    return (SfInfo){.bytes=n->size,.type=file?1:2,.inode=n->ino,.links=n->links?n->links:1,
+                    .attributes=(n->kind==DIRECTORY?16u:32u) | (!(n->mode&0222)?1u:0u),
+                    .access=n->atime,.modified=n->mtime};
+}
+static u32 file_info(u64 *a,bool set) {
+    Object *o=object(slot(a[0]),FILE_OBJ);
+    if (!o && !object(slot(a[0]),PIPE_OBJ)) return INVALID_HANDLE;
+    if (!vm_check(current->vm,a[1],16,RW)) return FAULT;
+    SfInfo info=describe(o?o->node:NULL);
+    if (o) info.position=o->pos;
+    u64 data[3]={0};
+    void *result=data;
+    unsigned len=8;
+    if (set) {
+        if (!o || info.type!=1 || (u32)a[3]<8 || !copyin(data,a[2],8) || (i64)data[0]<0) return INVALID_PARAMETER;
+        if ((u32)a[4]==0x5347) {
+            if ((u32)a[3]<16 || !copyin(data,a[2],16)) return FAULT;
+            if (!(o->flags&3) || vfs_change(TIMES,o->node->path,NULL,data[0],data[1])) return DENIED;
+        } else if ((u32)a[4]==14) o->pos=data[0];
+        else if ((u32)a[4]==20) {
+            if (!(o->flags&3) || vfs_change(TRUNCATE,o->node->path,NULL,data[0],0)) return DENIED;
+        } else return UNSUPPORTED;
+        len=0;
+    } else {
+        switch ((u32)a[4]) {
+        case 5: data[0]=ROUND(info.bytes,PAGE); data[1]=info.bytes;
+            data[2]=info.links | ((u64)!!(info.attributes&16)<<40); len=24; break;
+        case 14: data[0]=info.position; break;
+        case 0x5346: result=&info; len=sizeof(info); break;
+        default: return UNSUPPORTED;
+        }
+        if ((u32)a[3]<len) return BUFFER_SMALL;
+        if (!copyout(a[2],result,len)) return FAULT;
+    }
+    IoStatus io={SUCCESS,len};
+    return copyout(a[1],&io,sizeof(io))?SUCCESS:FAULT;
+}
+static u32 path_service(u64 *a) {
+    char path[PATH_MAX],buf[PATH_MAX],dst[PATH_MAX];
+    if (a[0]==SF_CWD) strcopy(path,PATH_MAX,current->cwd);
+    else if (!userstr(buf,sizeof(buf),a[1]) || win_path(buf,path)) return NOT_FOUND;
+    Node *node=lookup(path,false);
+    if (!node && a[0]!=SF_FULL && a[0]!=SF_MKDIR) return NOT_FOUND;
+    int rc;
+    switch (a[0]) {
+    case SF_CWD: case SF_FULL:
+        if (!dos_path(path,buf)) return INVALID_PARAMETER;
+        return copyout(a[2],buf,strlen(buf)+1)?SUCCESS:FAULT;
+    case SF_CHDIR:
+        if (node->kind!=DIRECTORY) return NOT_FOUND;
+        strcopy(current->cwd,PATH_MAX,path); return SUCCESS;
+    case SF_INFO: {
+        SfInfo info=describe(node);
+        return copyout(a[2],&info,sizeof(info))?SUCCESS:FAULT;
+    }
+    case SF_MKDIR:
+        if (node) return EXISTS;
+        rc=vfs_change(MKDIR,path,NULL,0755,0); break;
+    case SF_RMDIR: case SF_DELETE:
+        if ((node->kind==DIRECTORY)!=(a[0]==SF_RMDIR) || (!node->tmpfs && !node->disk)) return DENIED;
+        rc=vfs_change(a[0]==SF_RMDIR?RMDIR:REMOVE_FILE,path,NULL,0,0); break;
+    case SF_MODE: rc=vfs_change(CHMOD,path,NULL,(node->mode&~0222u)|(a[2]&1?0:0200),0); break;
+    case SF_TIMES: rc=vfs_change(TIMES,path,NULL,a[2],a[3]); break;
+    case SF_MOVE:
+        if (!userstr(buf,sizeof(buf),a[2]) || win_path(buf,dst)) return INVALID_PARAMETER;
+        if (lookup(dst,false)) return EXISTS;
+        rc=vfs_change(RENAME,path,dst,0,0); break;
+    default: return INVALID_PARAMETER;
+    }
+    return !rc?SUCCESS:rc==-E_EXIST?EXISTS:rc==-E_NOENT?NOT_FOUND:DENIED;
+}
+static u32 directory(u64 *a) {
+    Object *o=object(slot(a[0]),FILE_OBJ);
+    if (!o || o->node->kind!=DIRECTORY) return INVALID_HANDLE;
+    SfDir item={0};
+    if (!copyin(&item.offset,a[1],8)) return FAULT;
+    u64 ino; u8 type;
+    int rc=vfs_item(o->node,&item.offset,item.name,&ino,&type);
+    if (rc<=0) return rc?NOT_FOUND:END_OF_FILE;
+    return copyout(a[1],&item,sizeof(item))?SUCCESS:FAULT;
+}
+static u32 device_io(u64 *a) {
+    Object *o=object(slot(a[0]),FILE_OBJ);
+    if (!o) return INVALID_HANDLE;
+    if (!vm_check(current->vm,a[4],16,RW)) return FAULT;
+    u32 result[6]={0};
+    unsigned n;
+    StatFs st;
+    if ((u32)a[5]==0x9003c && o->node->disk && !volume_stats(&st)) { /* FSCTL_GET_COMPRESSION */
+        n=2;
+    } else if ((u32)a[5]==0x2d1080 && o->node->disk) { /* IOCTL_STORAGE_GET_DEVICE_NUMBER */
+        result[0]=7; n=12;
+    } else if ((u32)a[5]==0x70000 && o->node->disk && !volume_stats(&st)) { /* IOCTL_DISK_GET_DRIVE_GEOMETRY */
+        result[0]=st.blocks*st.bsize/(512*63*16); result[2]=12;
+        result[3]=16; result[4]=63; result[5]=512; n=24;
+    } else return UNSUPPORTED;
+    if ((u32)a[9]<n) return BUFFER_SMALL;
+    IoStatus io={SUCCESS,n};
+    return copyout(a[8],result,n) && copyout(a[4],&io,16)?SUCCESS:FAULT;
 }
 static u32 protection(u64 flags) {
     if (flags & NOACCESS) return 1;
@@ -103,11 +200,27 @@ static u64 vm_permissions(u32 protect) {
     if (protect == 1) return NOACCESS | NX;
     return (protect & 0x44 ? RW : 0) | (protect & 0x70 ? 0 : NX);
 }
+static VmRegion *region_at(Vm *vm,u64 address) {
+    for (unsigned i=0;i<COUNT(vm->regions);i++) {
+        VmRegion *r=vm->regions+i;
+        if (address>=r->base && address-r->base<r->size) return r;
+    }
+    return NULL;
+}
 static u32 query_memory(u64 *a) {
     if (a[0] != UINT64_MAX || (u32)a[2] || a[4] < 48) return INVALID_PARAMETER;
     u64 base = FLOOR(a[1]), flags;
     if (!vm_flags(current->vm,base,&flags)) return INVALID_PARAMETER;
     u64 info[6] = {base,base,protection(flags),PAGE,0x1000 | ((u64)protection(flags) << 32),0x20000};
+    VmRegion *r=region_at(current->vm,base);
+    if (r) {
+        info[1]=r->base;
+        info[2]=r->protection;
+        if (r->section) info[5]=0x40000; /* MEM_MAPPED */
+        u64 next;
+        while (base+info[3]<r->base+r->size && vm_flags(current->vm,base+info[3],&next) && next==flags)
+            info[3]+=PAGE;
+    }
     u64 len = sizeof(info);
     if (a[5] && !copyout(a[5],&len,8)) return FAULT;
     return copyout(a[3],info,len) ? SUCCESS : FAULT;
@@ -116,8 +229,15 @@ static u32 protect_memory(u64 *a) {
     u64 addr, size, old;
     if (a[0] != UINT64_MAX) return INVALID_HANDLE;
     if (!copyin(&addr,a[1],8) || !copyin(&size,a[2],8) || !vm_check(current->vm,a[4],4,RW)) return FAULT;
-    if (!size || !vm_flags(current->vm,addr,&old) ||
-        !vm_protect(current->vm,addr,size,vm_permissions(a[3]))) return INVALID_PARAMETER;
+    if (!size || addr>=USER_TOP || size>USER_TOP-addr || !vm_flags(current->vm,addr,&old)) return INVALID_PARAMETER;
+    Vm *vm=current->vm;
+    for (unsigned i=0;i<COUNT(vm->regions);i++) {
+        VmRegion *r=vm->regions+i;
+        if (!r->section || addr>=r->base+r->size || addr+size<=r->base) continue;
+        if (addr<r->base || addr+size>r->base+r->size) return INVALID_PARAMETER;
+        if (a[3]!=1 && a[3]!=2 && !(a[3]==4 && r->protection==4)) return DENIED;
+    }
+    if (!vm_protect(vm,addr,size,vm_permissions(a[3]))) return INVALID_PARAMETER;
     u32 prev = protection(old);
     return copyout(a[4],&prev,4) ? SUCCESS : FAULT;
 }
@@ -136,18 +256,15 @@ static u32 virtual_memory(u64 *a, bool allocate) {
         if (i == COUNT(vm->regions)) return NO_MEMORY;
         if (!addr) addr = vm->next;
         if (!vm_map(vm,addr,size,vm_permissions(a[5]))) return NO_MEMORY;
-        vm->regions[i].base = addr;
-        vm->regions[i].size = size;
+        vm->regions[i]=(VmRegion){.base=addr,.size=size,.protection=a[5]};
         if (addr == vm->next) vm->next += ROUND(size,65536ull);
     } else {
-        if (!addr) return INVALID_PARAMETER;
-        unsigned i = 0;
-        while (i < COUNT(vm->regions) && vm->regions[i].base != addr) ++i;
-        if (i == COUNT(vm->regions)) return INVALID_PARAMETER;
-        if ((u32)a[3] == 0x8000 && !size) size = vm->regions[i].size;
-        else if ((u32)a[3] != 0x4000 || size != vm->regions[i].size) return INVALID_PARAMETER;
+        VmRegion *r=region_at(vm,addr);
+        if (!r || r->base!=addr || r->section) return INVALID_PARAMETER;
+        if ((u32)a[3] == 0x8000 && !size) size = r->size;
+        else if ((u32)a[3] != 0x4000 || size != r->size) return INVALID_PARAMETER;
         vm_unmap(vm,addr,size);
-        vm->regions[i].base = 0;
+        *r=(VmRegion){0};
     }
     return copyout(a[1],&addr,8) && copyout(sizeptr,&size,8) ? SUCCESS : FAULT;
 }
@@ -163,7 +280,7 @@ static unsigned value_count;
 static u32 key_open(u64 *a, bool create) {
     Attributes attr;
     char path[PATH_MAX];
-    if (!copyin(&attr,a[2],sizeof(attr)) || !unicode(attr.name,path,sizeof(path))) return INVALID_PARAMETER;
+    if (!copyin(&attr,a[2],sizeof(attr)) || !nt_unicode(attr.name,path,sizeof(path))) return INVALID_PARAMETER;
     int parent = 0;
     if (attr.root) {
         Object *o = object(slot(attr.root),KEY_OBJ);
@@ -195,7 +312,7 @@ static u32 key_value(u64 *a, bool set) {
     Object *key = object(slot(a[0]),KEY_OBJ);
     if (!key) return INVALID_HANDLE;
     char name[64];
-    if (!unicode(a[1],name,sizeof(name))) return INVALID_PARAMETER;
+    if (!nt_unicode(a[1],name,sizeof(name))) return INVALID_PARAMETER;
     unsigned i = 0;
     while (i < value_count && (values[i].key != key->id || !iequal(values[i].name,name))) ++i;
     if (set) {
@@ -215,18 +332,139 @@ static u32 key_value(u64 *a, bool set) {
     if ((u32)a[4] < len) return BUFFER_SMALL;
     return copyout(a[3],header,12) && copyout(a[3]+12,v->bytes,v->len) ? SUCCESS : FAULT;
 }
+static u32 pipe_service(u64 *a) {
+    if (!a[0]) return pipe_create(a[1],0)?NO_MEMORY:SUCCESS;
+    Object *o=object(slot(a[0]),PIPE_OBJ);
+    if (!o || (o->flags&1)) return INVALID_HANDLE;
+    Pipe *p=o->pipe;
+    unsigned n=MIN((u32)a[2],p->used);
+    if (!copyout(a[3],&p->used,4) || (n && !vm_check(current->vm,a[1],n,RW))) return FAULT;
+    for (unsigned i=0;i<n;i++) ((u8 *)a[1])[i]=p->data[(p->head+i)%sizeof(p->data)];
+    return SUCCESS;
+}
+static u32 spawn(u64 *a) {
+    SfSpawnInfo req;
+    char buf[PATH_MAX],path[PATH_MAX],cwd[PATH_MAX];
+    if (!copyin(&req,a[0],sizeof(req)) || !vm_check(current->vm,a[1],24,RW)) return FAULT;
+    if (!userstr(buf,sizeof(buf),req.path) || win_path(buf,path)) return NOT_FOUND;
+    if (req.cwd) {
+        if (!userstr(buf,sizeof(buf),req.cwd) || win_path(buf,cwd)) return NOT_FOUND;
+        Node *dir=lookup(cwd,false);
+        if (!dir || dir->kind!=DIRECTORY) return NOT_FOUND;
+    } else strcopy(cwd,sizeof(cwd),current->cwd);
+    Object *stdio[3]={0};
+    for (int i=0;i<3;i++) if (req.stdio[i]) {
+        int fd=slot(req.stdio[i]);
+        stdio[i]=object(fd,FILE_OBJ);
+        if (!stdio[i]) stdio[i]=object(fd,PIPE_OBJ);
+        if (!stdio[i]) return INVALID_HANDLE;
+    }
+    Args *args=kmalloc(sizeof(*args));
+    if (!args) return NO_MEMORY;
+    args->argc=copy_strings(req.argv,args->argv); args->envc=copy_strings(req.env,args->env);
+    if (args->argc<=0 || args->envc<0) { kfree(args); return INVALID_PARAMETER; }
+    int proc=install(PROCESS_OBJ,0),thread=install(THREAD_OBJ,0);
+    int id=proc<0 || thread<0?-E_NOMEM:nt_spawn(path,cwd,args,stdio,req.suspended,req.inherit);
+    kfree(args);
+    if (id<0) {
+        close_fd(proc); close_fd(thread);
+        return id==-E_NOENT?NOT_FOUND:id==-E_NOMEM?NO_MEMORY:DENIED;
+    }
+    object(proc,PROCESS_OBJ)->id=object(thread,THREAD_OBJ)->id=id;
+    u64 result[]={handle(proc),handle(thread),((u64)id<<32)|id};
+    return copyout(a[1],result,sizeof(result))?SUCCESS:FAULT;
+}
 static u32 create_thread(u64 *a) {
-    if (a[3] != UINT64_MAX || (u32)a[6]) return INVALID_PARAMETER;
+    if (a[3] != UINT64_MAX || (u32)a[6]>1) return INVALID_PARAMETER;
     if (!vm_check(current->vm,a[0],8,RW)) return FAULT;
     int index = install(THREAD_OBJ,0);
     if (index < 0) return NO_MEMORY;
     int tid = nt_thread(a[4],a[5],current->vm->thread_start);
     if (tid < 0) { close_fd(index); return INVALID_PARAMETER; }
     object(index,THREAD_OBJ)->id = tid;
+    task_find(tid)->suspended=(u32)a[6];
     return publish(index,a[0]);
 }
-static u32 wait(u64 *a, bool delay) {
-    u64 deadline = 0, ptr = a[delay ? 1 : 2];
+/* Only a stopped peer in this address space has a stable user context. */
+static u32 thread_control(u32 nr,u64 *a) {
+    Object *o=object(slot(a[0]),THREAD_OBJ);
+    Task *t=o?task_find(o->id):NULL;
+    if (!t || t==current || !t->vm) return INVALID_HANDLE;
+    if (t->vm!=current->vm && !(t->nt_child && t->ppid==current->pid &&
+        (nr==NtResumeThread || nr==NtSuspendThread))) return INVALID_HANDLE;
+    if (nr==NtSuspendThread || nr==NtResumeThread) {
+        if (nr==NtSuspendThread && t->suspended>=127) return INVALID_PARAMETER;
+        if (a[1] && !copyout(a[1],&t->suspended,4)) return FAULT;
+        if (nr==NtSuspendThread) t->suspended++;
+        else if (t->suspended) t->suspended--;
+        return SUCCESS;
+    }
+    if (!t->suspended || t->state!=READY) return DENIED;
+    /* AMD64 CONTEXT through FltSave. The kernel owns segment selectors. */
+    struct { u64 home[6]; u32 flags,mxcsr; u16 cs,ds,es,fs,gs,ss; u32 eflags;
+             u64 dr[6],gpr[16],ip; u8 fx[512]; } c;
+    _Static_assert(offsetof(typeof(c),fx)==256,"AMD64 CONTEXT");
+    if (!copyin(&c,a[1],sizeof(c))) return FAULT;
+    if ((c.flags&0xffff0000)!=0x100000 || (c.flags&0xffff)>15) return UNSUPPORTED;
+    Frame *f=&t->frame;
+    u64 *regs[]={&f->rax,&f->rcx,&f->rdx,&f->rbx,&f->rsp,&f->rbp,&f->rsi,&f->rdi,
+                 &f->r8,&f->r9,&f->r10,&f->r11,&f->r12,&f->r13,&f->r14,&f->r15};
+    bool set=nr==NtSetContextThread;
+    if (c.flags&1) {
+        if (set) {
+            if (c.ip>=USER_TOP || c.gpr[4]>=USER_TOP) return INVALID_PARAMETER;
+            f->rip=c.ip; f->flags=(c.eflags&0xcd5)|0x202;
+        } else { c.ip=f->rip; c.eflags=f->flags; c.cs=f->cs; c.ss=f->ss; }
+    }
+    if ((c.flags&4) && !set) c.ds=c.es=c.fs=c.gs=0;
+    for (unsigned i=0;i<16;i++) if (c.flags & (i==4?1:2)) {
+        if (set) *regs[i]=c.gpr[i]; else c.gpr[i]=*regs[i];
+    }
+    if (c.flags&8) {
+        if (set) {
+            memcpy(t->fp,c.fx,512); *(u32 *)(t->fp+24)=c.mxcsr&0xffbf;
+        } else { memcpy(c.fx,t->fp,512); c.mxcsr=*(u32 *)(t->fp+24); }
+    }
+    return set || copyout(a[1],&c,sizeof(c))?SUCCESS:FAULT;
+}
+/* A wait-all consumes auto-reset events and semaphore counts only after
+ * checking the entire set in one kernel entry. No syscall is preempted. */
+static u32 wait_set(u64 *handles,unsigned n,bool all,u64 deadline) {
+    Object *items[MAX_FD];
+    int selected=-1;
+    bool ready=true;
+    for (unsigned i=0;i<n;i++) {
+        int fd=slot(handles[i]);
+        Object *o=fd<0?NULL:current->files->slot[fd];
+        if (!o) return INVALID_HANDLE;
+        for (unsigned j=0;j<i;j++) if (all && items[j]==o) return INVALID_PARAMETER;
+        items[i]=o;
+        bool available;
+        if (o->type==EVENT_OBJ || o->type==SEMAPHORE_OBJ) available=o->pos!=0;
+        else if (o->type==THREAD_OBJ || o->type==PROCESS_OBJ) {
+            Task *t=task_find(o->id); available=!t || t->state==ZOMBIE;
+        } else if (o->type==MUTEX_OBJ) available=!o->mutex.owner || o->mutex.owner==current->tid;
+        else if (o->type==FILE_OBJ) available=true;
+        else return INVALID_HANDLE;
+        if (available && selected<0) selected=i;
+        if (!available) ready=false;
+    }
+    if (selected>=0 && (!all || ready)) {
+        current->io_deadline=0;
+        for (unsigned i=0;i<n;i++) if (all || (int)i==selected) {
+            Object *o=items[i];
+            if (o->type==SEMAPHORE_OBJ || (o->type==EVENT_OBJ && o->flags)) o->pos--;
+            if (o->type==MUTEX_OBJ) mutex_acquire(o,0);
+        }
+        return all?0:(u32)selected;
+    }
+    if (!current->io_deadline) current->io_deadline=deadline;
+    if (current->io_deadline && current->io_deadline<=ticks) { current->io_deadline=0; return TIMEOUT; }
+    return io_wait(0);
+}
+static u32 wait(u64 *a,u32 nr) {
+    bool delay=nr==NtDelayExecution,many=nr==NtWaitForMultipleObjects;
+    u64 deadline = 0, ptr = a[delay ? 1 : many ? 4 : 2];
     if (ptr) {
         i64 value;
         if (!copyin(&value,ptr,8)) return FAULT;
@@ -240,11 +478,227 @@ static u32 wait(u64 *a, bool delay) {
         current->state = SLEEPING;
         return SUCCESS;
     }
+    if (many) {
+        u64 handles[MAX_FD]; unsigned n=a[0];
+        if (!n || n>MAX_FD || (u32)a[2]>1) return INVALID_PARAMETER;
+        if (!copyin(handles,a[1],8*n)) return FAULT;
+        return wait_set(handles,n,!(u32)a[2],deadline);
+    }
     Object *o = object(slot(a[0]),MUTEX_OBJ);
     if (o) return mutex_acquire(o,deadline);
     o = object(slot(a[0]),THREAD_OBJ);
-    if (!o) return INVALID_HANDLE;
+    if (!o) return wait_set(a,1,false,deadline);
     return wait_thread(o->id,deadline);
+}
+static u32 sync_handle(u32 nr,u64 *a) {
+    bool create=nr==NtCreateEvent || nr==NtCreateSemaphore || nr==NtCreateMutant;
+    enum ObjectKind kind=nr==NtCreateEvent || nr==NtOpenEvent?EVENT_OBJ:
+                         nr==NtCreateMutant || nr==NtOpenMutant?MUTEX_OBJ:SEMAPHORE_OBJ;
+    if (nr==NtCreateEvent && (u32)a[3]>1) return INVALID_PARAMETER;
+    if (nr==NtCreateSemaphore && ((int)a[3]<0 || (int)a[4]<=0 || (int)a[3]>(int)a[4])) return INVALID_PARAMETER;
+    Attributes attr={0};
+    char name[PATH_MAX]={0};
+    if (a[2]) {
+        if (!copyin(&attr,a[2],sizeof(attr)) || (u32)attr.size<sizeof(attr)) return INVALID_PARAMETER;
+        if (attr.root || attr.security || attr.qos) return UNSUPPORTED;
+        if (attr.name && !nt_unicode(attr.name,name,sizeof(name))) return INVALID_PARAMETER;
+    }
+    if (!create && !*name) return INVALID_PARAMETER;
+    Object *old=*name?named_object(name,attr.flags&64):NULL;
+    if (old && old->type!=kind) return TYPE_MISMATCH;
+    if (old && create && !(attr.flags&128)) return EXISTS;
+    if (!old && !create) return NOT_FOUND;
+    int fd=old?share_object(old):install(kind,0);
+    if (fd<0) return NO_MEMORY;
+    if (!old) {
+        Object *o=object(fd,kind);
+        if (*name) {
+            size_t n=strlen(name)+1;
+            o->nt_name=kmalloc(n);
+            if (!o->nt_name) { close_fd(fd); return NO_MEMORY; }
+            memcpy(o->nt_name,name,n);
+        }
+        if (kind==MUTEX_OBJ) {
+            if ((u8)a[3]) mutex_acquire(o,0);
+        } else {
+            o->flags=kind==EVENT_OBJ?(u32)a[3]:(u32)a[4];
+            o->pos=kind==EVENT_OBJ?!!(u8)a[4]:(u32)a[3];
+        }
+    }
+    current->files->handle_flags[fd]=!!(attr.flags&2);
+    u32 rc=publish(fd,a[0]);
+    return !rc && old && create?NAME_EXISTS:rc;
+}
+static u32 sync_object(u32 nr,u64 *a) {
+    bool event=nr==NtSetEvent || nr==NtResetEvent;
+    Object *o=object(slot(a[0]),event?EVENT_OBJ:SEMAPHORE_OBJ);
+    if (!o) return INVALID_HANDLE;
+    u64 old=a[event?1:2];
+    if (!event && ((int)a[1]<=0 || o->pos+(u32)a[1]>o->flags)) return INVALID_PARAMETER;
+    if (old && !copyout(old,&o->pos,4)) return FAULT;
+    o->pos=event?nr==NtSetEvent:o->pos+(u32)a[1];
+    return SUCCESS;
+}
+static u32 handle_flags(u64 *a) {
+    int fd=slot(a[0]);
+    Files *f=current->files;
+    if (fd<0 || !f->slot[fd]) return INVALID_HANDLE;
+    u32 mask=a[1],value=f->handle_flags[fd];
+    if (mask&~3u) return INVALID_PARAMETER;
+    if (a[3] && !copyout(a[3],&value,4)) return FAULT;
+    f->handle_flags[fd]=(value&~mask)|(a[2]&mask);
+    return SUCCESS;
+}
+static u32 duplicate(u64 *a) {
+    if (a[0]!=UINT64_MAX || a[2]!=UINT64_MAX) return UNSUPPORTED;
+    Files *f=current->files;
+    u8 flags=(a[5]&2)?1:0;
+    if (a[1]==UINT64_MAX || a[1]==UINT64_MAX-1) {
+        bool process=a[1]==UINT64_MAX;
+        int fd=install(process?PROCESS_OBJ:THREAD_OBJ,process?current->pid:current->tid);
+        if (fd>=0) f->handle_flags[fd]=flags;
+        return publish(fd,a[3]);
+    }
+    int src=slot(a[1]);
+    if (src<0 || !f->slot[src]) return INVALID_HANDLE;
+    if ((a[6]&1) && (f->handle_flags[src]&2)) return DENIED;
+    int fd=share_object(f->slot[src]);
+    if (fd<0) return NO_MEMORY;
+    f->handle_flags[fd]=flags;
+    u32 rc=publish(fd,a[3]);
+    if (!rc && (a[6]&1)) close_fd(src);
+    return rc;
+}
+/* Handles and mapped views hold references to the same section object. Each
+ * page also has one owner reference independent of the individual PTEs. */
+typedef struct SharedSection {
+    unsigned count;
+    u64 size;
+    u32 protection;
+    Object *file;
+    u64 pages[];
+} SharedSection;
+void nt_section_free(SharedSection *s) {
+    for (unsigned i=0;i<s->count;i++) page_free(s->pages[i]);
+    object_put(s->file);
+    kfree(s);
+}
+static u32 section(u64 *a) {
+    if (!a[0]) {
+        Object *file=object(slot(a[1]),FILE_OBJ);
+        u32 protection=(u32)a[4];
+        if (!file) return INVALID_HANDLE;
+        if (protection!=2 && protection!=4) return INVALID_PARAMETER;
+        if (file->node->kind!=REGULAR && file->node->kind!=TMPFILE) return INVALID_PARAMETER;
+        if ((file->flags&3)==1 || (protection==4 && (file->flags&3)!=2)) return DENIED;
+        if (!vm_check(current->vm,a[3],8,RW)) return FAULT;
+        u64 size=a[2]?a[2]:file->node->size;
+        if (!size || size>128*1024*1024) return INVALID_PARAMETER;
+        if (size>file->node->size) {
+            if (protection!=4 || vfs_change(TRUNCATE,file->node->path,NULL,size,0)) return DENIED;
+        }
+        if (size>file->node->size || !node_load(file->node)) return NO_MEMORY;
+        unsigned count=ROUND(size,PAGE)/PAGE;
+        SharedSection *s=kmalloc(sizeof(*s)+(size_t)count*sizeof(u64));
+        if (!s) return NO_MEMORY;
+        s->size=size; s->count=count; s->protection=protection; s->file=file; file->refs++;
+        for (unsigned i=0;i<count;i++) {
+            s->pages[i]=page_alloc();
+            if (!s->pages[i]) { s->count=i; nt_section_free(s); return NO_MEMORY; }
+            u64 offset=(u64)i*PAGE;
+            memcpy(phys(s->pages[i]),file->node->data+offset,MIN(PAGE,size-offset));
+        }
+        int fd=install(SECTION_OBJ,0);
+        if (fd<0) { nt_section_free(s); return NO_MEMORY; }
+        Object *o=object(fd,SECTION_OBJ);
+        o->section=s;
+        current->files->handle_flags[fd]=!!a[5];
+        return publish(fd,a[3]);
+    }
+    Object *o=object(slot(a[0]),SECTION_OBJ);
+    if (!o || !o->section) return INVALID_HANDLE;
+    SharedSection *s=o->section;
+    u64 offset=a[1],size=a[2];
+    u32 access=(u32)a[4];
+    bool writable=access==2 || access==6 || access==0xf001f;
+    if ((!writable && access!=4) || offset>=s->size || (offset&65535) || size>s->size-offset)
+        return INVALID_PARAMETER;
+    if (writable && s->protection!=4) return DENIED;
+    if (!size) size=s->size-offset;
+    size=ROUND(size,PAGE);
+    Vm *vm=current->vm;
+    unsigned i=0;
+    while (i<COUNT(vm->regions) && vm->regions[i].base) ++i;
+    if (!vm_check(vm,a[3],8,RW)) return FAULT;
+    if (i==COUNT(vm->regions) || !vm_map_pages(vm,vm->next,s->pages+offset/PAGE,size/PAGE,
+                                                NX|(writable?RW:0))) return NO_MEMORY;
+    u64 base=vm->next;
+    if (!copyout(a[3],&base,8)) {
+        vm_unmap(vm,base,size); return FAULT;
+    }
+    o->refs++;
+    vm->regions[i]=(VmRegion){.base=base,.size=size,.offset=offset,.section=o,.protection=writable?4:2};
+    vm->next+=ROUND(size,65536ull); return SUCCESS;
+}
+static u32 unmap_section(u64 *a) {
+    if (a[0]!=UINT64_MAX) return INVALID_HANDLE;
+    VmRegion *r=region_at(current->vm,a[1]);
+    if (!r || !r->section) return INVALID_PARAMETER;
+    vm_unmap(current->vm,r->base,r->size);
+    object_put(r->section);
+    *r=(VmRegion){0};
+    return SUCCESS;
+}
+static u32 flush_section(u64 *a) {
+    u64 address=a[0],bytes=a[1];
+    VmRegion *r=region_at(current->vm,address);
+    if (!r || !r->section) return INVALID_PARAMETER;
+    SharedSection *s=r->section->section;
+    u64 delta=address-r->base;
+    if (bytes>r->size-delta) return INVALID_PARAMETER;
+    if (s->protection!=4) return SUCCESS;
+    u64 begin=FLOOR(delta);
+    u64 end=bytes?ROUND(delta+bytes,PAGE):r->size;
+    for (u64 pos=begin;pos<end;pos+=PAGE) {
+        u64 filepos=r->offset+pos;
+        size_t n=MIN(PAGE,s->size-filepos);
+        if (write_regular(s->file->node,filepos,phys(s->pages[filepos/PAGE]),n)!=(i64)n) return DENIED;
+    }
+    return SUCCESS;
+}
+typedef struct { u64 key,ptr,bytes; } Packet;
+typedef struct { unsigned first,count; Packet data[64]; } Port;
+static u32 port(u64 *a) {
+    if (!a[0]) {
+        int fd=install(PORT_OBJ,0);
+        if (fd<0) return NO_MEMORY;
+        if (!(object(fd,PORT_OBJ)->private=kmalloc(sizeof(Port)))) { close_fd(fd); return NO_MEMORY; }
+        return publish(fd,a[1]);
+    }
+    Object *o=object(slot(a[0]),PORT_OBJ);
+    if (!o) return INVALID_HANDLE;
+    Port *p=o->private;
+    if (a[2]) {
+        if (p->count==COUNT(p->data)) return NO_MEMORY;
+        if (!copyin(&p->data[(p->first+p->count)%COUNT(p->data)],a[1],sizeof(Packet))) return FAULT;
+        p->count++;
+    } else {
+        if (!p->count) return TIMEOUT;
+        if (!copyout(a[1],&p->data[p->first],sizeof(Packet))) return FAULT;
+        p->first=(p->first+1)%COUNT(p->data); p->count--;
+    }
+    return SUCCESS;
+}
+static u32 address_wait(u64 *a) {
+    if (a[0]) { futex_wake(a[1],a[0]==1?1:MAX_FD); return SUCCESS; }
+    u64 values[2],data=0;
+    if (!copyin(values,a[2],sizeof(values)) || (values[1]!=1 && values[1]!=2 && values[1]!=4 && values[1]!=8)) return INVALID_PARAMETER;
+    if (!copyin(&data,a[1],values[1])) return FAULT;
+    if (data!=values[0]) return SUCCESS;
+    if (!(u32)a[3]) return TIMEOUT;
+    current->wait_key=a[1]; current->state=FUTEX;
+    current->wake_at=(u32)a[3]==UINT32_MAX?0:ticks+((u64)(u32)a[3]*HZ+999)/1000;
+    return SUCCESS;
 }
 static u32 window_service(u32 nr, u64 *a) {
     if (nr == NtUserCreateWindowEx) {
@@ -271,20 +725,78 @@ static u32 window_service(u32 nr, u64 *a) {
 }
 static u32 dispatch(u32 nr, u64 *a) {
     switch (nr) {
+    case SfPath: return path_service(a);
+    case SfPipe: return pipe_service(a);
+    case SfSpawn: return spawn(a);
+    case SfHandleFlags: return handle_flags(a);
+    case SfExitCode: {
+        Object *o=object(slot(a[0]),PROCESS_OBJ);
+        if (a[0]!=UINT64_MAX && !o) return INVALID_HANDLE;
+        Task *t=o?task_find(o->id):current;
+        u32 code=t && t->state!=ZOMBIE?0x103:o->flags;
+        return copyout(a[1],&code,4)?SUCCESS:FAULT;
+    }
+    case SfRangeLock: {
+        Object *o=object(slot(a[0]),FILE_OBJ);
+        if (!o) return INVALID_HANDLE;
+        if (a[3]>2) return INVALID_PARAMETER;
+        int rc=range_lock(o,a[1],a[2],a[3]);
+        return !rc?SUCCESS:rc==-E_AGAIN?0xc0000055:rc==-E_NOENT?0xc000007e:INVALID_PARAMETER;
+    }
+    case SfDirectory: return directory(a);
+    case SfSection: return section(a);
+    case SfFlushSection: return flush_section(a);
+    case NtUnmapViewOfSection: return unmap_section(a);
+    case SfPort: return port(a);
+    case SfWaitAddress: return address_wait(a);
+    case NtSuspendThread: case NtResumeThread: case NtGetContextThread: case NtSetContextThread:
+        return thread_control(nr,a);
+    case SfProcessTimes: {
+        Object *o=object(slot(a[0]),PROCESS_OBJ);
+        if (a[0]!=UINT64_MAX && (!o || o->id!=current->pid)) return INVALID_HANDLE;
+        u64 data[]={(boot_time+11644473600ull)*10000000ull+current->vm->created*(10000000/HZ),
+                    0,0,current->vm->cpu_ticks*(10000000/HZ)};
+        return copyout(a[1],data,sizeof(data))?SUCCESS:FAULT;
+    }
+    case SfConsole: {
+        if (a[1]==3) {
+            if (a[2] && !vm_check(current->vm,a[2],1,REQUIRE_EXEC)) return FAULT;
+            current->vm->console_handler=a[2]; return SUCCESS;
+        }
+        Object *o=object(slot(a[0]),FILE_OBJ);
+        if (!o || o->node->kind!=CONSOLE) return INVALID_HANDLE;
+        return tty_ioctl(slot(a[0]),a[1]==2?0x5413:a[1]?0x5402:0x5401,a[2])?FAULT:SUCCESS;
+    }
+    case NtCreateEvent: case NtCreateSemaphore: case NtCreateMutant:
+    case NtOpenEvent: case NtOpenSemaphore: case NtOpenMutant: return sync_handle(nr,a);
+    case NtSetEvent: case NtResetEvent: case NtReleaseSemaphore: return sync_object(nr,a);
+    case NtDuplicateObject: return duplicate(a);
+    case NtDeviceIoControlFile: return device_io(a);
+    case NtQueryInformationFile: case NtSetInformationFile: return file_info(a,nr==NtSetInformationFile);
+    case NtFlushBuffersFile: {
+        if (!object(slot(a[0]),FILE_OBJ)) return INVALID_HANDLE;
+        IoStatus io={volume_sync(false)?DENIED:SUCCESS,0};
+        return copyout(a[1],&io,16)?io.status:FAULT;
+    }
+    case NtQueryPerformanceCounter: {
+        u64 hz=HZ;
+        return copyout(a[0],&ticks,8) && (!a[1] || copyout(a[1],&hz,8))?SUCCESS:FAULT;
+    }
+    case NtQuerySystemTime: {
+        u64 now=(boot_time+11644473600ull)*10000000ull+ticks*(10000000/HZ);
+        return copyout(a[0],&now,8)?SUCCESS:FAULT;
+    }
     case NtCreateFile: return create_file(a);
     case NtReadFile: case NtWriteFile: return io_file(a,nr == NtWriteFile);
-    case NtClose: return close_fd(slot(a[0])) ? INVALID_HANDLE : SUCCESS;
+    case NtClose: {
+        int fd=slot(a[0]);
+        if (fd>=0 && (current->files->handle_flags[fd]&2)) return DENIED;
+        return close_fd(fd) ? INVALID_HANDLE : SUCCESS;
+    }
     case NtAllocateVirtualMemory: case NtFreeVirtualMemory: return virtual_memory(a,nr == NtAllocateVirtualMemory);
     case NtProtectVirtualMemory: return protect_memory(a);
     case NtQueryVirtualMemory: return query_memory(a);
     case NtCreateThreadEx: return create_thread(a);
-    case NtCreateMutant: {
-        if (a[2]) return UNSUPPORTED;
-        int i = install(MUTEX_OBJ,0);
-        if (i < 0) return NO_MEMORY;
-        if ((u8)a[3]) mutex_acquire(object(i,MUTEX_OBJ),0);
-        return publish(i,a[0]);
-    }
     case NtReleaseMutant: {
         Object *o = object(slot(a[0]),MUTEX_OBJ);
         if (!o) return INVALID_HANDLE;
@@ -296,10 +808,13 @@ static u32 dispatch(u32 nr, u64 *a) {
         Object *o = object(slot(a[0]),THREAD_OBJ);
         if (!o) return INVALID_HANDLE;
         if ((u32)a[1] != 0 || (u32)a[3] < 48) return INVALID_PARAMETER;
-        u64 info[6] = {0,0,current->pid,o->id,1,0};
+        Task *t=task_find(o->id);
+        u64 info[6] = {t && t->state!=ZOMBIE?0x103:o->flags,t?t->gs:0,t?t->pid:current->pid,o->id,1,0};
+        u32 size=sizeof(info);
+        if (a[4] && !copyout(a[4],&size,4)) return FAULT;
         return copyout(a[2],info,sizeof(info)) ? SUCCESS : FAULT;
     }
-    case NtWaitForSingleObject: case NtDelayExecution: return wait(a,nr == NtDelayExecution);
+    case NtWaitForMultipleObjects: case NtWaitForSingleObject: case NtDelayExecution: return wait(a,nr);
     case NtTerminateThread: case NtTerminateProcess:
         task_exit(a[1],nr == NtTerminateProcess); return SUCCESS;
     case NtOpenKey: case NtCreateKey: return key_open(a,nr == NtCreateKey);
@@ -318,6 +833,12 @@ void nt_call(Frame *f) {
     u64 a[11] = {f->r10,f->rdx,f->r8,f->r9};
     unsigned extra = 0;
     switch ((u32)f->rax) {
+    case SfModule: f->rax=pe_module(a[0],a[1],a[2],a[3]); return;
+    case NtDeviceIoControlFile: extra=6; break;
+    case NtDuplicateObject: extra=3; break;
+    case NtCreateSemaphore: case NtCreateEvent: case NtWaitForMultipleObjects: extra=1; break;
+    case SfSection: extra=2; break;
+    case NtQueryInformationFile: case NtSetInformationFile: extra=1; break;
     case NtCreateFile: case NtCreateThreadEx: extra = 7; break;
     case NtReadFile: case NtWriteFile: extra = 5; break;
     case NtCreateKey: extra = 3; break;

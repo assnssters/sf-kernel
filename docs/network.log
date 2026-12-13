@@ -21,8 +21,8 @@ nameserver 10.0.2.3
 [pass] TCP bind listen connect accept4 getpeername poll FIN
 [elf] PT_INTERP /lib/ld-musl-x86_64.so.1
 [exec] ELF64 /bin/busybox pid=4 ring=3 entry=0x7f000006a9d5
-Server:		10.0.2.2:43073
-Address:	10.0.2.2:43073
+Server:		10.0.2.2:39107
+Address:	10.0.2.2:39107
 
 Non-authoritative answer:
 Name:	probe.sf.test
@@ -38,10 +38,10 @@ PING 10.0.2.2 (10.0.2.2): 56 data bytes
 round-trip min/avg/max = 10.000/10.000/10.000 ms
 [elf] PT_INTERP /lib/ld-musl-x86_64.so.1
 [exec] ELF64 /bin/busybox pid=1 ring=3 entry=0x7f000006a9d5
-Connecting to 10.0.2.2:35113 (10.0.2.2:35113)
+Connecting to 10.0.2.2:44005 (10.0.2.2:44005)
 writing to stdout
-SF over HTTP 688af59079bf2ca7cc521c7d
+SF over HTTP 6c1b22de38cf9dd5376192a3
 
 -                    100% |********************************|    38  0:00:00 ETA
 written to stdout
-[init] status=0 ticks=40 timer switches=8
+[init] status=0 ticks=43 timer switches=8

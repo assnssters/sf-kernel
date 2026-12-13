@@ -9,7 +9,11 @@ static u8 queue[4096];
 static unsigned head,ready,editing;
 static bool echo_video;
 static u8 *at(unsigned index) { return &queue[(head+index)%sizeof(queue)]; }
-void tty_putc(char c) { putc(c); if (echo_video) video_char(c); }
+void tty_putc(char c) {
+    if (host_stdio) serial_output(2,&c,1);
+    else putc(c);
+    if (echo_video) video_char(c);
+}
 bool tty_ready(void) { return ready!=0; }
 i64 tty_read(u64 dst,size_t n,unsigned flags) {
     if (!n) return 0;

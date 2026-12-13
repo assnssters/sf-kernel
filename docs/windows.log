@@ -1,0 +1,336 @@
+a6fc67fedaf9128a3309a1e2ebb8b986aeccf70122ee46d2cb4849e423f0c627  jq-1.8.2.exe
+60eb63e00f83fc9613f16cc05cb198f91b41acf903e9092e98b4a7de9ac9783b  lz4-1.11.1.zip
+d1b4337932739f4dca65c9e98517d1dc6724d6f378dfff2ebb0ead81b9e6d4f2  zstd-1.6.0.zip
+dc37d68b0009281e489531dbd76b078161e5d002a08056ec4f79e6e31542ebfe  sqlite-3550000.zip
+advapi32.dll           9 functions, 0 data, 0 forwards
+kernel32.dll         253 functions, 0 data, 13 forwards
+kernelbase.dll         0 functions, 0 data, 266 forwards
+msvcrt.dll           220 functions, 4 data, 0 forwards
+ntdll.dll             89 functions, 0 data, 0 forwards
+shlwapi.dll           10 functions, 0 data, 0 forwards
+ucrtbase.dll           0 functions, 0 data, 220 forwards
+user32.dll            10 functions, 0 data, 0 forwards
+vcruntime140.dll       0 functions, 0 data, 11 forwards
+ntoskrnl.exe           0 functions, 0 data, 6 forwards
+10 modules, 591 function exports, 591 unique function names, 4 data, 516 forwards
+win10.exe: 101/101 distinct imports in System32
+win11.exe: 116/116 distinct imports in System32
+plugin.dll: 25/25 distinct imports in System32
+sfdevice.sys: 6/6 distinct imports in System32
+jq.exe: 214/214 distinct imports in System32
+lz4.exe: 121/121 distinct imports in System32
+sqldiff.exe: 129/129 distinct imports in System32
+sqlite3.exe: 147/147 distinct imports in System32
+sqlite3_rsync.exe: 117/117 distinct imports in System32
+zstd.exe: 112/112 distinct imports in System32
+advapi32.dll: 8/8 distinct imports in System32
+kernel32.dll: 54/54 distinct imports in System32
+kernelbase.dll: 0/0 distinct imports in System32
+msvcrt.dll: 31/31 distinct imports in System32
+ntdll.dll: 0/0 distinct imports in System32
+shlwapi.dll: 2/2 distinct imports in System32
+ucrtbase.dll: 0/0 distinct imports in System32
+user32.dll: 5/5 distinct imports in System32
+vcruntime140.dll: 0/0 distinct imports in System32
+ntoskrnl.exe: 0/0 distinct imports in System32
+SF kernel x86_64
+[cpu] long mode GDT/TSS IDT syscall PIT=100Hz
+[mm] E820 free pages=228829
+[pass] PMM heap page isolation fork copy reclaim
+[video] VBE 640x480x32
+[ext2] IDE partition mounted read-only at /disk, block size=4096
+[fat32] IDE partition mounted read-only at /fat
+[block] virtio-blk
+[volume] ext mounted rw
+[vfs] external root mounted on /
+[vfs] dev, proc, sys, tmp mounted
+[elf] PT_INTERP /usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2
+[exec] ELF64 /usr/bin/dash pid=1 ring=3 entry=0x7f000001f540
+[strace] pid=1 nr=334 ENOSYS
+SFOS 1.1 | Ubuntu 24.04 LTS amd64
+apt update && apt install hello
+[elf] PT_INTERP /usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2
+[exec] ELF64 /usr/bin/dash pid=1 ring=3 entry=0x7f000001f540
+[strace] pid=1 nr=334 ENOSYS
+sfos# cd /root
+sfos# echo $?
+0
+sfos# SF_TEST='hello guest' win10.exe 'Việt Nam 🌏' '' 'a"b\'
+[pe] DLLs=3 IAT=186 DIR64=38 exe=0x140001420
+[exec] PE32+ /Windows/Apps/win10.exe pid=2 ring=3 entry=0x180001888
+[pass] UTF-8 argv, escaped quotes, environment
+[pass] Windows 10 x64 MSVCRT, IsWow64Process2, process time
+[pass] LoadLibrary, TLS, thread context, WaitOnAddress, events, IOCP
+[pass] UTF-16 file, C:/, Z:/root, section, storage IOCTL, System32
+[pass] DLL process detach
+sfos# echo $?
+0
+sfos# win11.exe
+[pe] DLLs=5 IAT=209 DIR64=38 exe=0x140001420
+[exec] PE32+ /Windows/Apps/win11.exe pid=4 ring=3 entry=0x180001888
+[pass] Windows 11 x64 UCRT, GetMachineTypeAttributes, GetTempPath2W, unwind
+[pass] Win32 heap, SRW lock, leap day, VCRUNTIME, exception filter
+[pe] DLLs=3 IAT=186 DIR64=38 exe=0x140001420
+[exec] PE32+ /Windows/Apps/win10.exe pid=6 ring=3 entry=0x180001888
+[pass] shared file mapping, read-only view, inherited and duplicated handles, partial flush
+[pass] inherited handle number, private handle excluded, named event, mutex, semaphore
+[pass] CreateProcessW, suspended child, pipe, inherited environment, exit=0x12340025
+[pass] Registry, sfdevice.sys DriverEntry, IOCTL=42, CPL=3, unload
+sfos# echo $?
+0
+sfos# win10.exe --exit; test "$?" = 37
+[pe] DLLs=3 IAT=186 DIR64=38 exe=0x140001420
+[exec] PE32+ /Windows/Apps/win10.exe pid=7 ring=3 entry=0x180001888
+sfos# echo $?
+0
+sfos# cat /root/Win10.txt
+[elf] PT_INTERP /usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2
+[exec] ELF64 /usr/bin/cat pid=8 ring=3 entry=0x7f000001f540
+[strace] pid=8 nr=334 ENOSYS
+Việt Nam 🌏
+sfos# echo $?
+0
+sfos# cat '/Windows/Thử 🌏.txt'
+[elf] PT_INTERP /usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2
+[exec] ELF64 /usr/bin/cat pid=9 ring=3 entry=0x7f000001f540
+[strace] pid=9 nr=334 ENOSYS
+Việt Nam 🌏
+sfos# echo $?
+0
+sfos# C:/APPS/HELLO.EXE | cat
+[elf] PT_INTERP /usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2
+[exec] ELF64 /usr/bin/cat pid=11 ring=3 entry=0x7f000001f540
+[pe] DLLs=3 IAT=120 DIR64=38 exe=0x140001420
+[exec] PE32+ /Windows/Apps/hello.exe pid=10 ring=3 entry=0x180001888
+[strace] pid=11 nr=334 ENOSYS
+Hello from a MinGW main() on SF
+sfos# echo $?
+0
+sfos# cp /Windows/Apps/jq.exe ./Json.exe && chmod +x ./Json.exe && ./Json.exe --version
+[elf] PT_INTERP /usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2
+[exec] ELF64 /usr/bin/cp pid=12 ring=3 entry=0x7f000001f540
+[strace] pid=12 nr=334 ENOSYS
+[elf] PT_INTERP /usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2
+[exec] ELF64 /usr/bin/chmod pid=13 ring=3 entry=0x7f000001f540
+[strace] pid=13 nr=334 ENOSYS
+[pe] DLLs=5 IAT=301 DIR64=38 exe=0x140001460
+[exec] PE32+ /root/Json.exe pid=14 ring=3 entry=0x180001888
+jq-1.8.2
+sfos# echo $?
+0
+sfos# sha256sum Json.exe
+[elf] PT_INTERP /usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2
+[exec] ELF64 /usr/bin/sha256sum pid=15 ring=3 entry=0x7f000001f540
+[strace] pid=15 nr=334 ENOSYS
+a6fc67fedaf9128a3309a1e2ebb8b986aeccf70122ee46d2cb4849e423f0c627  Json.exe
+sfos# echo $?
+0
+sfos# echo '[5,1,3,2,4]' | jq.exe -c 'sort | map(. * .)'
+[pe] DLLs=5 IAT=301 DIR64=38 exe=0x140001460
+[exec] PE32+ /Windows/Apps/jq.exe pid=17 ring=3 entry=0x180001888
+[1,4,9,16,25]
+sfos# echo $?
+0
+sfos# Z:/ROOT/JSON.EXE -nr --arg name 'Việt Nam 🌏' '$name'
+[pe] DLLs=5 IAT=301 DIR64=38 exe=0x140001460
+[exec] PE32+ /root/Json.exe pid=18 ring=3 entry=0x180001888
+Việt Nam 🌏
+sfos# echo $?
+0
+sfos# lz4.exe --version
+[pe] DLLs=3 IAT=207 DIR64=38 exe=0x4014a0
+[exec] PE32+ /Windows/Apps/lz4.exe pid=19 ring=3 entry=0x180001888
+*** lz4 v1.11.1 64-bit multithread, by Yann Collet ***
+sfos# echo $?
+0
+sfos# zstd.exe --version
+[pe] DLLs=3 IAT=198 DIR64=38 exe=0x140001490
+[exec] PE32+ /Windows/Apps/zstd.exe pid=20 ring=3 entry=0x180001888
+*** Zstandard CLI (64-bit) v1.6.0, by Yann Collet ***
+sfos# echo $?
+0
+sfos# lz4.exe -q /usr/bin/dash dash.lz4 && lz4.exe -qd dash.lz4 dash.lz4.out
+[pe] DLLs=3 IAT=207 DIR64=38 exe=0x4014a0
+[exec] PE32+ /Windows/Apps/lz4.exe pid=21 ring=3 entry=0x180001888
+[pe] DLLs=3 IAT=207 DIR64=38 exe=0x4014a0
+[exec] PE32+ /Windows/Apps/lz4.exe pid=22 ring=3 entry=0x180001888
+sfos# echo $?
+0
+sfos# zstd.exe -q -T2 /usr/bin/dash -o dash.zst && zstd.exe -qd dash.zst -o dash.zst.out
+[pe] DLLs=3 IAT=198 DIR64=38 exe=0x140001490
+[exec] PE32+ /Windows/Apps/zstd.exe pid=25 ring=3 entry=0x180001888
+[pe] DLLs=3 IAT=198 DIR64=38 exe=0x140001490
+[exec] PE32+ /Windows/Apps/zstd.exe pid=26 ring=3 entry=0x180001888
+sfos# echo $?
+0
+sfos# cat /usr/bin/dash | lz4.exe -qc | lz4.exe -qdc >dash.pipe
+[elf] PT_INTERP /usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2
+[exec] ELF64 /usr/bin/cat pid=29 ring=3 entry=0x7f000001f540
+[pe] DLLs=3 IAT=207 DIR64=38 exe=0x4014a0
+[exec] PE32+ /Windows/Apps/lz4.exe pid=30 ring=3 entry=0x180001888
+[pe] DLLs=3 IAT=207 DIR64=38 exe=0x4014a0
+[exec] PE32+ /Windows/Apps/lz4.exe pid=31 ring=3 entry=0x180001888
+[strace] pid=29 nr=334 ENOSYS
+sfos# echo $?
+0
+sfos# sha256sum /usr/bin/dash dash.lz4.out dash.zst.out dash.pipe
+[elf] PT_INTERP /usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2
+[exec] ELF64 /usr/bin/sha256sum pid=34 ring=3 entry=0x7f000001f540
+[strace] pid=34 nr=334 ENOSYS
+86d31f6fb799e91fa21bad341484564510ca287703a16e9e46c53338776f4f42  /usr/bin/dash
+86d31f6fb799e91fa21bad341484564510ca287703a16e9e46c53338776f4f42  dash.lz4.out
+86d31f6fb799e91fa21bad341484564510ca287703a16e9e46c53338776f4f42  dash.zst.out
+86d31f6fb799e91fa21bad341484564510ca287703a16e9e46c53338776f4f42  dash.pipe
+sfos# echo $?
+0
+sfos# sqlite3.exe --version
+[pe] DLLs=2 IAT=201 DIR64=0 exe=0x1400055ce
+[exec] PE32+ /Windows/Apps/sqlite3.exe pid=35 ring=3 entry=0x180001888
+3.55.0 2026-12-07 14:18:39 c63252be05c68d554991a6c822b67595ea358916c16f2c27d1c611000e56a985 (64-bit)
+sfos# echo $?
+0
+sfos# sqlite3.exe -list Z:/root/test.db 'create table a(v); insert into a values(20),(22); select sum(v) from a; pragma integrity_check;'
+[pe] DLLs=2 IAT=201 DIR64=0 exe=0x1400055ce
+[exec] PE32+ /Windows/Apps/sqlite3.exe pid=36 ring=3 entry=0x180001888
+42
+ok
+sfos# echo $?
+0
+sfos# ls -ln --time-style=+%s test.db && date +%s
+[elf] PT_INTERP /usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2
+[exec] ELF64 /usr/bin/ls pid=37 ring=3 entry=0x7f000001f540
+[strace] pid=37 nr=334 ENOSYS
+-rw-r--r-- 1 0 0 8192 1797182679 test.db
+[elf] PT_INTERP /usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2
+[exec] ELF64 /usr/bin/date pid=38 ring=3 entry=0x7f000001f540
+[strace] pid=38 nr=334 ENOSYS
+1797182679
+sfos# echo $?
+0
+sfos# sqlite3_rsync.exe test.db copy.db -v
+[pe] DLLs=2 IAT=171 DIR64=0 exe=0x140003e1d
+[exec] PE32+ /Windows/Apps/sqlite3_rsync.exe pid=39 ring=3 entry=0x180001888
+[pe] DLLs=2 IAT=171 DIR64=0 exe=0x140003e1d
+[exec] PE32+ /Windows/Apps/sqlite3_rsync.exe pid=41 ring=3 entry=0x180001888
+sent 8,215 bytes, received 22 bytes, 15,541.51 bytes/sec
+total size 8,192
+sfos# echo $?
+0
+sfos# sqldiff.exe test.db copy.db >diff && test ! -s diff
+[pe] DLLs=2 IAT=183 DIR64=0 exe=0x140004872
+[exec] PE32+ /Windows/Apps/sqldiff.exe pid=42 ring=3 entry=0x180001888
+sfos# echo $?
+0
+sfos# sqlite3.exe copy.db 'insert into a values(7)' && sqldiff.exe test.db copy.db
+[pe] DLLs=2 IAT=201 DIR64=0 exe=0x1400055ce
+[exec] PE32+ /Windows/Apps/sqlite3.exe pid=43 ring=3 entry=0x180001888
+[pe] DLLs=2 IAT=183 DIR64=0 exe=0x140004872
+[exec] PE32+ /Windows/Apps/sqldiff.exe pid=44 ring=3 entry=0x180001888
+INSERT INTO a(rowid,v) VALUES(3,7);
+sfos# echo $?
+0
+sfos# exit
+[strace] ENOSYS nr=334 count=12
+[init] status=0 ticks=770 timer switches=192
+e2fsck 1.47.2 (1-Jan-2025)
+Pass 1: Checking inodes, blocks, and sizes
+Pass 2: Checking directory structure
+Pass 3: Checking directory connectivity
+Pass 4: Checking reference counts
+Pass 5: Checking group summary information
+sfos-root: 3442/65536 files (0.1% non-contiguous), 34704/262144 blocks
+SF kernel x86_64
+[cpu] long mode GDT/TSS IDT syscall PIT=100Hz
+[mm] E820 free pages=228829
+[pass] PMM heap page isolation fork copy reclaim
+[video] VBE 640x480x32
+[ext2] IDE partition mounted read-only at /disk, block size=4096
+[fat32] IDE partition mounted read-only at /fat
+[block] virtio-blk
+[volume] ext mounted rw
+[vfs] external root mounted on /
+[vfs] dev, proc, sys, tmp mounted
+SFOS 1.1 | Ubuntu 24.04 LTS amd64
+apt update && apt install hello
+sfos# cd /root
+sfos# echo $?
+0
+sfos# sha256sum /usr/bin/dash dash.lz4.out dash.zst.out dash.pipe
+86d31f6fb799e91fa21bad341484564510ca287703a16e9e46c53338776f4f42  /usr/bin/dash
+86d31f6fb799e91fa21bad341484564510ca287703a16e9e46c53338776f4f42  dash.lz4.out
+86d31f6fb799e91fa21bad341484564510ca287703a16e9e46c53338776f4f42  dash.zst.out
+86d31f6fb799e91fa21bad341484564510ca287703a16e9e46c53338776f4f42  dash.pipe
+sfos# echo $?
+0
+sfos# cat /root/Win10.txt
+Việt Nam 🌏
+sfos# echo $?
+0
+sfos# uname -sm
+Linux x86_64
+sfos# echo $?
+0
+sfos# C:/Apps/hello.exe | cat
+Hello from a MinGW main() on SF
+sfos# echo $?
+0
+sfos# echo '[20,22]' | Z:/ROOT/JSON.EXE add
+42
+sfos# echo $?
+0
+sfos# sqlite3.exe -list Z:/ROOT/TEST.DB 'select sum(v) from a; pragma integrity_check;'
+42
+ok
+sfos# echo $?
+0
+sfos# sqlite3.exe -list copy.db 'select sum(v) from a; pragma integrity_check;'
+49
+ok
+sfos# echo $?
+0
+sfos# head -c 10 /Windows/Shared.bin && echo && tail -c 7 /Windows/Shared.bin && echo
+from-child
+persist
+sfos# echo $?
+0
+sfos# win11.exe
+[pass] Windows 11 x64 UCRT, GetMachineTypeAttributes, GetTempPath2W, unwind
+[pass] Win32 heap, SRW lock, leap day, VCRUNTIME, exception filter
+[pass] shared file mapping, read-only view, inherited and duplicated handles, partial flush
+[pass] inherited handle number, private handle excluded, named event, mutex, semaphore
+[pass] CreateProcessW, suspended child, pipe, inherited environment, exit=0x12340025
+[pass] Registry, sfdevice.sys DriverEntry, IOCTL=42, CPL=3, unload
+sfos# echo $?
+0
+sfos# exit
+[init] status=0 ticks=267 timer switches=30
+e2fsck 1.47.2 (1-Jan-2025)
+Pass 1: Checking inodes, blocks, and sizes
+Pass 2: Checking directory structure
+Pass 3: Checking directory connectivity
+Pass 4: Checking reference counts
+Pass 5: Checking group summary information
+sfos-root: 3442/65536 files (0.1% non-contiguous), 34704/262144 blocks
+run.sh exe jq.exe: stdin=0, stdout=17, stderr=0, exit=0
+run.sh exe jq.exe: stdin=7, stdout=3, stderr=0, exit=0
+run.sh exe win10.exe: stdin=0, stdout=6, stderr=6, exit=37
+run.sh exe lz4.exe: stdin=81920, stdout=606, stderr=0, exit=0
+run.sh exe lz4.exe: stdin=606, stdout=81920, stderr=0, exit=0
+run.sh exe zstd.exe: stdin=10485768, stdout=361, stderr=0, exit=0
+zstd.exe to host zstd: 10 MiB sparse stdin with nonzero prefix and suffix verified
+e2fsck 1.47.2 (1-Jan-2025)
+Pass 1: Checking inodes, blocks, and sizes
+Pass 2: Checking directory structure
+Pass 3: Checking directory connectivity
+Pass 4: Checking reference counts
+Pass 5: Checking group summary information
+sfos-root: 3442/65536 files (0.1% non-contiguous), 34704/262144 blocks
+run.sh exe without SFOS: stdout=32, exit=0, persistent volume=exe.ext4
+e2fsck 1.47.2 (1-Jan-2025)
+Pass 1: Checking inodes, blocks, and sizes
+Pass 2: Checking directory structure
+Pass 3: Checking directory connectivity
+Pass 4: Checking reference counts
+Pass 5: Checking group summary information
+build/tmp4br86ugi/standalone-state/exe.ext4: 15/4096 files (6.7% non-contiguous), 1300/8192 blocks
+Windows ABI, software driver, six upstream executables, SFOS reboot and host CLI verified

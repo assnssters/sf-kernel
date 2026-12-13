@@ -122,21 +122,11 @@ static int getdents(int fd, u64 dst, size_t size) {
     size_t used = 0;
     for (;;) {
         struct PACKED { u64 ino, offset; u16 len; u8 type; char name[264]; } d = {0};
-        if (dir->node->disk) {
-            u64 off=dir->pos; unsigned ino,type;
-            int rc=volume_item(dir->node->path,&off,d.name,&ino,&type);
-            if (rc<0) return rc;
-            if (!rc) break;
-            d.ino=ino; d.type=type; d.offset=off;
-        } else {
-            Node *n = vfs_child(dir->node, dir->pos);
-            if (!n) break;
-            const char *name = n->path + strlen(dir->node->path);
-            if (*name == '/') ++name;
-            strcopy(d.name, sizeof(d.name), name);
-            d.ino = (u64)n / sizeof(Node); d.offset = dir->pos+1;
-            d.type = (n->mode >> 12) & 15;
-        }
+        u64 off=dir->pos,ino;
+        int rc=vfs_item(dir->node,&off,d.name,&ino,&d.type);
+        if (rc<0) return rc;
+        if (!rc) break;
+        d.ino=ino; d.offset=off;
         d.len = ROUND(20 + strlen(d.name), 8ull);
         if (d.len > size - used) return used ? (int)used : -E_INVAL;
         if (!copyout(dst+used, &d, d.len)) return -E_FAULT;
@@ -202,7 +192,7 @@ static i64 remap(u64 old,u64 size,u64 len,unsigned flags,u64 dest) {
     if (!(flags&2)) vm->next+=len;
     vm_unmap(vm,old,size); return dest;
 }
-static int strings(u64 vec, char out[][ARG_SIZE]) {
+int copy_strings(u64 vec, char out[][ARG_SIZE]) {
     if (!vec) return 0;
     for (int i = 0; i <= MAX_ARGS; ++i) {
         u64 ptr;
@@ -214,13 +204,15 @@ static int strings(u64 vec, char out[][ARG_SIZE]) {
     return -E_2BIG;
 }
 static int execve(u64 path, u64 argv, u64 envp) {
-    char name[PATH_MAX];
-    int rc = path_at(-100, path, name);
+    char name[PATH_MAX],src[PATH_MAX];
+    if (!userstr(src,sizeof(src),path)) return -E_FAULT;
+    int rc = *src && src[1]==':' && (src[2]=='/' || src[2]=='\\') ? win_path(src,name) :
+             resolve_path(current->cwd,src,name,true);
     if (rc) return rc;
     Args *args=kmalloc(sizeof(*args));
     if (!args) return -E_NOMEM;
-    args->argc = strings(argv, args->argv);
-    args->envc = strings(envp, args->env);
+    args->argc = copy_strings(argv, args->argv);
+    args->envc = copy_strings(envp, args->env);
     rc=args->argc<0?args->argc:args->envc<0?args->envc:exec_image(name,args);
     kfree(args);
     return rc;
@@ -363,7 +355,8 @@ static i64 dispatch(Frame *f) {
         size_t count=MIN(d,in->node->size-off);
         Object *out=object(a,FILE_OBJ);
         if (!out || out->node->kind!=CONSOLE || !(out->flags&3)) return -E_INVAL;
-        for (size_t i=0;i<count;i++) tty_putc(in->node->data[off+i]);
+        if (host_stdio) serial_output(out->stream==2?2:1,(const char *)in->node->data+off,count);
+        else for (size_t i=0;i<count;i++) tty_putc(in->node->data[off+i]);
         off+=count;
         if (!c) in->pos=off; else if (!copyout(c,&off,8)) return -E_FAULT;
         return count;
@@ -505,6 +498,20 @@ static i64 dispatch(Frame *f) {
         if (a==16) return copyout(b,current->comm,16)?0:-E_FAULT;
         if (a==23) return b<=40?0:-E_INVAL; /* PR_CAPBSET_READ: no file capabilities */
         return -E_INVAL;
+    /* xattrs are disabled on our mounts. Coreutils distinguishes an
+     * unsupported filesystem from a kernel without these syscalls. */
+    case 188: case 189: case 190: case 191: case 192: case 193:
+    case 194: case 195: case 196: case 197: case 198: case 199: {
+        unsigned variant=(f->rax-188)%3;
+        if (variant==2) {
+            if (!object(a,FILE_OBJ)) return -E_BADF;
+        } else {
+            char path[PATH_MAX]; int rc=path_flags(-100,a,path,variant==0);
+            if (rc) return rc;
+            if (!lookup(path,false)) return -E_NOENT;
+        }
+        return f->rax>=194 && f->rax<=196?0:-E_OPNOTSUPP;
+    }
     case 201: { i64 sec=boot_time+ticks/HZ; return !a || copyout(a,&sec,8)?sec:-E_FAULT; }
     case 221: return object(a,FILE_OBJ)?0:-E_BADF;
     case 273:
@@ -557,6 +564,7 @@ static i64 dispatch(Frame *f) {
         return userstr(type,sizeof(type),c)?vfs_mount(path,type):-E_FAULT;
     }
     case 318: return random_bytes(a,b);
+    case 326: return file_copy(a,b,c,d,e,g);
     case 202: return futex(a,b,c,d);
     case 217: return getdents(a,b,c);
     case 218: current->clear_tid = a; return current->tid;

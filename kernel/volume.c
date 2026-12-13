@@ -74,6 +74,22 @@ int volume_link(const char *name,char *out) {
     if (!path || ext4_readlink(path,out,PATH_MAX-1,&n)) return -E_INVAL;
     out[n]=0; return n;
 }
+/* Only the NT namespace folds case. Look beyond the VFS cache on ext. */
+bool volume_case(const char *dir,const char *name,char *out) {
+    const char *path=disk_path(dir);
+    ext4_dir d;
+    if (!path || ext4_dir_open(&d,path)) return false;
+    const ext4_direntry *entry;
+    bool found=false;
+    size_t n=strlen(name);
+    while ((entry=ext4_dir_entry_next(&d))) {
+        if (entry->name_length!=n) continue;
+        memcpy(out,entry->name,n); out[n]=0;
+        if (iequal(out,name)) { found=true; break; }
+    }
+    ext4_dir_close(&d);
+    return found;
+}
 int volume_item(const char *name,u64 *off,char *out,unsigned *ino,unsigned *type) {
     const char *path=disk_path(name);
     ext4_dir d;
@@ -108,6 +124,7 @@ i64 volume_write(Node *n,u64 offset,const void *src,size_t len) {
     f.fpos=offset;
     if (!rc) rc=ext4_fwrite(&f,src,len,&done);
     ext4_fclose(&f);
+    if (!rc && done) rc=ext4_mtime_set(path,boot_time+ticks/HZ);
     invalidate_node(n->path);
     return rc?-(i64)rc:(i64)done;
 }
@@ -176,6 +193,11 @@ int volume_change(enum Mutation op,const char *src,const char *dst,u64 a,u64 b) 
     case CHMOD: rc=ext4_mode_set(path,a&07777); break;
     case CHOWN: rc=ext4_owner_set(path,a,b); break;
     case TIMES: rc=ext4_atime_set(path,a); if (!rc) rc=ext4_mtime_set(path,b); break;
+    }
+    if (!rc && (op==CREATE_FILE || op==MKDIR || op==TRUNCATE)) {
+        u32 now=boot_time+ticks/HZ;
+        if (op!=TRUNCATE) rc=ext4_atime_set(path,now);
+        if (!rc) rc=ext4_mtime_set(path,now);
     }
     if (!rc) {
         invalidate_node(src);

@@ -23,6 +23,7 @@ bool iequal(const char *, const char *);
 bool starts(const char *, const char *);
 bool strcopy(char *, size_t, const char *);
 void serial_init(void);
+void serial_output(unsigned,const char *,size_t);
 void putc(char);
 void logstr(const char *);
 void number(u64);
@@ -47,8 +48,15 @@ void unlock(Spinlock *);
 #define DIRECT 0xffff800000000000ull
 static inline void *phys(u64 addr) { return (void *)(DIRECT + addr); }
 typedef struct {
+    u64 base, size, offset;
+    struct Object *section;
+    u32 protection;
+} VmRegion;
+typedef struct {
     u64 root, brk_base, brk, next, thread_top, thread_start;
-    struct { u64 base, size; } regions[128];
+    struct PeLoader *loader;
+    u64 created, cpu_ticks, console_handler;
+    VmRegion regions[128];
     unsigned refs;
 } Vm;
 void memory_init(void);
@@ -63,6 +71,7 @@ Vm *vm_copy(Vm *);
 void vm_release(Vm *);
 void vm_switch(Vm *);
 bool vm_map(Vm *, u64, size_t, u64);
+bool vm_map_pages(Vm *,u64,const u64 *,size_t,u64);
 bool vm_protect(Vm *, u64, size_t, u64);
 void vm_unmap(Vm *, u64, size_t);
 bool vm_check(Vm *, u64, size_t, u64);
@@ -118,11 +127,16 @@ bool volume_stat(Node *);
 bool node_load(Node *);
 int volume_link(const char *,char *);
 int volume_item(const char *,u64 *,char *,unsigned *,unsigned *);
+bool volume_case(const char *,const char *,char *);
 enum Mutation { CREATE_FILE, REMOVE_FILE, MKDIR, RMDIR, RENAME, LINK, SYM, TRUNCATE, CHMOD, CHOWN, TIMES };
 int volume_change(enum Mutation,const char *,const char *,u64,u64);
 i64 volume_write(Node *,u64,const void *,size_t);
 void invalidate_node(const char *);
 int resolve_path(const char *,const char *,char *,bool);
+int win_path(const char *,char *);
+bool dos_path(const char *,char *);
+u64 pe_module(u64,u64,u64,u64);
+bool nt_unicode(u64,char *,size_t);
 int link_target(const char *,char *);
 typedef struct { Spinlock guard; int owner; unsigned depth; } Mutex;
 typedef struct {
@@ -131,25 +145,30 @@ typedef struct {
     char title[96], message[256];
 } Window;
 typedef struct { unsigned ends, head, used; u8 data[8192]; } Pipe;
-enum ObjectKind { FILE_OBJ, THREAD_OBJ, KEY_OBJ, MUTEX_OBJ, WINDOW_OBJ, PIPE_OBJ, SOCK_OBJ, EPOLL_OBJ };
+enum ObjectKind { FILE_OBJ, THREAD_OBJ, KEY_OBJ, MUTEX_OBJ, WINDOW_OBJ, PIPE_OBJ, SOCK_OBJ, EPOLL_OBJ,
+                  EVENT_OBJ, SEMAPHORE_OBJ, SECTION_OBJ, PORT_OBJ, PROCESS_OBJ };
 typedef struct Object {
     enum ObjectKind type;
     unsigned refs;
     u64 pos;
     unsigned flags;
     unsigned flock;
+    u8 stream;
+    char *nt_name;
     struct Object *lock_next;
-    union { Node *node; int id; Mutex mutex; Window *window; Pipe *pipe; void *private; };
+    union { Node *node; int id; Mutex mutex; Window *window; Pipe *pipe; void *private; struct SharedSection *section; };
 } Object;
 typedef struct {
     Object *slot[MAX_FD];
     unsigned refs;
     u32 cloexec;
+    u8 handle_flags[MAX_FD];
 } Files;
 void vfs_init(void);
 Node *lookup(const char *, bool);
 int vfs_change(enum Mutation,const char *,const char *,u64,u64);
 Node *vfs_child(const Node *, unsigned);
+int vfs_item(const Node *,u64 *,char *,u64 *,u8 *);
 bool read_sector(u32, void *);
 void ext2_init(void);
 bool ext2_read_file(const char *, void **, size_t *, bool);
@@ -158,11 +177,15 @@ bool fat32_read_file(const char *, void **, size_t *);
 Files *files_create(Files *);
 void files_release(Files *);
 Object *object(int, enum ObjectKind);
+Object *named_object(const char *,bool);
+int share_object(Object *);
 void object_put(Object *);
+void nt_section_free(struct SharedSection *);
 int install(enum ObjectKind, int);
 int open_file(const char *, unsigned, bool);
 int close_fd(int);
 i64 file_lock(int,unsigned);
+int range_lock(Object *,u64,u64,unsigned);
 i64 record_lock(Object *,int,u64);
 void unlock_records(int,Node *);
 int pipe_create(u64,int);
@@ -188,6 +211,8 @@ void signal_group(int,unsigned);
 i64 io_wait(unsigned);
 i64 file_read(int, u64, size_t, u64 *);
 i64 file_write(int, u64, size_t, u64 *);
+i64 write_regular(Node *,u64,const void *,size_t);
+i64 file_copy(int,u64,int,u64,size_t,unsigned);
 
 enum Abi { LINUX, WINDOWS };
 enum State { UNUSED, READY, ZOMBIE, WAIT_CHILD, WAIT_THREAD, FUTEX, SLEEPING, MUTEX_WAIT, IO_WAIT };
@@ -201,6 +226,8 @@ typedef struct task_struct {
     enum State state;
     enum Abi abi;
     int tid, pid, ppid, status;
+    unsigned suspended;
+    bool nt_child;
     u64 fs, gs, clear_tid, wake_at, wait_key, wait_out, thread_stack;
     u64 pending, sigmask;
     int sender[64];
@@ -235,10 +262,12 @@ void nt_call(Frame *);
 #define MAX_ARGS 64
 #define ARG_SIZE 512
 typedef struct { char argv[MAX_ARGS][ARG_SIZE], env[MAX_ARGS][ARG_SIZE]; int argc, envc; } Args;
-extern bool strace_enabled,quiet_exec;
+extern bool strace_enabled,quiet_exec,host_stdio;
 void strace_summary(void);
 typedef struct { Vm *vm; u64 entry, sp, gs; enum Abi abi; } Image;
 int exec_image(const char *, const Args *);
+int copy_strings(u64,char [][ARG_SIZE]);
+int nt_spawn(const char *,const char *,const Args *,Object **,bool,bool);
 bool load_elf(Node *, Image *, const Args *);
 bool load_pe(Node *, Image *, const Args *);
 bool setup_teb(Vm *, u64, u64, int);

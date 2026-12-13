@@ -112,9 +112,12 @@ static void lifecycle(void) {
         if (!pid) {
             void *p = mmap(NULL,512*1024,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
             if (p == MAP_FAILED || open("/dev/null",O_WRONLY) < 0) _exit(1);
+            /* Keep one child alive across the 500 ms lwIP timer renewal. */
+            if (!i && usleep(550000)) _exit(1);
             _exit(0);
         }
         child(pid,0);
+        if (!i) CHECK(before == pages_free());
     }
     CHECK(before == pages_free());
     SAY("[pass] 32 fork exit wait cycles reclaim all pages");

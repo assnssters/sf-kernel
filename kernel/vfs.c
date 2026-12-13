@@ -107,6 +107,13 @@ static void unpack(const u8 *base, size_t size) {
         CHECK(strcopy(path + 1, sizeof(path) - 1, name));
         pos = ROUND(pos + namesz, 4ull);
         CHECK(pos + len <= size);
+        /* Back writable drive directories with the mounted volume. Runtime
+         * files themselves come from the kernel disk on every boot. */
+        if (external_root && (mode & 0170000)==0040000 && starts(path,"/Windows")) {
+            Node *dir=lookup(path,false);
+            if (!dir && !volume_change(MKDIR,path,NULL,0755,0)) dir=lookup(path,false);
+            if (dir && dir->kind==DIRECTORY) { pos=ROUND(pos+len,4ull); continue; }
+        }
         Node *n = add(path, (mode & 0170000) == 0040000 ? DIRECTORY : REGULAR, base + pos, len);
         CHECK(n);
         n->mode = mode;
@@ -350,6 +357,7 @@ Node *vfs_child(const Node *dir, unsigned index) {
     }
     size_t n = strlen(dir->path);
     for (unsigned i = 1; i < count; ++i) {
+        if (dir->disk && nodes[i].disk) continue;
         const char *p = nodes[i].path;
         if (!starts(p, dir->path)) continue;
         p += n;
@@ -360,8 +368,61 @@ Node *vfs_child(const Node *dir, unsigned index) {
     }
     return NULL;
 }
+/* Append boot-disk overlays after ext's last entry, sharing the cursor
+ * between Linux getdents and Windows FindNextFile. */
+int vfs_item(const Node *dir,u64 *off,char *name,u64 *inode,u8 *kind) {
+    const u64 overlay=1ull<<60;
+    bool merged=dir->disk && (equal(dir->path,"/Windows/Apps") || equal(dir->path,"/Windows/System32"));
+    while (dir->disk && *off<overlay) {
+        unsigned ino,type;
+        int rc=volume_item(dir->path,off,name,&ino,&type);
+        if (rc<0) return rc;
+        if (rc==0 || *off==UINT64_MAX) *off=merged?overlay:UINT64_MAX;
+        if (!rc) break;
+        if (merged) {
+            size_t n=strlen(dir->path);
+            for (unsigned i=0;i<count;i++) {
+                Node *child=nodes+i;
+                if (!child->disk && below(child->path,dir->path) && equal(child->path+n+1,name)) {
+                    rc=0; break;
+                }
+            }
+            if (!rc) continue;
+        }
+        *inode=ino; *kind=type; return rc;
+    }
+    if (*off==UINT64_MAX || (dir->disk && !merged)) return 0;
+    Node *node=vfs_child(dir,*off&(overlay-1));
+    if (!node) return 0;
+    const char *part=node->path+strlen(dir->path);
+    if (*part=='/') ++part;
+    strcopy(name,256,part);
+    *inode=(u64)node/sizeof(Node); *kind=(node->mode>>12)&15;
+    (*off)++;
+    return strlen(name);
+}
 static bool same_file(Node *a,Node *b) {
     return a==b || (a->disk && b->disk && a->ino==b->ino);
+}
+/* LockFileEx identifies a byte range by the open file description. A dup
+ * shares the lock, a new open of the same inode competes for it. */
+static struct RangeLock { Object *file; u64 begin,end; bool exclusive; } ranges[128];
+int range_lock(Object *file,u64 begin,u64 size,unsigned mode) {
+    if (!size || size>UINT64_MAX-begin) return -E_INVAL;
+    struct RangeLock *free=NULL;
+    for (unsigned i=0;i<COUNT(ranges);i++) {
+        struct RangeLock *r=&ranges[i];
+        if (!r->file) { free=r; continue; }
+        if (!mode) {
+            if (r->file==file && r->begin==begin && r->end==begin+size) { r->file=NULL; return 0; }
+            continue;
+        }
+        if (begin<r->end && r->begin<begin+size && (mode==2 || r->exclusive) &&
+            same_file(file->node,r->file->node)) return -E_AGAIN;
+    }
+    if (!mode) return -E_NOENT;
+    if (!free) return -E_NOLCK;
+    *free=(struct RangeLock){file,begin,begin+size,mode==2}; return 0;
 }
 /* Whole-file POSIX locks belong to the process, not to a descriptor. */
 static struct Record { Node *node; int pid; u16 type; } records[128];
@@ -419,9 +480,12 @@ i64 file_lock(int fd,unsigned op) {
 }
 void object_put(Object *o) {
     if (!o || --o->refs) return;
+    kfree(o->nt_name);
+    if (o->type==FILE_OBJ) for (unsigned i=0;i<COUNT(ranges);i++) if (ranges[i].file==o) ranges[i].file=NULL;
     release_lock(o);
     if (o->type==SOCK_OBJ) socket_free(o->private);
-    if (o->type==EPOLL_OBJ) kfree(o->private);
+    if (o->type==EPOLL_OBJ || o->type==PORT_OBJ) kfree(o->private);
+    if (o->type==SECTION_OBJ) nt_section_free(o->section);
     if (o->type==FILE_OBJ && o->node && !--o->node->opens && !*o->node->path) {
         kfree((void *)o->node->data); o->node->data=NULL;
     }
@@ -452,17 +516,23 @@ Object *object(int fd, enum ObjectKind kind) {
     Object *o = current->files->slot[fd];
     return o && o->type == kind ? o : NULL;
 }
-int install(enum ObjectKind kind, int id) {
+int share_object(Object *o) {
     Files *f = current->files;
     for (int i = 0; i < MAX_FD; i++) {
         if (f->slot[i]) continue;
-        Object *o = kmalloc(sizeof(*o));
-        if (!o) return -E_NOMEM;
-        *o = (Object){.type = kind, .id = id, .refs = 1};
         f->slot[i] = o;
+        o->refs++;
         return i;
     }
     return -E_MFILE;
+}
+int install(enum ObjectKind kind, int id) {
+    Object *o = kmalloc(sizeof(*o));
+    if (!o) return -E_NOMEM;
+    *o = (Object){.type = kind, .id = id};
+    int fd=share_object(o);
+    if (fd<0) kfree(o);
+    return fd;
 }
 int open_file(const char *path, unsigned flags, bool fold) {
     Node *node = lookup(path, fold);
@@ -496,6 +566,7 @@ int close_fd(int fd) {
     if (f->slot[fd]->type==FILE_OBJ) unlock_records(current->pid,f->slot[fd]->node);
     object_put(f->slot[fd]);
     f->slot[fd] = NULL;
+    f->handle_flags[fd] = 0;
     f->cloexec &= ~(1u << fd);
     return 0;
 }
@@ -517,7 +588,7 @@ static i64 pipe_io(Object *o,u64 ptr,size_t n,bool write) {
     if ((o->flags&1)!=write) return -E_BADF;
     Pipe *p=o->pipe;
     if (!n) return 0;
-    if (write && p->ends<2) { send_signal(current->tid,13); return -32; }
+    if (write && p->ends<2) { if (current->abi==LINUX) send_signal(current->tid,13); return -32; }
     size_t count=MIN(n,write?sizeof(p->data)-p->used:p->used);
     if (!count) return p->ends==1 ? 0 : io_wait(o->flags);
     if (!vm_check(current->vm,ptr,count,write?0:RW)) return -E_FAULT;
@@ -583,6 +654,48 @@ i64 file_read(int fd, u64 dst, size_t n, u64 *offset) {
     *pos += n;
     return n;
 }
+i64 write_regular(Node *node,u64 pos,const void *src,size_t n) {
+    if (!n) return 0;
+    if (node->disk) return volume_write(node,pos,src,n);
+    if (node->kind!=TMPFILE) return -E_ROFS;
+    if (pos>TMP_MAX || n>TMP_MAX-pos) return -E_FBIG;
+    int rc=tmp_reserve(node,pos+n); if (rc) return rc;
+    if (pos>node->size) memset((u8 *)node->data+node->size,0,pos-node->size);
+    memcpy((u8 *)node->data+pos,src,n);
+    if (pos+n>node->size) node->size=pos+n;
+    return n;
+}
+/* copy_file_range uses a kernel buffer. A write can invalidate the source's
+ * cached inode or reallocate tmpfs data even for non-overlapping ranges. */
+i64 file_copy(int src,u64 off_in,int dst,u64 off_out,size_t len,unsigned flags) {
+    if (flags) return -E_INVAL;
+    Object *in=object(src,FILE_OBJ),*out=object(dst,FILE_OBJ);
+    if (!in || !out || (in->flags&3)==1 || !(out->flags&3) || (out->flags&1024)) return -E_BADF;
+    Node *a=in->node,*b=out->node;
+    if (a->kind==DIRECTORY || b->kind==DIRECTORY) return -E_ISDIR;
+    if ((a->kind!=REGULAR && a->kind!=TMPFILE) || (b->kind!=REGULAR && b->kind!=TMPFILE)) return -E_INVAL;
+    u64 from=in->pos,to=out->pos;
+    if ((off_in && (!vm_check(current->vm,off_in,8,RW) || !copyin(&from,off_in,8))) ||
+        (off_out && (!vm_check(current->vm,off_out,8,RW) || !copyin(&to,off_out,8)))) return -E_FAULT;
+    if (from>INT64_MAX || to>INT64_MAX) return -E_INVAL;
+    if (!len || from>=a->size) return 0;
+    len=MIN(len,a->size-from);
+    if (len>INT64_MAX-to) return -E_FBIG;
+    if (same_file(a,b) && from<to+len && to<from+len) return -E_INVAL;
+    if (!node_load(a)) return -E_IO;
+    size_t n=MIN(len,65536);
+    void *buf=kmalloc(n);
+    if (!buf) return -E_NOMEM;
+    memcpy(buf,a->data+from,n);
+    i64 done=write_regular(b,to,buf,n);
+    kfree(buf);
+    if (done>0) {
+        from+=done; to+=done;
+        if (off_in) copyout(off_in,&from,8); else in->pos=from;
+        if (off_out) copyout(off_out,&to,8); else out->pos=to;
+    }
+    return done;
+}
 i64 file_write(int fd, u64 src, size_t n, u64 *offset) {
     Object *sock=object(fd,SOCK_OBJ);
     if (sock) return socket_io(sock,src,n,true,0,0,0);
@@ -592,30 +705,25 @@ i64 file_write(int fd, u64 src, size_t n, u64 *offset) {
     if (!o || !(o->flags & 3)) return -E_BADF;
     Node *node = o->node;
     if (!vm_check(current->vm, src, n, 0)) return -E_FAULT;
-    if (node->disk) {
+    if (node->disk || node->kind==TMPFILE) {
         u64 *pos=offset?offset:&o->pos;
         if (o->flags&1024) *pos=node->size;
         if (!n) return 0;
-        void *buf=kmalloc(MIN(n,65536));
-        if (!buf) return -E_NOMEM;
-        memcpy(buf,(void *)src,MIN(n,65536));
-        i64 done=volume_write(node,*pos,buf,MIN(n,65536));
+        void *buf=NULL;
+        if (node->disk) {
+            n=MIN(n,65536);
+            buf=kmalloc(n);
+            if (!buf) return -E_NOMEM;
+            memcpy(buf,(void *)src,n);
+        }
+        i64 done=write_regular(node,*pos,buf?buf:(void *)src,n);
         kfree(buf);
         if (done>0) *pos+=done;
         return done;
     } else if (node->kind == CONSOLE) {
         const char *s = (const char *)src;
-        for (size_t i = 0; i < n; i++) tty_putc(s[i]);
-    } else if (node->kind == TMPFILE) {
-        if (!n) return 0;
-        u64 *pos = offset ? offset : &o->pos;
-        if (o->flags & 1024) *pos = node->size;
-        if (*pos > TMP_MAX || n > TMP_MAX - *pos) return -E_FBIG;
-        int rc=tmp_reserve(node,*pos+n); if (rc) return rc;
-        if (*pos > node->size) memset((u8 *)node->data + node->size, 0, *pos - node->size);
-        memcpy((u8 *)node->data + *pos, (void *)src, n);
-        *pos += n;
-        if (*pos > node->size) node->size = *pos;
+        if (host_stdio) serial_output(o->stream==2?2:1,s,n);
+        else for (size_t i = 0; i < n; i++) tty_putc(s[i]);
     } else if (node->kind != NULLDEV && node->kind != ZERO) return -E_ROFS;
     return n;
 }

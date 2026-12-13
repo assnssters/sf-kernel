@@ -1,7 +1,9 @@
 """Build a deterministic SVR4 newc archive from a directory."""
 from pathlib import Path
 import argparse
+import os
 import shlex
+import sys
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('root', type=Path)
@@ -9,6 +11,9 @@ parser.add_argument('output', type=Path)
 parser.add_argument('--app', type=Path, help='replace /init with this Linux ELF or Windows PE')
 parser.add_argument('--shell',type=Path,help='use sfsh as /init, retaining /bin')
 parser.add_argument('--external',action='store_true')
+parser.add_argument('--win-app', type=Path, action='append', default=[], help='include a PE file in /Windows/Apps')
+parser.add_argument('--win-base', type=Path, default=Path('.'), help='base for relative WIN_APPS and EXE paths')
+parser.add_argument('--exe', nargs=argparse.REMAINDER, help='start a Windows program with these arguments')
 parser.add_argument('--cmd',default='')
 parser.add_argument('--options',default='')
 parser.add_argument('--dll', type=Path, action='append', default=[], help='add a DLL alongside /init')
@@ -30,12 +35,52 @@ def add(ino, name, mode, data):
 
 
 if args.external:
-    words=shlex.split(args.cmd)
+    try:
+        words=shlex.split(args.cmd)
+        apps=[*args.win_app,*(args.win_base/path for path in shlex.split(os.environ.get('WIN_APPS','')))]
+    except ValueError as error:
+        parser.error(str(error))
+    stdin=False
+    if args.exe is not None:
+        if not args.exe or args.cmd:
+            parser.error('Expected --exe file.exe [arguments] without --cmd')
+        exe=args.win_base/args.exe[0]
+        if exe.suffix.lower()!='.exe':
+            parser.error('Expected a Windows EXE')
+        stdin=not sys.stdin.isatty()
+        args.options='sf.exe.stdin' if stdin else 'sf.exe'
+        apps.append(exe)
+        words=['/Windows/Apps/'+exe.name,*args.exe[1:]]
     if len(words)>64 or any(len(w.encode())>=512 for w in words):
         parser.error('CMD exceeds argv limits')
     data=b''.join(w.encode()+b'\0' for w in [args.options,*words])
     add(1,'.sfroot',0o100444,data)
+    add(2,'Windows',0o40555,b'')
+    add(3,'Windows/System32',0o40555,b'')
+    add(4,'Windows/Apps',0o40555,b'')
+    system=root/'Windows/System32'
+    files=[*sorted(system.glob('*.dll')),system/'ntoskrnl.exe']
+    if not any(p.name.lower()=='hello.exe' for p in apps):
+        apps.append(root/'bin/hello.exe')
+    if len(apps)>256:
+        parser.error('Too many files in /Windows/Apps (maximum 256)')
+    seen=set()
+    for i,path in enumerate([*files,*apps],5):
+        folder='System32' if i<5+len(files) else 'Apps'
+        name=f'Windows/{folder}/{path.name}'
+        if name.lower() in seen or len(name.encode())>=191 or '\\' in name or ':' in name or not path.is_file():
+            parser.error(f'Expected a unique Windows executable or DLL, got {path}')
+        if len(archive)+path.stat().st_size>64*1024*1024:
+            parser.error('Boot archive exceeds 64 MiB')
+        seen.add(name.lower())
+        add(i,name,0o100555,path.read_bytes())
+    if stdin:
+        # Preserve arbitrary bytes and EOF from a finite pipe or redirected file.
+        data=sys.stdin.buffer.read(max(0,64*1024*1024-len(archive)+1))
+        add(5+len(files)+len(apps),'.sfstdin',0o100444,data)
     add(0,'TRAILER!!!',0,b'')
+    if len(archive)>64*1024*1024:
+        parser.error('Boot archive including stdin exceeds 64 MiB')
     args.output.write_bytes(archive)
     raise SystemExit
 for ino, path in enumerate(sorted(root.rglob('*')), 1):

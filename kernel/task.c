@@ -5,6 +5,7 @@ static Task tasks[MAX_TASK];
 static int next_id = 1;
 static bool rotate;
 Task *current;
+bool host_stdio;
 u64 preemptions;
 
 int process_list(char *out, size_t size) {
@@ -38,6 +39,19 @@ i64 io_wait(unsigned flags) {
 Task *task_find(int tid) {
     for (int i = 0; i < MAX_TASK; ++i)
         if (tasks[i].state != UNUSED && tasks[i].tid == tid) return &tasks[i];
+    return NULL;
+}
+/* A name exists only while a process holds a handle. Looking through the
+ * small process tables keeps the namespace free of extra object references. */
+Object *named_object(const char *name,bool fold) {
+    for (unsigned i=0;i<COUNT(tasks);i++) {
+        Files *files=tasks[i].files;
+        if (tasks[i].state==UNUSED || !files) continue;
+        for (int j=0;j<MAX_FD;j++) {
+            Object *o=files->slot[j];
+            if (o && o->nt_name && (fold?iequal(o->nt_name,name):equal(o->nt_name,name))) return o;
+        }
+    }
     return NULL;
 }
 static Task *new_task(void) {
@@ -117,9 +131,20 @@ _Noreturn void run_init(void) {
         Node *cfg=lookup("/.sfroot",false);
         const char *p=(const char *)cfg->data,*end=p+cfg->size;
         strace_enabled=equal(p,"sf.strace=1");
-        quiet_exec=equal(p,"sf.quiet=1");
+        host_stdio=equal(p,"sf.exe") || equal(p,"sf.exe.stdin");
+        quiet_exec=host_stdio || equal(p,"sf.quiet=1");
+        if (host_stdio) {
+            /* The open descriptions retain their stream even when a child
+             * inherits stdout as stderr or duplicates a standard handle. */
+            object(1,FILE_OBJ)->stream=1;
+            object(2,FILE_OBJ)->stream=2;
+            if (equal(p,"sf.exe.stdin")) {
+                close_fd(0);
+                CHECK(open_file("/.sfstdin",0,false)==0);
+            }
+        }
         p+=strlen(p)+1;
-        const char *env[]={"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin","HOME=/root","TERM=dumb","LC_ALL=C","USER=root"};
+        const char *env[]={"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/Windows/Apps","HOME=/root","TERM=dumb","LC_ALL=C","USER=root"};
         for (unsigned i=0;i<COUNT(env);i++) CHECK(strcopy(args->env[args->envc++],ARG_SIZE,env[i]));
         while (p<end && args->argc<MAX_ARGS) {
             CHECK(strcopy(args->argv[args->argc++],ARG_SIZE,p)); p+=strlen(p)+1;
@@ -216,6 +241,31 @@ int nt_thread(u64 start, u64 arg, u64 wrapper) {
     t->frame.rdx = arg;
     return tid;
 }
+/* Build an independent image and initialize child DLLs on the child's stack. */
+int nt_spawn(const char *path,const char *cwd,const Args *args,Object **stdio,bool suspended,bool inherit) {
+    Task *parent=current,*t=new_task();
+    if (!t) return -E_AGAIN;
+    t->ppid=parent->pid; t->pgid=parent->pgid; t->sid=parent->sid;
+    t->nt_child=true; t->suspended=suspended; t->umask=parent->umask;
+    strcopy(t->cwd,PATH_MAX,cwd);
+    t->files=files_create(NULL);
+    if (!t->files) { t->state=UNUSED; return -E_NOMEM; }
+    for (int i=0;i<3;i++) if (stdio[i]) { t->files->slot[i]=stdio[i]; stdio[i]->refs++; }
+    /* Keep the numeric value of inherited handles. The first three slots are
+     * reserved for the standard streams selected by STARTUPINFO. */
+    if (inherit) for (int i=3;i<MAX_FD;i++) {
+        if (!(parent->files->handle_flags[i]&1)) continue;
+        Object *o=parent->files->slot[i];
+        t->files->slot[i]=o; o->refs++;
+        t->files->handle_flags[i]=parent->files->handle_flags[i];
+    }
+    current=t;
+    int rc=exec_image(path,args);
+    current=parent;
+    if (!rc) return t->tid;
+    files_release(t->files); t->state=UNUSED;
+    return rc;
+}
 int futex_wake(u64 addr, int n) {
     int woke = 0;
     for (int i = 0; i < MAX_TASK && woke < n; ++i) {
@@ -257,7 +307,7 @@ int wait_thread(int id, u64 deadline) {
     block(WAIT_THREAD, id, deadline);
     return 0;
 }
-static void finish(Task *t, int status) {
+static void finish_code(Task *t, int status,u32 code) {
     t->status = status;
     t->state = ZOMBIE;
     if (t->clear_tid && vm_check(t->vm, t->clear_tid, 4, RW)) {
@@ -282,11 +332,17 @@ static void finish(Task *t, int status) {
     vm_release(t->vm); t->vm = NULL;
     for (int i = 0; i < MAX_TASK; ++i) {
         Task *p = &tasks[i];
+        if (p->state!=UNUSED && p->files && p->abi==WINDOWS) {
+            for (int j=0;j<MAX_FD;j++) {
+                Object *o=p->files->slot[j];
+                if (o && (o->type==PROCESS_OBJ || o->type==THREAD_OBJ) && o->id==t->tid) o->flags=code;
+            }
+        }
         if (p->state == WAIT_THREAD && (int)p->wait_key == t->tid) wake(p, 0);
         if (p->state == WAIT_CHILD && child_of(p, t, (int)p->wait_key)) wake(p, reap(p, t, p->wait_out));
         if (p->ppid == t->tid) p->ppid = 1;
     }
-    if (t->tid != t->pid) t->state = UNUSED;
+    if (t->tid != t->pid || t->nt_child) t->state = UNUSED;
     if (t->tid == 1) {
         strace_summary();
         if (volume_sync(true)) { logstr("[volume] flush failed\n"); status=1; }
@@ -295,13 +351,15 @@ static void finish(Task *t, int status) {
         halt(status);
     }
 }
+static void finish(Task *t,int status) { finish_code(t,status,status); }
 void task_exit(int code, bool group) {
+    /* NT handles keep the full DWORD. waitpid sees the POSIX low byte. */
     if (group) for (int i = 0; i < MAX_TASK; ++i) {
         Task *t = &tasks[i];
         if (t != current && t->pid == current->pid && t->state != UNUSED && t->state != ZOMBIE)
-            finish(t, (code & 255) << 8);
+            finish_code(t, (code & 255) << 8,code);
     }
-    finish(current, (code & 255) << 8);
+    finish_code(current, (code & 255) << 8,code);
 }
 
 int send_signal(int tid, unsigned sig) {
@@ -346,6 +404,9 @@ static void deliver(void) {
     unsigned idx = __builtin_ctzll(pending);
     u64 bit = 1ull << idx;
     current->pending &= ~bit;
+    if (current->abi==WINDOWS && idx==1 && current->vm->console_handler) {
+        if (nt_thread(current->vm->console_handler,0,current->vm->thread_start)>0) return;
+    }
     Action a = current->actions[idx];
     if (a.handler == 1 || (!a.handler && idx == 16)) return;
     if (!a.handler || idx == 8) { finish(current, idx+1); return; }
@@ -407,6 +468,7 @@ int signal_return(void) {
 }
 Frame *schedule(bool timer) {
     Task *previous = current;
+    if (timer && current->vm) current->vm->cpu_ticks++;
     int start = current - tasks;
     if (rotate || timer || current->state != READY) ++start;
     rotate = false;
@@ -422,7 +484,7 @@ Frame *schedule(bool timer) {
                 wake(t,t->frame.rax);
             } else if (t->state > ZOMBIE && t->wake_at && t->wake_at <= ticks)
                 wake(t, t->state == FUTEX ? -E_TIMEDOUT : t->state == SLEEPING ? 0 : 0x102);
-            if (t->state != READY) continue;
+            if (t->state != READY || t->suspended) continue;
             current = t;
             deliver();
             if (t->state != READY) continue;

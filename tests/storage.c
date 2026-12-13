@@ -55,6 +55,18 @@ static int package_files(void) {
     CHECK(!close(old) && !close(next));
     int fd=open("status",O_RDWR);
     CHECK(fd>=0 && read(fd,copy,3)==3 && !memcmp(copy,"new",3));
+    off_t from=1,to=2;
+    CHECK(syscall(SYS_copy_file_range,fd,&from,fd,&to,2,0)==-1 && errno==EINVAL);
+    CHECK(from==1 && to==2 && lseek(fd,0,SEEK_CUR)==3);
+    to=3;
+    CHECK(syscall(SYS_copy_file_range,fd,&from,fd,&to,20,0)==2 && from==3 && to==5);
+    CHECK(syscall(SYS_copy_file_range,fd,&from,fd,&to,2,0)==2 && from==5 && to==7);
+    CHECK(lseek(fd,0,SEEK_CUR)==3 && pread(fd,copy,7,0)==7 && !memcmp(copy,"newewew",7));
+    int ram=open("/tmp/status",O_RDWR|O_CREAT,0600);
+    CHECK(ram>=0 && syscall(SYS_copy_file_range,fd,NULL,ram,NULL,100,0)==4);
+    CHECK(syscall(SYS_copy_file_range,fd,NULL,ram,NULL,100,0)==0);
+    CHECK(lseek(ram,0,SEEK_CUR)==4 && pread(ram,copy,4,0)==4 && !memcmp(copy,"ewew",4));
+    CHECK(!close(ram) && !unlink("/tmp/status"));
     void *map=mmap(NULL,3,PROT_READ,MAP_SHARED,fd,0);
     CHECK(map!=MAP_FAILED && !memcmp(map,"new",3) && !munmap(map,3));
     CHECK(mmap(NULL,3,PROT_WRITE,MAP_SHARED,fd,0)==MAP_FAILED && errno==EOPNOTSUPP);

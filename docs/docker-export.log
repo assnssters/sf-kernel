@@ -29,20 +29,21 @@ HOME_URL="https://alpinelinux.org/"
 BUG_REPORT_URL="https://gitlab.alpinelinux.org/alpine/aports/-/issues"
 [elf] PT_INTERP /lib/ld-musl-x86_64.so.1
 [exec] ELF64 /bin/busybox pid=4 ring=3 entry=0x7f000006a9d5
-bin         home        media       proc        sbin        tmp
-dev         lib         mnt         root        srv         usr
-etc         lost+found  opt         run         sys         var
+Windows     home        mnt         run         tmp
+bin         lib         opt         sbin        usr
+dev         lost+found  proc        srv         var
+etc         media       root        sys
 [elf] PT_INTERP /lib/ld-musl-x86_64.so.1
 [exec] ELF64 /sbin/apk pid=1 ring=3 entry=0x7f000006a9d5
 apk-tools 2.14.6, compiled for x86_64.
-[init] status=0 ticks=36 timer switches=6
+[init] status=0 ticks=45 timer switches=6
 e2fsck 1.47.2 (1-Jan-2025)
 Pass 1: Checking inodes, blocks, and sizes
 Pass 2: Checking directory structure
 Pass 3: Checking directory connectivity
 Pass 4: Checking reference counts
 Pass 5: Checking group summary information
-/tmp/tmpviy7d2bx/rootfs.ext4: 533/5424 files (0.2% non-contiguous), 3451/10840 blocks
+/tmp/tmpa0dpl5_b/rootfs.ext4: 536/5424 files (0.2% non-contiguous), 3457/10840 blocks
 ptrace uid=65534
 Linux wse 6.18.65-1.el7.x86_64 #1 SMP PREEMPT_DYNAMIC Mon Nov 23 10:19:24 UTC 2026 x86_64 Linux
 NAME="Alpine Linux"

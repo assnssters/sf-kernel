@@ -29,4 +29,4 @@ disk
 fat
 mnt
 sfsh$ exit
-[init] status=0 ticks=87 timer switches=4
+[init] status=0 ticks=91 timer switches=7

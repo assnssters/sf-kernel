@@ -23,7 +23,7 @@ make -s -j8 test-ptrace
 make -s -j8 test-sigsys
 ```
 
-- QEMU 10.2.1 chạy TCG, `-cpu max`, một CPU, 384 MiB RAM, virtio-blk và virtio-net. SF trả `Linux sf 6.1.0-sf` qua `uname`. Các ảnh ext4 được tạo mới từ nguồn đã lưu trong `SF_CACHE` sau `make clean`. `OPTIONS=sf.strace=1` ghi từng lần lỗi và tổng số khi PID 1 thoát. Tổng hợp khớp với 23 dòng syscall, tất cả đều là số 334, tức `rseq`.
+- QEMU 10.2.1 chạy TCG, `-cpu max`, một CPU, 384 MiB RAM, virtio-blk và virtio-net. SF trả `Linux sf 6.1.0-sf` qua `uname`. Bộ thử dùng lại ảnh ext4 trong `SF_CACHE` và tạo ảnh từ nguồn khi thiếu. `OPTIONS=sf.strace=1` ghi từng lần lỗi và tổng số khi PID 1 thoát. Tổng hợp khớp với 23 dòng syscall, tất cả đều là số 334, tức `rseq`.
 - `sfrun` chạy trực tiếp trên host Linux x86-64 và trả chuỗi `uname` của host. Đầu vào là thư mục BusyBox hoặc archive nguồn của từng distro. GNU tar báo bỏ qua `LIBARCHIVE.xattr.security.capability` của Arch. Cấu hình lwext4 của SF tắt xattr.
 - [URL và SHA256 của năm archive](../tools/distros.py) được lưu cùng mã nguồn. Fedora dùng layer duy nhất của ảnh OCI, có SHA256 `859b9c41f57c90103c545a62cea9153c7b6b158cb603f844bbca822b5dda1f29`. BusyBox tĩnh từ gói Ubuntu `1:1.37.0-7ubuntu1` ở lần thử này có SHA256 `df12634c17fcdca839ae5dc47d7627b7558511f7645de7c99ccf097a0f28ed5b`.
 
@@ -39,7 +39,7 @@ make -s -j8 test-sigsys
 
 ## Cài gói Ubuntu trên SFOS
 
-[SFOS](https://github.com/assnssters/sfos) dùng Ubuntu Base 24.04.4 LTS và có cấu hình APT riêng. `make test-apt` chạy trong QEMU với SF Kernel, RAM 896 MiB và một volume ext4 ghi được. [Log APT](https://github.com/assnssters/sfos/blob/v1.1.0/docs/apt.log) ghi hai lần boot, cài `hello`, `bc`, `file` cùng các phụ thuộc và kiểm tra lại sau khi khởi động. [Ảnh VGA](https://github.com/assnssters/sfos/blob/v1.1.0/docs/sfos.png) cho thấy kết quả cài gói tại dấu nhắc `sfos#`. [Thử nghiệm bổ sung](https://github.com/assnssters/sfos/blob/v1.1.0/docs/apt-tools.log) cài `curl`, `wget`, `nano` và tải cùng tệp qua hai chương trình HTTP.
+[SFOS](https://github.com/assnssters/sfos) dùng Ubuntu Base 24.04.4 LTS và có cấu hình APT riêng. `make test-apt` chạy trong QEMU với SF Kernel, RAM 896 MiB và một volume ext4 ghi được. [Log APT](apt.log) ghi hai lần boot, cài `hello`, `bc`, `file` cùng các phụ thuộc và kiểm tra lại sau khi khởi động. [Ảnh VGA](https://github.com/assnssters/sfos/blob/v1.1.0/docs/sfos.png) cho thấy kết quả cài gói tại dấu nhắc `sfos#`. [Thử nghiệm bổ sung](https://github.com/assnssters/sfos/blob/v1.1.0/docs/apt-tools.log) cài `curl`, `wget`, `nano` và tải cùng tệp qua hai chương trình HTTP.
 
 ## Các thử nghiệm dùng Alpine ngoài ma trận
 

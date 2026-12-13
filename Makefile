@@ -17,6 +17,7 @@ IP := third_party/lwip
 IPFLAGS := -I$(IP)/include -U_FORTIFY_SOURCE
 KERNEL += $(patsubst %.c,build/%.o,$(wildcard $(IP)/core/*.c $(IP)/core/ipv4/*.c $(IP)/netif/*.c))
 SYS := build/root/Windows/System32
+WINLIBS := $(addprefix $(SYS)/,ntdll.dll kernel32.dll kernelbase.dll user32.dll msvcrt.dll ucrtbase.dll vcruntime140.dll shlwapi.dll advapi32.dll ntoskrnl.exe)
 MUSL_LOADER ?= /lib/ld-musl-x86_64.so.1
 GLIBC_LOADER ?= /lib64/ld-linux-x86-64.so.2
 GLIBC ?= /lib/x86_64-linux-gnu/libc.so.6
@@ -24,7 +25,7 @@ ROOT := build/root/init build/root/bin/check build/root/bin/native.exe build/roo
         build/root/lib/ld-musl-x86_64.so.1 \
         build/root/lib64/ld-linux-x86-64.so.2 build/root/lib/x86_64-linux-gnu/libc.so.6 \
         build/root/bin/glibc build/root/bin/storage \
-        $(SYS)/ntdll.dll $(SYS)/kernel32.dll $(SYS)/user32.dll $(SYS)/msvcrt.dll \
+        $(WINLIBS) \
         build/root/bin/hello.exe build/root/bin/window.exe build/root/bin/client.exe build/root/bin/plugin.dll
 IMAGE ?= build/sf.img
 MEM ?= 128M
@@ -36,8 +37,10 @@ MACHINE = qemu-system-x86_64 -accel tcg -cpu max -machine pc -m $(MEM) -smp 1 \
 CONSOLE = -chardev stdio,id=console,signal=off -serial chardev:console
 QEMU = $(MACHINE) -device isa-debug-exit,iobase=0xf4,iosize=4 $(CONSOLE)
 
-.PHONY: all test run gui screenshot clean app app-image app-gui app-screenshot
+.PHONY: all test run gui screenshot clean app app-image app-gui app-screenshot winapi
 all: build/sf.img
+winapi: $(WINLIBS)
+	python3 tools/winapi.py
 test: all build/shell.img
 	python3 tools/test.py $(QEMU) -display none
 	$(MAKE) -s test-shell
@@ -118,6 +121,7 @@ build/%.o: %.c include/kernel.h arch/x86_64/io.h include/nt_services.h arch/x86_
 	@mkdir -p $(@D)
 	$(KCC) $(KFLAGS) -c $< -o $@
 build/kernel/pe.o: include/pe_start.h
+build/kernel/nt.o: include/nt_files.h
 build/entry.o: arch/x86_64/entry.S
 	@mkdir -p $(@D)
 	$(KCC) -m64 -c $< -o $@
@@ -146,7 +150,7 @@ build/nettest: tests/network.c
 	musl-gcc $(ELFFLAGS) $< -o $@
 test-distros: $(DISK_INPUTS)
 	python3 tools/distros.py qemu
-export CMD OPTIONS ROOTFS
+export CMD OPTIONS ROOTFS WIN_APPS
 BOOT_DIR ?= build
 boot sfos: IMAGE = $(BOOT_DIR)/boot.img
 boot: MEM = 384M
@@ -157,26 +161,31 @@ boot sfos:
 boot-image: boot-disk
 	@test -n "$$ROOTFS" || { echo 'ROOTFS required'; exit 1; }
 	tools/mkrootfs.sh "$$ROOTFS" "$(BOOT_DIR)/rootfs.ext4"
-boot-disk build/sfos/boot.img: $(DISK_INPUTS) tools/pack.py
+boot-disk build/sfos/boot.img: $(DISK_INPUTS) tools/pack.py $(WINLIBS) build/root/bin/hello.exe
 	@mkdir -p "$(BOOT_DIR)"
 	python3 tools/pack.py build/root "$(BOOT_DIR)/boot.cpio" --external --cmd "$$CMD" --options "$$OPTIONS"
 	python3 tools/disk.py build/boot.bin build/kernel.bin "$(BOOT_DIR)/boot.cpio" "$(BOOT_DIR)/boot.img"
 
 # The OS project supplies a pristine filesystem. Preserve the writable copy
 # across boots, including when only the kernel is rebuilt.
-.PHONY: boot-disk sfos sfos-image test-apt
+.PHONY: boot-disk sfos sfos-image test-apt test-windows
 SFOS_FS ?= ../sfos/build/sfos.ext4
 SFOS_DIR ?= state/sfos
 sfos sfos-image: override BOOT_DIR = $(SFOS_DIR)
 build/sfos/boot.img: override BOOT_DIR = build/sfos
+build/sfos/boot.img: override WIN_APPS =
 sfos-image build/sfos/boot.img: export CMD = /sbin/sfos-init
 sfos-image build/sfos/boot.img: export OPTIONS = sf.quiet=1
 sfos-image: boot-disk
 	@test -f "$(SFOS_DIR)/rootfs.ext4" || tools/mkrootfs.sh "$(SFOS_FS)" "$(SFOS_DIR)/rootfs.ext4"
 sfos: MEM = 896M
 sfos: sfos-image
-test-apt: $(DISK_INPUTS) tools/pack.py
+test-apt test-windows: $(DISK_INPUTS) tools/pack.py $(WINLIBS) build/root/bin/hello.exe
+test-apt:
 	python3 tools/apt_test.py "$(SFOS_FS)"
+WIN_TEST := build/win/win10.exe build/win/win11.exe build/root/bin/plugin.dll build/win/sfdevice.sys
+test-windows: $(WIN_TEST)
+	python3 tools/windows_test.py "$(SFOS_FS)" $(WIN_TEST)
 build/sf.img: build/initramfs $(DISK_INPUTS)
 	python3 tools/disk.py build/boot.bin build/kernel.bin $< $@
 app-image: $(ROOT) $(DISK_INPUTS)
@@ -229,15 +238,48 @@ build/root/bin/plugin.dll build/libplugin.a &: tests/plugin.c tests/plugin.def
 build/root/bin/client.exe: tests/client.c build/libplugin.a
 	@mkdir -p $(@D)
 	$(WINCC) -Os -s -Wl,--no-insert-timestamp $^ -o $@
-$(SYS)/msvcrt.dll: runtime/msvcrt.c
+WIN_TARGET := -Os -s -Wall -Wextra -Werror -D_WIN32_WINNT=0x0a00 -Wl,--no-insert-timestamp,--subsystem,console:10.0
+build/win/win10.exe: tests/win10.c
 	@mkdir -p $(@D)
-	$(WINCC) $(WINFLAGS) -shared -Wl,-e,0,--image-base,0x180000000 $< -o $@ -lkernel32
-$(SYS)/ntdll.dll build/libntdll.a &: runtime/ntdll.S runtime/loader.c include/nt_services.h include/pe_start.h
+	$(WINCC) $(WIN_TARGET) -DNTDDI_VERSION=0x0A000008 $< -o $@ -lsynchronization
+build/win/win11.exe: tests/win11.c
+	@mkdir -p $(@D)
+	$(WINCC) $(WIN_TARGET) -DNTDDI_VERSION=0x0A000010 -D_UCRT $< -o $@ -lucrt -lntdll -ladvapi32
+build/win/sfdevice.sys: tests/sfdevice.c
+	@mkdir -p $(@D)
+	$(WINCC) $(WINFLAGS) -Wl,-e,DriverEntry,--subsystem,native,--image-base,0x1e0000000 $< -o $@ -lntoskrnl
+MATH := third_party/musl-math
+MATH_OBJS := $(patsubst $(MATH)/%.c,build/win/math/%.o,$(wildcard $(MATH)/*.c))
+build/win/math/%.o: $(MATH)/%.c $(wildcard $(MATH)/*.h)
+	@mkdir -p $(@D)
+	$(WINCC) -O2 -ffreestanding -ffp-contract=off -I$(MATH) -c $< -o $@
+$(SYS)/msvcrt.dll: runtime/msvcrt.c runtime/crt_io.c runtime/crt_start.c runtime/jump.S runtime/crt.h third_party/nanoprintf.h include/nt_files.h include/pe_start.h runtime/crt.def $(MATH_OBJS) build/libntdll.a
+	@mkdir -p $(@D)
+	$(WINCC) $(WINFLAGS) -shared -Wl,-e,0,--image-base,0x180000000 $(filter %.c %.S %.def %.o %.a,$^) -o $@ -lkernel32 -lgcc
+$(SYS)/ntdll.dll build/libntdll.a &: runtime/ntdll.S runtime/loader.c runtime/unwind.c runtime/wdm.c include/nt_services.h include/pe_start.h
 	@mkdir -p $(SYS)
 	$(WINCC) $(WINFLAGS) -shared -Wl,-e,0,--export-all-symbols,--image-base,0x180000000,--out-implib,build/libntdll.a $(filter %.S %.c,$^) -o $(SYS)/ntdll.dll
-$(SYS)/kernel32.dll: runtime/kernel32.c runtime/winbase.c build/libntdll.a
-	$(WINCC) $(WINFLAGS) -shared -Wl,-e,0,--image-base,0x190000000 $^ -o $@
+WIN_TIME := $(addprefix build/win/math/,__secs_to_tm.o __tm_to_secs.o __year_to_secs.o __month_to_secs.o)
+$(SYS)/kernel32.dll: runtime/kernel32.c runtime/kernel32.def runtime/winbase.c runtime/winfile.c runtime/winsys.c runtime/winsync.c runtime/winheap.c runtime/winprocess.c runtime/winlocale.c runtime/win.h include/nt_files.h include/pe_start.h build/libntdll.a $(WIN_TIME)
+	$(WINCC) $(WINFLAGS) -shared -Wl,-e,0,--image-base,0x190000000 $(filter %.c %.def %.o %.a,$^) -o $@
 $(SYS)/user32.dll: runtime/user32.c build/libntdll.a
 	$(WINCC) $(WINFLAGS) -shared -Wl,-e,0,--image-base,0x180000000 $^ -o $@
+$(SYS)/advapi32.dll: runtime/advapi32.c build/libntdll.a
+	$(WINCC) $(WINFLAGS) -shared -Wl,-e,0,--image-base,0x1d0000000 $^ -o $@ -lkernel32
+$(SYS)/shlwapi.dll: runtime/shlwapi.c
+	@mkdir -p $(@D)
+	$(WINCC) $(WINFLAGS) -shared -Wl,-e,0,--image-base,0x1b0000000 $< -o $@ -lkernel32
+build/win/ucrtbase.def: $(SYS)/msvcrt.dll tools/winapi.py
+	python3 tools/winapi.py --forward $< $@
+build/win/kernelbase.def: $(SYS)/kernel32.dll tools/winapi.py
+	@mkdir -p $(@D)
+	python3 tools/winapi.py --forward $< $@
+$(SYS)/ucrtbase.dll: build/win/ucrtbase.def
+$(SYS)/kernelbase.dll: build/win/kernelbase.def
+$(SYS)/vcruntime140.dll: runtime/vcruntime140.def
+$(SYS)/ntoskrnl.exe: runtime/ntoskrnl.def
+$(SYS)/ucrtbase.dll $(SYS)/kernelbase.dll $(SYS)/vcruntime140.dll $(SYS)/ntoskrnl.exe: runtime/forward.S
+	@mkdir -p $(@D)
+	$(WINCC) $(WINFLAGS) -shared -Wl,-e,0,--image-base,0x1c0000000 $^ -o $@
 build/initramfs: $(ROOT) tools/pack.py
 	python3 tools/pack.py build/root $@
