@@ -334,26 +334,30 @@ static int tmp_parent(const char *path) {
     Node *dir=lookup(parent,false);
     return !dir?-E_NOENT:dir->kind==DIRECTORY?0:-E_NOTDIR;
 }
-static int tmp_rename(Node *n,const char *dst) {
-    if (equal(n->path,dst)) return 0;
-    if (below(dst,n->path)) return -E_INVAL;
+/* Open files and section writeback use the cached path, even after a parent
+ * directory moves. Check every suffix before committing the rename. */
+static int rename_children(const char *src,const char *dst,unsigned mount,bool apply) {
+    size_t from=strlen(src),to=strlen(dst);
+    for (unsigned i=0;i<count;i++) {
+        Node *child=nodes+i;
+        if (!below(child->path,src)) continue;
+        if (child->tmpfs!=mount || (!mount && !child->disk)) return -E_BUSY;
+        if (to+strlen(child->path+from)>=PATH_MAX) return -36;
+        if (apply) {
+            char suffix[PATH_MAX]; strcopy(suffix,PATH_MAX,child->path+from);
+            memcpy(child->path,dst,to); strcopy(child->path+to,PATH_MAX-to,suffix);
+        }
+    }
+    return 0;
+}
+static int tmp_rename(Node *n,Node *old,const char *dst) {
     int rc=tmp_parent(dst); if (rc) return rc;
-    Node *old=lookup(dst,false);
     if (old) {
         if (old->kind==DIRECTORY && n->kind!=DIRECTORY) return -E_ISDIR;
         if (old->kind!=DIRECTORY && n->kind==DIRECTORY) return -E_NOTDIR;
         if (old->kind==DIRECTORY && vfs_child(old,0)) return -E_NOTEMPTY;
     }
-    size_t from=strlen(n->path),to=strlen(dst);
-    for (unsigned i=0;i<count;i++) if (below(nodes[i].path,n->path)) {
-        if (nodes[i].tmpfs!=n->tmpfs) return -E_BUSY;
-        if (to+strlen(nodes[i].path+from)>=PATH_MAX) return -36;
-    }
     if (old) unlink_tmp(old);
-    for (unsigned i=0;i<count;i++) if (below(nodes[i].path,n->path)) {
-        char suffix[PATH_MAX]; strcopy(suffix,PATH_MAX,nodes[i].path+from);
-        memcpy(nodes[i].path,dst,to); strcopy(nodes[i].path+to,PATH_MAX-to,suffix);
-    }
     strcopy(n->path,PATH_MAX,dst); return 0;
 }
 static int tmp_reserve(Node *n,u64 end) {
@@ -373,8 +377,29 @@ int vfs_change(enum Mutation op,const char *path,const char *dst,u64 a,u64 b) {
         (dst && op!=SYM && service_database(dst,op==RENAME))) return -E_ACCES;
     unsigned id=tmp_mount(path);
     if (dst && op!=SYM && tmp_mount(dst)!=id) return -E_XDEV;
-    if (!id) return permitted(DISK_WRITE)?volume_change(op,path,dst,a,b):-E_ACCES;
-    Node *n=lookup(path,false);
+    Node *n=id || op==TRUNCATE || op==REMOVE_FILE || op==RENAME?lookup(path,false):NULL;
+    if ((op==TRUNCATE && section_busy(n,a)) || (op==REMOVE_FILE && section_busy(n,0))) return -E_BUSY;
+    if (op==RENAME) {
+        if (!id && !permitted(DISK_WRITE)) return -E_ACCES;
+        if (!n) return -E_NOENT;
+        if (id && (n==mounts[id-1] || equal(dst,mounts[id-1]->path))) return -E_BUSY;
+        Node *old=lookup(dst,false);
+        if (old && same_file(n,old)) return 0;
+        if (section_busy(old,0)) return -E_BUSY;
+        if (below(dst,path)) return -E_INVAL;
+        bool dir=n->kind==DIRECTORY;
+        int rc=dir?rename_children(path,dst,id,false):0;
+        if (rc) return rc;
+        rc=id?tmp_rename(n,old,dst):volume_change(op,path,dst,a,b);
+        if (!rc && dir) rename_children(path,dst,id,true);
+        return rc;
+    }
+    if (!id) {
+        u64 old=n?n->size:0;
+        int rc=permitted(DISK_WRITE)?volume_change(op,path,dst,a,b):-E_ACCES;
+        if (!rc && n && op==TRUNCATE && a>old) section_update(n,old,NULL,a-old);
+        return rc;
+    }
     if (op==CREATE_FILE || op==MKDIR || op==SYM) {
         if (n) return -E_EXIST;
         int rc=tmp_parent(path); if (rc) return rc;
@@ -397,10 +422,12 @@ int vfs_change(enum Mutation op,const char *path,const char *dst,u64 a,u64 b) {
     if (op==TRUNCATE) {
         if (n->kind!=TMPFILE) return -E_ISDIR;
         int rc=tmp_reserve(n,a); if (rc) return rc;
-        if (a>n->size) memset((void *)(n->data+n->size),0,a-n->size);
+        if (a>n->size) {
+            memset((void *)(n->data+n->size),0,a-n->size);
+            section_update(n,n->size,NULL,a-n->size);
+        }
         n->size=a; return 0;
     }
-    if (op==RENAME) return tmp_rename(n,dst);
     if (op==RMDIR || op==REMOVE_FILE) {
         if (n->kind==DIRECTORY && vfs_child(n,0)) return -E_NOTEMPTY;
         unlink_tmp(n); return 0;
@@ -462,7 +489,7 @@ int vfs_item(const Node *dir,u64 *off,char *name,u64 *inode,u8 *kind) {
     (*off)++;
     return strlen(name);
 }
-static bool same_file(Node *a,Node *b) {
+bool same_file(const Node *a,const Node *b) {
     return a==b || (a->disk && b->disk && a->ino==b->ino);
 }
 /* LockFileEx identifies a byte range by the open file description. A dup
@@ -551,8 +578,8 @@ void object_put(Object *o) {
     }
     if (o->type==AFD_OBJ) { object_put(o->completion); kfree(o->private); }
     if (o->type==EPOLL_OBJ || o->type==PORT_OBJ || o->type==SNAPSHOT_OBJ) kfree(o->private);
+    if (o->type==SECTION_OBJ) section_release(o->section);
 #ifndef __aarch64__
-    if (o->type==SECTION_OBJ) nt_section_free(o->section);
     if (o->type==SERVICE_OBJ) scm_release(o->id);
 #endif
     if (o->type==FILE_OBJ && o->node && !--o->node->opens && !*o->node->path) {
@@ -618,6 +645,7 @@ int open_file(const char *path, unsigned flags, bool fold) {
     if ((flags & 65536) && node->kind != DIRECTORY) return -E_NOTDIR;
     if ((flags & 3) && node->kind==DIRECTORY) return -E_ISDIR;
     if ((flags & 3) && !(node->mode & 0222) && !node->disk) return -E_ROFS;
+    if ((flags&512) && section_busy(node,0)) return -E_BUSY;
     if ((flags&512) && node->disk) {
         int rc=volume_change(TRUNCATE,path,NULL,0,0);
         if (rc) return rc;
@@ -748,13 +776,14 @@ i64 file_read(int fd, u64 dst, size_t n, u64 *offset) {
     u64 *pos = offset ? offset : &o->pos;
     if (*pos >= size) return 0;
     n = MIN(n, size - *pos);
-    if (!copyout(dst, data + *pos, n)) return -E_FAULT;
+    if (node->kind==REGULAR || node->kind==TMPFILE) {
+        if (!vm_check(current->vm,dst,n,RW)) return -E_FAULT;
+        read_regular(node,*pos,(void *)dst,n);
+    } else if (!copyout(dst, data + *pos, n)) return -E_FAULT;
     *pos += n;
     return n;
 }
-i64 write_regular(Node *node,u64 pos,const void *src,size_t n) {
-    if (!n) return 0;
-    if (node->disk) return permitted(DISK_WRITE) && !service_database(node->path,false)?volume_write(node,pos,src,n):-E_ACCES;
+static i64 write_tmp(Node *node,u64 pos,const void *src,size_t n) {
     if (node->kind!=TMPFILE) return -E_ROFS;
     if (pos>TMP_MAX || n>TMP_MAX-pos) return -E_FBIG;
     int rc=tmp_reserve(node,pos+n); if (rc) return rc;
@@ -762,6 +791,17 @@ i64 write_regular(Node *node,u64 pos,const void *src,size_t n) {
     memcpy((u8 *)node->data+pos,src,n);
     if (pos+n>node->size) node->size=pos+n;
     return n;
+}
+i64 write_regular(const Task *owner,Node *node,u64 pos,const void *src,size_t n) {
+    if (!n) return 0;
+    if (node->disk && (!permitted_for(owner,DISK_WRITE) || service_database(node->path,false))) return -E_ACCES;
+    u64 old=node->size;
+    i64 done=node->disk?volume_write(node,pos,src,n):write_tmp(node,pos,src,n);
+    if (done>0) {
+        if (pos>old) section_update(node,old,NULL,pos-old);
+        section_update(node,pos,node->disk?src:node->data+pos,done);
+    }
+    return done;
 }
 /* copy_file_range uses a kernel buffer. A write can invalidate the source's
  * cached inode or reallocate tmpfs data even for non-overlapping ranges. */
@@ -784,8 +824,8 @@ i64 file_copy(int src,u64 off_in,int dst,u64 off_out,size_t len,unsigned flags) 
     size_t n=MIN(len,65536);
     void *buf=kmalloc(n);
     if (!buf) return -E_NOMEM;
-    memcpy(buf,a->data+from,n);
-    i64 done=write_regular(b,to,buf,n);
+    read_regular(a,from,buf,n);
+    i64 done=write_regular(current,b,to,buf,n);
     kfree(buf);
     if (done>0) {
         from+=done; to+=done;
@@ -825,7 +865,7 @@ i64 file_write(int fd, u64 src, size_t n, u64 *offset) {
             if (!buf) return -E_NOMEM;
             memcpy(buf,(void *)src,n);
         }
-        i64 done=write_regular(node,*pos,buf?buf:(void *)src,n);
+        i64 done=write_regular(current,node,*pos,buf?buf:(void *)src,n);
         kfree(buf);
         if (done>0) *pos+=done;
         return done;

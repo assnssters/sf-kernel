@@ -19,7 +19,7 @@ static u64 access_flags(u64 entry) {
 #define USER 4
 #define TABLE (VALID|USER|RW)
 static u64 leaf(u64 page,u64 flags) { return page|USER|flags|(flags&NOACCESS?0:VALID); }
-static u64 access_flags(u64 entry) { return entry&(RW|NX|NOACCESS|SHARED); }
+static u64 access_flags(u64 entry) { return entry&(RW|NX|NOACCESS|WRITE_COPY|SHARED); }
 #endif
 static u64 available[MAX_PAGES / 64];
 static u8 references[MAX_PAGES];
@@ -111,7 +111,7 @@ void page_free(u64 addr) {
     if (cursor > n) cursor = n;
     unlock(&pmm);
 }
-static bool page_ref(u64 addr) {
+bool page_ref(u64 addr) {
     size_t n=addr/PAGE;
     lock(&pmm);
     bool ok=n>=USER_MIN/PAGE && n<MAX_PAGES && !is_free(n) && references[n] && references[n]!=UINT8_MAX;
@@ -270,10 +270,44 @@ static bool range(u64 va, size_t n) {
 }
 /* All SF mappings are eagerly backed. Count user PTEs, excluding shared
  * sections and memfd views from the private commit charge. */
+static void private_page(Vm *vm) {
+    if (++vm->private_pages>vm->peak_private) vm->peak_private=vm->private_pages;
+}
 static void mapped_page(Vm *vm,u64 flags) {
     if (++vm->mapped>vm->peak_mapped) vm->peak_mapped=vm->mapped;
-    if (!(flags&SHARED) && ++vm->private_pages>vm->peak_private) vm->peak_private=vm->private_pages;
+    if (!(flags&SHARED)) private_page(vm);
 }
+#ifndef __aarch64__
+/* A section owns its backing pages. Only the writing PTE becomes private.
+ * Handle user stores and kernel output buffers through the same transition. */
+bool vm_write_copy(Vm *vm,u64 va) {
+    u64 *entry=pte(vm,va);
+    const u64 required=VALID|USER|WRITE_COPY|SHARED;
+    if (!entry || (*entry&required)!=required) return false;
+    u64 page=page_alloc(),old=*entry&ADDR;
+    if (!page) return false;
+    memcpy(phys(page),phys(old),PAGE);
+    *entry=leaf(page,RW|(*entry&NX));
+    invalidate(vm,va);
+    private_page(vm);
+    page_free(old);
+    return true;
+}
+/* Walk across holes one absent page-table branch at a time. A non-present
+ * PAGE_NOACCESS leaf still occupies its address. */
+u64 vm_free_end(Vm *vm,u64 va) {
+    while (va>=USER_MIN && va<USER_TOP) {
+        const u64 *table=phys(vm->root);
+        for (int shift=39;shift>=12;shift-=9) {
+            u64 entry=table[(va>>shift)&511];
+            if (!entry) { va=ROUND(va+1,1ull<<shift); break; }
+            if (shift==12 || !(entry&USER)) return va;
+            table=phys(entry&ADDR);
+        }
+    }
+    return va;
+}
+#endif
 void vm_unmap(Vm *vm, u64 va, size_t n) {
     if (!n || !range(va, n)) return;
     u64 end = ROUND(va+n,PAGE);
@@ -332,7 +366,13 @@ bool vm_check(Vm *vm, u64 va, size_t n, u64 flags) {
         u64 *ent = pte(vm, a);
         if (!ent || !(*ent & VALID)) return false;
         u64 prot=access_flags(*ent);
-        if ((flags & RW && !(prot & RW)) || (flags & REQUIRE_EXEC && (prot & NX))) return false;
+        if (flags & REQUIRE_EXEC && (prot & NX)) return false;
+        if (flags & RW && !(prot & RW)) {
+#ifndef __aarch64__
+            if (prot&WRITE_COPY && vm_write_copy(vm,a)) continue;
+#endif
+            return false;
+        }
     }
     return true;
 }
@@ -350,7 +390,9 @@ bool vm_protect(Vm *vm, u64 va, size_t n, u64 flags) {
     }
     for (u64 a = FLOOR(va); a < va + n; a += PAGE) {
         u64 *ent = pte(vm, a);
-        *ent = leaf(*ent & ADDR,flags|(access_flags(*ent)&SHARED));
+        u64 prot=flags|(access_flags(*ent)&SHARED);
+        if ((prot&WRITE_COPY) && !(prot&SHARED)) prot=(prot&~WRITE_COPY)|RW;
+        *ent = leaf(*ent & ADDR,prot);
         invalidate(vm, a);
     }
     return true;

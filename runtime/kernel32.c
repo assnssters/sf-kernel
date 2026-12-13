@@ -20,6 +20,7 @@ IMPORT NtAllocateVirtualMemory(Handle,void **,Size,Size *,Dword,Dword);
 IMPORT NtFreeVirtualMemory(Handle,void **,Size *,Dword);
 IMPORT NtQueryVirtualMemory(Handle,const void *,Dword,void *,Size,Size *);
 IMPORT NtProtectVirtualMemory(Handle,void **,Size *,Dword,Dword *);
+__declspec(dllimport) Dword RtlNtStatusToDosError(int);
 IMPORT NtCreateThreadEx(Handle *,Dword,void *,Handle,void *,void *,Dword,Size,Size,Size,void *);
 IMPORT NtQueryInformationThread(Handle,Dword,void *,Dword,Dword *);
 IMPORT NtWaitForSingleObject(Handle,int,int64_t *);
@@ -99,7 +100,7 @@ EXPORT Handle CreateFileW(const uint16_t *path,Dword access,Dword share,Security
     Io io;
     Handle h;
     int rc = NtCreateFile(&h,access,&attr,&io,NULL,flags,share,modes[disposition],32,NULL,0);
-    if (rc) { SetLastError((Dword)rc == 0xc0000034 ? 2 : (Dword)rc==0xc0000035?80:5); return (Handle)-1; }
+    if (rc) { SetLastError((Dword)rc==0xc0000035?80:RtlNtStatusToDosError(rc)); return (Handle)-1; }
     if (disposition==2 || disposition==4) SetLastError(io.count==1?183:0);
     return h;
 }
@@ -109,19 +110,22 @@ EXPORT Handle CreateFileA(const char *path,Dword access,Dword share,void *securi
     if (!MultiByteToWideChar(65001,8,path,-1,w,192)) return (Handle)-1;
     return CreateFileW(w,access,share,security,disposition,flags,tpl);
 }
+static int memory_status(int status) {
+    if (status) SetLastError(RtlNtStatusToDosError(status));
+    return status==0;
+}
 EXPORT void *VirtualAlloc(void *base,Size bytes,Dword flags,Dword prot) {
-    if (NtAllocateVirtualMemory(PROCESS,&base,0,&bytes,flags,prot)) return NULL;
-    return base;
+    return memory_status(NtAllocateVirtualMemory(PROCESS,&base,0,&bytes,flags,prot))?base:NULL;
 }
 EXPORT int VirtualFree(void *base,Size bytes,Dword flags) {
-    return NtFreeVirtualMemory(PROCESS,&base,&bytes,flags) == 0;
+    return memory_status(NtFreeVirtualMemory(PROCESS,&base,&bytes,flags));
 }
 EXPORT int VirtualProtect(void *base,Size bytes,Dword flags,Dword *old) {
-    return NtProtectVirtualMemory(PROCESS,&base,&bytes,flags,old) == 0;
+    return memory_status(NtProtectVirtualMemory(PROCESS,&base,&bytes,flags,old));
 }
 EXPORT Size VirtualQuery(const void *base,void *info,Size bytes) {
     Size used;
-    return NtQueryVirtualMemory(PROCESS,base,0,info,bytes,&used) ? 0 : used;
+    return memory_status(NtQueryVirtualMemory(PROCESS,base,0,info,bytes,&used))?used:0;
 }
 EXPORT Handle CreateThread(void *sec,Size size,void *start,void *arg,Dword flags,Dword *tid) {
     Handle thread;

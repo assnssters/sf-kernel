@@ -97,12 +97,16 @@ with tempfile.TemporaryDirectory(dir='build') as tmp:
     session(work, False)
     if subprocess.check_output(['debugfs', '-R', 'cat /shutdown.txt', volume]) != b'SHUTDOWN':
         raise SystemExit('Shutdown handler did not finish writing before unmount')
+    if subprocess.check_output(['debugfs', '-R', 'cat /timeout.bin', volume]) != b'timeout':
+        raise SystemExit('Mapped service data lost on shutdown timeout')
     # Make expands CMD before the guest shell sees its loop variable.
-    boot(work, 'delete', volume, f'{sc} query Probe && {sc} delete Probe && {sc} delete Missing && {sc} delete Slow && '
+    boot(work, 'delete', volume, f'/bin/busybox rm /timeout.bin && {sc} query Probe && {sc} delete Probe && {sc} delete Missing && {sc} delete Slow && '
          f'for i in 0 1 2 3 4 5 6 7 8 9 10 11 12; do {sc} delete StopOnly$$i; done',
          {probe: ['network']}, ['1 STOPPED', 'WIN32_EXIT_CODE: 1077', 'DeleteService SUCCESS'])
     text = boot(work, 'removed', volume, f'{probe} removed && echo tasks && /bin/busybox cat /proc/tasks',
                 {probe: ['network']}, ['[pass] deletion persisted', '[pass] startup timeout', 'tasks\n', ' /bin/busybox\n'])
     if ' /worker host.exe\n' in text.split('tasks\n')[-1]:
         raise SystemExit('Service process still present after shutdown or timeout')
+    if subprocess.check_output(['debugfs', '-R', 'cat /timeout.bin', volume]) != b'timeout':
+        raise SystemExit('Mapped service data lost on startup timeout')
 print('Windows service lifecycle, auto-start, shutdown writes, policy, persistence, deletion and timeouts verified')

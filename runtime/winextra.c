@@ -62,7 +62,9 @@ EXPORT BOOL WINAPI ReadProcessMemory(HANDLE process,LPCVOID addr,LPVOID out,SIZE
     for (SIZE_T i=0;i<n;) {
         MEMORY_BASIC_INFORMATION m;
         const BYTE *p=(const BYTE *)addr+i;
-        if (!VirtualQuery(p,&m,sizeof(m)) || m.Protect==PAGE_NOACCESS) { SetLastError(ERROR_PARTIAL_COPY); return FALSE; }
+        if (!VirtualQuery(p,&m,sizeof(m)) || m.State!=MEM_COMMIT || m.Protect==PAGE_NOACCESS) {
+            SetLastError(ERROR_PARTIAL_COPY); return FALSE;
+        }
         SIZE_T len=m.RegionSize-(p-(BYTE *)m.BaseAddress);
         if (len>n-i) len=n-i;
         for (SIZE_T j=0;j<len;j++) ((BYTE *)out)[i+j]=p[j];

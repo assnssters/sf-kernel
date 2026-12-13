@@ -131,6 +131,12 @@ Frame *trap(Frame *f) {
     if (!timer && f->vector != 256) {
         u64 cr2;
         __asm__ volatile("mov %%cr2,%0" : "=r"(cr2));
+        /* Present, write, user. Retry the store on the new private page. */
+        if (f->vector==14 && f->error==7 && caller && vm_write_copy(caller,cr2)) {
+            last_user=arch_time();
+            caller->kernel_time+=last_user-entered;
+            return f;
+        }
         logstr("[exception] vector="); number(f->vector);
         logstr(" rip="); hex(f->rip); logstr(" cr2="); hex(cr2);
         logstr(" error="); hex(f->error); putc('\n');

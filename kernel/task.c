@@ -69,12 +69,14 @@ void account_io(bool write,i64 bytes) {
 /* A name exists only while a process holds a handle. Looking through the
  * small process tables keeps the namespace free of extra object references. */
 Object *named_object(const char *name,bool fold) {
+    bool global=starts(name,"Global\\");
     for (unsigned i=0;i<MAX_TASK;i++) {
         Files *files=tasks[i].files;
         if (tasks[i].state==UNUSED || !files) continue;
         for (int j=0;j<MAX_FD;j++) {
             Object *o=files->slot[j];
-            if (o && o->nt_name && (fold?iequal(o->nt_name,name):equal(o->nt_name,name))) return o;
+            if (!o || !o->nt_name || (!global && o->tty!=current->tty)) continue;
+            if (fold?iequal(o->nt_name,name):equal(o->nt_name,name)) return o;
         }
     }
     return NULL;
@@ -385,6 +387,7 @@ static void finish_code(Task *t, int status,u32 code) {
     }
     if (last) unlock_records(t->pid,NULL);
 #ifndef __aarch64__
+    if (last && t->abi==WINDOWS) nt_flush_views(t);
     if (last) display_detach(t->pid);
     if (t->abi==WINDOWS) scm_detach(t->tid,last?t->pid:0);
 #endif

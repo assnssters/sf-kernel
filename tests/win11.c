@@ -8,6 +8,12 @@
 
 NTSYSAPI NTSTATUS NTAPI NtLoadDriver(PUNICODE_STRING);
 NTSYSAPI NTSTATUS NTAPI NtUnloadDriver(PUNICODE_STRING);
+NTSYSAPI NTSTATUS NTAPI NtCreateSection(PHANDLE,ACCESS_MASK,POBJECT_ATTRIBUTES,PLARGE_INTEGER,ULONG,ULONG,HANDLE);
+NTSYSAPI NTSTATUS NTAPI NtOpenSection(PHANDLE,ACCESS_MASK,POBJECT_ATTRIBUTES);
+NTSYSAPI NTSTATUS NTAPI NtQuerySection(HANDLE,ULONG,PVOID,SIZE_T,PSIZE_T);
+NTSYSAPI NTSTATUS NTAPI NtMapViewOfSection(HANDLE,HANDLE,PVOID *,ULONG_PTR,SIZE_T,PLARGE_INTEGER,PSIZE_T,ULONG,ULONG,ULONG);
+NTSYSAPI NTSTATUS NTAPI NtFlushVirtualMemory(HANDLE,PVOID *,PSIZE_T,PIO_STATUS_BLOCK);
+typedef struct { void *base; ULONG attributes; LARGE_INTEGER size; } SectionInfo;
 #define CHECK(x) do { if (!(x)) { puts("FAIL win11 " #x); ExitProcess(1); } } while (0)
 
 static void inspect_child(DWORD pid) {
@@ -96,6 +102,137 @@ static void counters(void) {
     CHECK(CloseHandle(drive) && DeleteFileA("C:/Counters.bin"));
     puts("[pass] PDH interval, system times, volume GUID, disk and process I/O counters");
 }
+static void sections(void) {
+    HANDLE me=GetCurrentProcess(),section,alias,reader,writer,dup;
+    UNICODE_STRING name;
+    RtlInitUnicodeString(&name,L"SfView");
+    OBJECT_ATTRIBUTES attr;
+    InitializeObjectAttributes(&attr,&name,0,NULL,NULL);
+    LARGE_INTEGER size={.QuadPart=4097};
+    CHECK(!NtCreateSection(&section,SECTION_QUERY|SECTION_MAP_READ|SECTION_MAP_WRITE,&attr,&size,PAGE_READWRITE,SEC_COMMIT,NULL));
+    CHECK((DWORD)NtCreateSection(&alias,SECTION_MAP_READ,&attr,&size,PAGE_READONLY,SEC_COMMIT,NULL)==0xc0000035);
+    CHECK(!OpenFileMappingA(FILE_MAP_READ,FALSE,"sfview") && GetLastError()==ERROR_FILE_NOT_FOUND);
+    RtlInitUnicodeString(&name,L"sfview");
+    attr.Attributes=OBJ_CASE_INSENSITIVE;
+    CHECK(!NtOpenSection(&reader,SECTION_MAP_READ,&attr));
+    SectionInfo info;
+    SIZE_T len=0;
+    CHECK((DWORD)NtQuerySection(reader,0,&info,sizeof(info),&len)==0xc0000022);
+    CHECK((DWORD)NtQuerySection(section,0,&info,sizeof(info)-1,&len)==0xc0000004);
+    CHECK(!NtQuerySection(section,0,&info,sizeof(info),&len) && len==sizeof(info));
+    CHECK(!info.base && info.attributes==SEC_COMMIT && info.size.QuadPart==8192);
+    CHECK(!CreateEventW(NULL,TRUE,FALSE,L"Local\\SfView") && GetLastError()==ERROR_INVALID_HANDLE);
+    CHECK(!OpenFileMappingA(FILE_MAP_READ,FALSE,"Global\\SfView") && GetLastError()==ERROR_FILE_NOT_FOUND);
+    alias=CreateFileMappingA(INVALID_HANDLE_VALUE,NULL,PAGE_READWRITE|SEC_COMMIT,0,1,"Local\\SfView");
+    CHECK(alias && GetLastError()==ERROR_ALREADY_EXISTS);
+    writer=OpenFileMappingW(FILE_MAP_WRITE,TRUE,L"SfView");
+    DWORD flags;
+    CHECK(writer && GetHandleInformation(writer,&flags) && flags==HANDLE_FLAG_INHERIT);
+    CHECK(!MapViewOfFile(writer,FILE_MAP_READ,0,0,0) && GetLastError()==ERROR_ACCESS_DENIED);
+    CHECK(!MapViewOfFile(reader,FILE_MAP_WRITE,0,0,0) && GetLastError()==ERROR_ACCESS_DENIED);
+    CHECK(!DuplicateHandle(me,reader,me,&dup,SECTION_MAP_WRITE,FALSE,0) && GetLastError()==ERROR_ACCESS_DENIED);
+    CHECK(!MapViewOfFile(alias,FILE_MAP_READ,0,4096,1) && GetLastError()==ERROR_MAPPED_ALIGNMENT);
+    CHECK(!MapViewOfFile(alias,FILE_MAP_READ,0,0,8193) && GetLastError()==ERROR_INVALID_PARAMETER);
+    void *base=NULL;
+    len=0;
+    CHECK(!NtMapViewOfSection(writer,me,&base,0,0,NULL,&len,2,0,PAGE_READWRITE) && len==8192);
+    BYTE *shared=base,*ro=MapViewOfFile(reader,FILE_MAP_READ,0,0,0);
+    CHECK(ro && !shared[0] && !shared[8191]);
+    shared[8191]=73;
+    CHECK(ro[8191]==73 && !VirtualProtect(ro,1,PAGE_READWRITE,&flags) && GetLastError()==ERROR_INVALID_PARAMETER);
+    CHECK(VirtualProtect(ro,1,PAGE_NOACCESS,&flags) && flags==PAGE_READONLY);
+    CHECK(!MapViewOfFileEx(alias,FILE_MAP_READ,0,0,1,ro) && GetLastError()==ERROR_INVALID_ADDRESS);
+    CHECK(VirtualProtect(ro,1,PAGE_WRITECOPY,&flags) && flags==PAGE_NOACCESS);
+    ro[0]=42;
+    CHECK(!shared[0] && ro[0]==42 && !VirtualProtect(ro,1,PAGE_READWRITE,&flags));
+    CHECK(UnmapViewOfFile(ro+4100));
+    MEMORY_BASIC_INFORMATION m;
+    CHECK(VirtualQuery(ro,&m,sizeof(m))==sizeof(m) && m.State==MEM_FREE && !m.AllocationBase && m.RegionSize>=8192);
+    CHECK(MapViewOfFileEx(alias,FILE_MAP_READ,0,0,0,ro)==ro && !ro[0] && ro[8191]==73);
+    CHECK(CloseHandle(section) && CloseHandle(reader) && CloseHandle(writer) && CloseHandle(alias));
+    CHECK(!OpenFileMappingW(FILE_MAP_READ,FALSE,L"SfView") && GetLastError()==ERROR_FILE_NOT_FOUND);
+    CHECK(!CreateFileMappingA(INVALID_HANDLE_VALUE,NULL,PAGE_READWRITE,0,0,"SfView") && GetLastError()==ERROR_INVALID_PARAMETER);
+    section=CreateFileMappingA(INVALID_HANDLE_VALUE,NULL,PAGE_READWRITE,0,8192,"SfView");
+    CHECK(section && GetLastError()==ERROR_SUCCESS);
+    BYTE *fresh=MapViewOfFile(section,FILE_MAP_ALL_ACCESS,0,0,0);
+    CHECK(fresh && !fresh[8191] && ro[8191]==73 && shared[8191]==73);
+    base=shared+4095; len=2;
+    IO_STATUS_BLOCK io;
+    CHECK(!NtFlushVirtualMemory(me,&base,&len,&io) && base==shared && len==8192 && !io.Status && io.Information==len);
+    CHECK(UnmapViewOfFile(shared) && UnmapViewOfFile(ro) && UnmapViewOfFile(fresh) && CloseHandle(section));
+    puts("[pass] NT sections, named pagefile rights, fixed views and name reuse after last handle");
+}
+static SIZE_T private_usage(void) {
+    PROCESS_MEMORY_COUNTERS_EX mem;
+    CHECK(GetProcessMemoryInfo(GetCurrentProcess(),(void *)&mem,sizeof(mem)) && mem.cb==sizeof(mem));
+    return mem.PrivateUsage;
+}
+static void copy_views(HANDLE file,HANDLE mapping,char *view) {
+    SIZE_T before=private_usage();
+    char *copy=MapViewOfFile(mapping,FILE_MAP_COPY,0,0,0);
+    MEMORY_BASIC_INFORMATION m;
+    CHECK(copy && VirtualQuery(copy,&m,sizeof(m))==sizeof(m) && m.Type==MEM_MAPPED &&
+          m.Protect==PAGE_WRITECOPY && m.AllocationProtect==PAGE_WRITECOPY && m.RegionSize==17*4096);
+    view[32]='A';
+    CHECK(copy[32]=='A' && private_usage()==before);
+    copy[32]='B';
+    CHECK(private_usage()==before+4096);
+    CHECK(view[32]=='A' && VirtualQuery(copy,&m,sizeof(m))==sizeof(m) && m.RegionSize==4096 &&
+          m.AllocationProtect==PAGE_WRITECOPY && m.Protect==PAGE_READWRITE && m.Type==MEM_MAPPED);
+    view[33]='C'; view[4096]='D';
+    CHECK(!copy[33] && copy[4096]=='D');
+    DWORD n;
+    OVERLAPPED at={0};
+    CHECK(ReadFile(file,copy+4096,8,&n,&at) && n==8 && !strcmp(copy+4096,"before!") && view[4096]=='D');
+    CHECK(private_usage()==before+8192 && FlushViewOfFile(copy,0) && UnmapViewOfFile(copy+1));
+    CHECK(private_usage()==before);
+    char original[2]; at.Offset=32;
+    CHECK(ReadFile(file,original,2,&n,&at) && n==2 && !memcmp(original,"AC",2));
+    puts("[pass] copy-on-write isolation, user and ReadFile stores, private commit +4096/+8192/reclaimed");
+}
+static void file_views(void) {
+    DWORD sharing=FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,access=GENERIC_READ|GENERIC_WRITE,n;
+    HANDLE file=CreateFileA("C:/Views.bin",access,sharing,NULL,CREATE_ALWAYS,0,NULL);
+    CHECK(file!=INVALID_HANDLE_VALUE && CreateHardLinkW(L"C:/Twin.bin",L"C:/Views.bin",NULL));
+    HANDLE other=CreateFileA("C:/Twin.bin",access,sharing,NULL,OPEN_EXISTING,0,NULL);
+    CHECK(other!=INVALID_HANDLE_VALUE);
+    HANDLE small=CreateFileMappingA(file,NULL,PAGE_READWRITE,0,5,NULL);
+    char *a=MapViewOfFile(small,FILE_MAP_WRITE,0,0,0);
+    CHECK(a && CloseHandle(small));
+    a[0]='a';
+    HANDLE large=CreateFileMappingA(other,NULL,PAGE_READWRITE,0,8192,NULL);
+    char *b=MapViewOfFile(large,FILE_MAP_WRITE,0,0,0);
+    CHECK(b && b[0]=='a' && !b[5] && !b[8191]);
+    b[1]='b'; b[8191]='z';
+    OVERLAPPED at={.Offset=2};
+    CHECK(a[1]=='b' && WriteFile(file,"c",1,&n,&at) && n==1 && a[2]=='c' && b[2]=='c');
+    a[3]='d';
+    char buf[4];
+    CHECK(ReadFile(other,buf,4,&n,NULL) && n==4 && !memcmp(buf,"abcd",4));
+    CHECK(!SetEndOfFile(other) && GetLastError()==ERROR_USER_MAPPED_FILE);
+    CHECK(CreateFileA("C:/Views.bin",access,sharing,NULL,CREATE_ALWAYS,0,NULL)==INVALID_HANDLE_VALUE &&
+          GetLastError()==ERROR_USER_MAPPED_FILE);
+    CHECK(!DeleteFileA("C:/Twin.bin") && !DeleteFileA("C:/Views.bin"));
+    CHECK(CreateDirectoryA("C:/Staging",NULL) && MoveFileA("C:/Twin.bin","C:/Staging/Twin.bin"));
+    CHECK(MoveFileA("C:/Staging","C:/FinalViews"));
+    CHECK(GetFileAttributesA("C:/Staging/Twin.bin")==INVALID_FILE_ATTRIBUTES);
+    HANDLE replace=CreateFileA("C:/Replace.bin",access,sharing,NULL,CREATE_ALWAYS,0,NULL);
+    CHECK(replace!=INVALID_HANDLE_VALUE && CloseHandle(replace));
+    CHECK(!MoveFileExW(L"C:/Replace.bin",L"C:/FinalViews/Twin.bin",MOVEFILE_REPLACE_EXISTING) &&
+          DeleteFileA("C:/Replace.bin"));
+    CHECK(CloseHandle(large) && UnmapViewOfFile(b));
+    CHECK(!SetEndOfFile(other) && GetLastError()==ERROR_USER_MAPPED_FILE);
+    a[4]='e';
+    CHECK(UnmapViewOfFile(a) && SetFilePointer(file,0,NULL,FILE_BEGIN)==0);
+    char result[5];
+    CHECK(ReadFile(file,result,5,&n,NULL) && n==5 && !memcmp(result,"abcde",5));
+    at.Offset=8191;
+    CHECK(ReadFile(file,buf,1,&n,&at) && n==1 && buf[0]=='z');
+    CHECK(SetEndOfFile(other) && GetFileSize(file,NULL)==4);
+    CHECK(CloseHandle(file) && CloseHandle(other) && DeleteFileA("C:/FinalViews/Twin.bin") &&
+          RemoveDirectoryA("C:/FinalViews") && DeleteFileA("C:/Views.bin"));
+    puts("[pass] independent file sections, hard links, mixed I/O, rename, extension, truncation and unmap writeback");
+}
 static void child(void) {
     HANDLE read,write;
     SECURITY_ATTRIBUTES attr={sizeof(attr),NULL,TRUE};
@@ -117,12 +254,16 @@ static void child(void) {
     CHECK(!OpenEventW(SYNCHRONIZE,FALSE,L"thử 🌏") && GetLastError()==ERROR_FILE_NOT_FOUND);
     HANDLE mutex=CreateMutexW(NULL,TRUE,L"SfMutex"),sem=CreateSemaphoreA(NULL,0,2,"SfSemaphore");
     CHECK(mutex && sem);
-    HANDLE file=CreateFileW(L"C:/Shared.bin",GENERIC_READ|GENERIC_WRITE,0,NULL,CREATE_ALWAYS,0,NULL);
+    HANDLE file=CreateFileW(L"C:/Shared.bin",GENERIC_READ|GENERIC_WRITE,FILE_SHARE_READ|FILE_SHARE_WRITE,NULL,CREATE_ALWAYS,0,NULL);
     DWORD n; char initial[]="before!";
+    CHECK(!CreateFileMappingA(file,NULL,PAGE_READONLY,0,0,NULL) && GetLastError()==ERROR_FILE_INVALID);
     CHECK(file!=INVALID_HANDLE_VALUE && WriteFile(file,initial,sizeof(initial),&n,NULL) && n==sizeof(initial));
-    HANDLE mapping=CreateFileMappingW(file,&attr,PAGE_READWRITE,0,65536+7,NULL);
+    HANDLE mapping=CreateFileMappingW(file,&attr,PAGE_READWRITE,0,65536+7,L"SfDisk");
     char *view=MapViewOfFile(mapping,FILE_MAP_READ|FILE_MAP_WRITE,0,0,0);
     CHECK(mapping && view && !strcmp(view,initial));
+    SectionInfo section;
+    CHECK(!NtQuerySection(mapping,0,&section,sizeof(section),NULL) && section.attributes==SEC_FILE && section.size.QuadPart==65536+7);
+    copy_views(file,mapping,view);
     HANDLE duplicate,me=GetCurrentProcess();
     CHECK(DuplicateHandle(me,mapping,me,&duplicate,0,FALSE,DUPLICATE_SAME_ACCESS));
     const char *tail=MapViewOfFile(duplicate,FILE_MAP_READ,0,65536,0);
@@ -132,9 +273,13 @@ static void child(void) {
           info.AllocationBase==view && info.Protect==PAGE_READWRITE);
     DWORD old;
     CHECK(!VirtualProtect((void *)tail,1,PAGE_READWRITE,&old));
+    HANDLE data=CreateFileMappingW(INVALID_HANDLE_VALUE,NULL,PAGE_READWRITE,0,4096,L"Local\\Vùng 🌏");
+    char *message=MapViewOfFile(data,FILE_MAP_WRITE,0,0,0);
+    CHECK(message && DuplicateHandle(me,data,me,&duplicate,FILE_MAP_READ,TRUE,0));
+    memcpy(message,"parent",7);
     char handles[48];
-    CHECK(snprintf(handles,sizeof(handles),"%u %u %u",(unsigned)(ULONG_PTR)event,(unsigned)(ULONG_PTR)hidden,
-                   (unsigned)(ULONG_PTR)mapping)>0);
+    CHECK(snprintf(handles,sizeof(handles),"%u %u %u %u",(unsigned)(ULONG_PTR)event,(unsigned)(ULONG_PTR)hidden,
+                   (unsigned)(ULONG_PTR)mapping,(unsigned)(ULONG_PTR)duplicate)>0);
     CHECK(SetEnvironmentVariableA("SF_HANDLES",handles));
     STARTUPINFOW si;
     GetStartupInfoW(&si);
@@ -143,6 +288,7 @@ static void child(void) {
     WCHAR line[]=L"win10.exe --child \"42 🌏\"";
     CHECK(SetEnvironmentVariableW(L"SF_PARENT",L"child value"));
     CHECK(CreateProcessW(NULL,line,NULL,NULL,TRUE,CREATE_SUSPENDED,NULL,L"Z:/root",&si,&pi));
+    CHECK(CloseHandle(duplicate) && CloseHandle(data)); /* only the child holds the name */
     inspect_child(pi.dwProcessId);
     DWORD code;
     CHECK(CloseHandle(write) && GetExitCodeProcess(pi.hProcess,&code) && code==STILL_ACTIVE);
@@ -153,9 +299,13 @@ static void child(void) {
     CHECK((user.dwLowDateTime || user.dwHighDateTime) && (kernel.dwLowDateTime || kernel.dwHighDateTime));
     CHECK(!OpenProcess(PROCESS_QUERY_INFORMATION,FALSE,pi.dwProcessId) && GetLastError()==ERROR_INVALID_PARAMETER);
     CHECK(GetExitCodeThread(pi.hThread,&code) && code==0x12340025);
-    CHECK(!strcmp(view,"from-child") && CloseHandle(mapping) && CloseHandle(file));
+    CHECK(!strcmp(message,"child") && !OpenFileMappingA(FILE_MAP_READ,FALSE,"Vùng 🌏") && GetLastError()==ERROR_FILE_NOT_FOUND);
+    CHECK(UnmapViewOfFile(message));
+    puts("[pass] named mappings across processes, inherited read-only access and child cleanup");
+    CHECK(!strcmp(view,"from-child") && view[34]=='E' && view[35]=='F' && CloseHandle(mapping) && CloseHandle(file));
     memcpy(view+65536,"persist",7);
     CHECK(!memcmp(tail,"persist",7) && FlushViewOfFile(view+65536,7));
+    view[36]='G';
     CHECK(UnmapViewOfFile(tail) && UnmapViewOfFile(view) && !FlushViewOfFile(view,0));
     HANDLE signals[]={event,alias,sem};
     CHECK(WaitForMultipleObjects(3,signals,TRUE,0)==WAIT_OBJECT_0 && WaitForSingleObject(named,0)==WAIT_TIMEOUT);
@@ -266,6 +416,8 @@ int main(void) {
     puts("[pass] Windows 11 x64 UCRT, GetMachineTypeAttributes, GetTempPath2W, unwind");
     runtime();
     counters();
+    sections();
+    file_views();
     child();
     device();
     return 0;

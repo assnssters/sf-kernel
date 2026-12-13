@@ -224,7 +224,17 @@ int main(int argc,char **argv) {
         return !StartServiceCtrlDispatcherA(table);
     }
     if (!strcmp(argv[1],"--exit")) return 1;
-    if (!strcmp(argv[1],"--stall")) { Sleep(INFINITE); return 2; }
+    if (!strcmp(argv[1],"--stall")) {
+        /* The SCM tears this process down from another task's context. */
+        HANDLE f=CreateFileA("Z:/timeout.bin",GENERIC_READ|GENERIC_WRITE,0,NULL,CREATE_ALWAYS,0,NULL);
+        CHECK(f!=INVALID_HANDLE_VALUE);
+        HANDLE section=CreateFileMappingA(f,NULL,PAGE_READWRITE,0,7,NULL);
+        char *view=MapViewOfFile(section,FILE_MAP_WRITE,0,0,0);
+        CHECK(view && CloseHandle(section) && CloseHandle(f));
+        memcpy(view,"timeout",7);
+        Sleep(INFINITE);
+        return 2;
+    }
     SC_HANDLE m=OpenSCManagerA(NULL,NULL,GENERIC_ALL);
     CHECK(m);
     if (!strcmp(argv[1],"install")) install(m);

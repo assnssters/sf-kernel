@@ -45,8 +45,9 @@ void unlock(Spinlock *);
 #define STACK_SIZE (512 * 1024ull)
 #define RW 2ull
 #define NOACCESS 0x200ull
+#define WRITE_COPY 0x400ull
 #define SHARED 0x800ull
-#define REQUIRE_EXEC 0x400ull
+#define REQUIRE_EXEC 0x1000ull /* vm_check only */
 #define NX (1ull << 63)
 #ifdef __aarch64__
 #define ARCH_NAME "aarch64"
@@ -77,6 +78,7 @@ typedef struct {
 } Vm;
 void memory_init(void);
 u64 page_alloc(void);
+bool page_ref(u64);
 void page_free(u64);
 size_t free_pages(void);
 size_t memory_pages(void);
@@ -93,6 +95,10 @@ bool vm_protect(Vm *, u64, size_t, u64);
 void vm_unmap(Vm *, u64, size_t);
 bool vm_check(Vm *, u64, size_t, u64);
 bool vm_flags(Vm *, u64, u64 *);
+#ifndef __aarch64__
+bool vm_write_copy(Vm *,u64);
+u64 vm_free_end(Vm *,u64);
+#endif
 bool vm_get(Vm *, void *, u64, size_t);
 bool vm_put(Vm *, u64, const void *, size_t);
 bool vm_string(Vm *, char *, size_t, u64);
@@ -225,6 +231,7 @@ typedef struct {
 } Files;
 void vfs_init(void);
 Node *lookup(const char *, bool);
+bool same_file(const Node *,const Node *);
 int vfs_change(enum Mutation,const char *,const char *,u64,u64);
 Node *vfs_child(const Node *, unsigned);
 int vfs_item(const Node *,u64 *,char *,u64 *,u8 *);
@@ -243,7 +250,19 @@ void object_put(Object *);
 int memfd_create(u64,unsigned);
 int memfd_resize(Object *,size_t);
 i64 memfd_io(Object *,u64,size_t,u64 *,bool);
-void nt_section_free(struct SharedSection *);
+#define SECTION_LIMIT (128ull*1024*1024)
+typedef struct SharedSection {
+    struct SharedSection *next;
+    Object *file;
+    u64 size;
+    u32 protection;
+    u64 pages[];
+} SharedSection;
+SharedSection *section_create(Object *,u64,u32);
+void section_release(SharedSection *);
+bool section_busy(Node *,u64);
+void section_update(Node *,u64,const void *,size_t);
+void read_regular(Node *,u64,void *,size_t);
 #define SF_SERVICE_DB "/Windows/System32/config/SFServices"
 u32 scm_call(u32,int,u64,u64);
 void scm_release(int);
@@ -293,7 +312,6 @@ void signal_group(int,unsigned);
 i64 io_wait(unsigned);
 i64 file_read(int, u64, size_t, u64 *);
 i64 file_write(int, u64, size_t, u64 *);
-i64 write_regular(Node *,u64,const void *,size_t);
 i64 file_copy(int,u64,int,u64,size_t,unsigned);
 
 enum Abi { LINUX, WINDOWS };
@@ -331,6 +349,10 @@ typedef struct task_struct {
     char dns_name[256];
 } Task;
 extern Task *current;
+bool permitted_for(const Task *,enum Permission);
+i64 write_regular(const Task *,Node *,u64,const void *,size_t);
+int section_flush(const Task *,SharedSection *,u64,u64);
+void nt_flush_views(Task *);
 int mutex_acquire(Object *, u64);
 bool mutex_release(Object *);
 _Noreturn void run_init(void);

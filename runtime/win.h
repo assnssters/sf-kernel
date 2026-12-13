@@ -28,6 +28,12 @@ static inline BOOL success(LONG status) {
     case 0xc0000035: SetLastError(ERROR_ALREADY_EXISTS); break;
     case 0xc0000008: case 0xc0000024: SetLastError(ERROR_INVALID_HANDLE); break;
     case 0xc0000017: SetLastError(ERROR_NOT_ENOUGH_MEMORY); break;
+    case 0xc0000018: case 0xc0000019: SetLastError(ERROR_INVALID_ADDRESS); break;
+    case 0xc000001f: case 0xc0000040: SetLastError(ERROR_INVALID_PARAMETER); break;
+    case 0xc000011e: SetLastError(ERROR_FILE_INVALID); break;
+    case 0xc0000185: SetLastError(ERROR_IO_DEVICE); break;
+    case 0xc0000220: SetLastError(ERROR_MAPPED_ALIGNMENT); break;
+    case 0xc0000243: SetLastError(ERROR_USER_MAPPED_FILE); break;
     case 0xc000000d: SetLastError(ERROR_INVALID_PARAMETER); break;
     case 0xc0000023: SetLastError(ERROR_INSUFFICIENT_BUFFER); break;
     case 0xc0000002: SetLastError(ERROR_NOT_SUPPORTED); break;

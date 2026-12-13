@@ -8,7 +8,12 @@
     X(NtQueryValueKey, 0x17) \
     X(NtAllocateVirtualMemory, 0x18) \
     X(NtFreeVirtualMemory, 0x1e) \
+    X(NtCreateSection, 0x4a) \
+    X(NtOpenSection, 0x37) \
+    X(NtQuerySection, 0x2018) \
+    X(NtMapViewOfSection, 0x28) \
     X(NtUnmapViewOfSection, 0x2a) \
+    X(NtFlushVirtualMemory, 0x2017) \
     X(NtTerminateProcess, 0x2c) \
     X(NtTerminateThread, 0x53) \
     X(NtCreateFile, 0x55) \

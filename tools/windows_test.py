@@ -101,6 +101,7 @@ def first_boot(tty):
           '[pass] LoadLibrary', '[pass] stable Toolhelp', '[pass] Windows directories', '[pass] UTF-16 file')
     shell(tty, 'win11.exe', '[pass] Windows 11', '[pass] Win32 heap', '[pass] inherited handle number',
           '[pass] shared file mapping', '[pass] ELF and PE image paths', '[pass] PDH interval',
+          '[pass] NT sections', '[pass] copy-on-write', '[pass] named mappings across processes', '[pass] independent file sections',
           'exit=0x12340025', 'IOCTL=42, CPL=3, unload')
     shell(tty, 'win10.exe --exit; test "$?" = 37')
     shell(tty, 'cat /root/Win10.txt', 'Việt Nam 🌏')
@@ -149,6 +150,9 @@ def reboot(tty, work):
     # Check the previous guest's writes before the test recreates the file.
     shell(tty, 'head -c 10 /Windows/Shared.bin && echo && tail -c 7 /Windows/Shared.bin && echo',
           'from-child\npersist\n')
+    shell(tty, 'dd if=/Windows/Shared.bin bs=1 skip=32 count=5 2>/dev/null && '
+          'dd if=/Windows/Shared.bin bs=1 skip=4096 count=1 2>/dev/null && echo', 'ACEFGD\n')
+    shell(tty, 'cat /Windows/Exit.bin && echo', 'exit-save\n')
     shell(tty, 'win11.exe', '[pass] Windows 11', '[pass] shared file mapping', 'IOCTL=42, CPL=3, unload')
     capture(work)
 
@@ -169,7 +173,7 @@ def boot(work, source, apps, second):
             first_boot(tty)
         tty.send('exit\n')
         tty.expect(r'\[init\] status=0 .*\n')
-        if tty.guest.wait(timeout=5) or re.search(rb'PANIC|\[exception\]|FAIL win|\[pe\] (failed|unresolved)', tty.log):
+        if tty.guest.wait(timeout=5) or re.search(rb'PANIC|\[exception\]|FAIL win|\[pe\] (failed|unresolved)|\[section\] writeback failed', tty.log):
             raise RuntimeError('Guest failed')
     finally:
         if tty.guest.poll() is None:

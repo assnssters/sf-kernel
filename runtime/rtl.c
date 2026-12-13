@@ -18,17 +18,22 @@ ULONG NTAPI RtlNtStatusToDosError(NTSTATUS rc) {
     case 0: return 0;
     case 0x103: return ERROR_IO_PENDING;
     case 0x102: return ERROR_TIMEOUT;
-    case 0xc0000008: return ERROR_INVALID_HANDLE;
-    case 0xc000000d: return ERROR_INVALID_PARAMETER;
+    case 0xc0000008: case 0xc0000024: return ERROR_INVALID_HANDLE;
+    case 0xc000000d: case 0xc000001f: case 0xc0000040: return ERROR_INVALID_PARAMETER;
     case 0xc0000011: return ERROR_HANDLE_EOF;
     case 0xc0000017: return ERROR_NOT_ENOUGH_MEMORY;
+    case 0xc0000018: case 0xc0000019: return ERROR_INVALID_ADDRESS;
     case 0xc0000022: return ERROR_ACCESS_DENIED;
     case 0xc0000023: return ERROR_INSUFFICIENT_BUFFER;
     case 0xc0000034: return ERROR_FILE_NOT_FOUND;
-    case 0xc0000035: return ERROR_ALREADY_EXISTS;
-    case 0xc00000bb: return ERROR_NOT_SUPPORTED;
+    case 0xc0000035: case 0x40000000: return ERROR_ALREADY_EXISTS;
+    case 0xc0000002: case 0xc00000bb: return ERROR_NOT_SUPPORTED;
+    case 0xc000011e: return ERROR_FILE_INVALID;
     case 0xc0000120: return ERROR_OPERATION_ABORTED;
+    case 0xc0000185: return ERROR_IO_DEVICE;
+    case 0xc0000220: return ERROR_MAPPED_ALIGNMENT;
     case 0xc0000225: return ERROR_NOT_FOUND;
+    case 0xc0000243: return ERROR_USER_MAPPED_FILE;
     default: return ERROR_MR_MID_NOT_FOUND;
     }
 }

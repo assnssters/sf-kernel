@@ -26,12 +26,13 @@ unsigned policy_exec(const char *path) {
     }
     return denied;
 }
-bool permitted(enum Permission p) {
-    if (!current || !(current->denied&(1u<<p))) return true;
+bool permitted_for(const Task *t,enum Permission p) {
+    if (!t || !(t->denied&(1u<<p))) return true;
     logstr(enforcing?"[policy] denied ":"[policy] audit "); logstr(names[p]);
-    logstr(" pid="); number(current->pid); putc(' '); logstr(current->name); putc('\n');
+    logstr(" pid="); number(t->pid); putc(' '); logstr(t->name); putc('\n');
     return !enforcing;
 }
+bool permitted(enum Permission p) { return permitted_for(current,p); }
 bool policy_memory(u64 flags) {
     return !(flags&RW) || (flags&NX) || permitted(WRITE_EXEC);
 }

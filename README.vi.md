@@ -291,6 +291,16 @@ SFOS_DIR=state/wintest WIN_APPS='build/win/win10.exe build/win/sfdevice.sys' ./r
 
 ![Console SFOS chạy các chương trình Windows trong QEMU](docs/windows.png)
 
+### Bộ nhớ chia sẻ trên Windows
+
+`CreateFileMappingA/W` tạo [section](kernel/section.c) từ tệp hoặc từ vùng RAM ban đầu chứa toàn byte 0 (`INVALID_HANDLE_VALUE`). Tiến trình khác có thể dùng `OpenFileMappingA/W` để mở theo tên hoặc dùng handle kế thừa hay nhân bản. Tên phân biệt hoa thường. Tên không có tiền tố và tên có `Local\` thuộc phiên terminal hiện tại. `Global\` dùng chung giữa các phiên. Khi đóng handle cuối cùng, tên được giải phóng. Các vùng đã ánh xạ vẫn dùng được cho tới khi bỏ ánh xạ hoặc tiến trình thoát.
+
+Hai tiến trình tạo ánh xạ riêng cho cùng một tệp vẫn dùng chung trang, kể cả khi mở qua hai liên kết cứng. `ReadFile` và `WriteFile` cũng thấy dữ liệu này. Với `FILE_MAP_COPY`, lần ghi đầu tiên vào mỗi trang tạo bản sao riêng, kể cả khi dùng trang đó làm bộ đệm nhận của `ReadFile`. SF ghi các trang chia sẻ đã thay đổi về tệp khi gọi `FlushViewOfFile`, bỏ ánh xạ có quyền ghi hoặc thoát tiến trình. Để đồng bộ xuống đĩa, gọi thêm `FlushFileBuffers` trên handle tệp sau `FlushViewOfFile`.
+
+Bạn có thể đổi tên tệp đang ánh xạ hoặc thư mục chứa tệp. Khi còn handle hoặc vùng ánh xạ, SF chặn việc xóa, thay thế hoặc cắt tệp ngắn hơn section lớn nhất còn dùng. Khi tăng kích thước tệp, SF điền byte 0 vào phần mới.
+
+`make test-windows` đọc lại dữ liệu sau khi khởi động lại. `make test-policy` kiểm tra quyền [ghi đĩa](docs/policy.md) khi mở theo tên và khi kế thừa handle.
+
 ## Từ BIOS đến user space
 
 1. [Boot sector](arch/x86_64/boot.S) dài 512 byte. BIOS nạp nó ở `0x7c00`. Bootloader đọc kernel từ LBA 1, lấy bản đồ RAM E820, thiết lập video VBE và chuyển sang protected mode.
@@ -376,7 +386,8 @@ Trong 37 điểm kiểm tra gốc, PID 1 dùng musl tĩnh gọi `fork` và `exec
 - Đã kiểm chứng trên QEMU PC x86-64 với BIOS, IDE, virtio PCI kiểu legacy, console 640×480 và desktop 1024×768, cùng QEMU `virt` ARM64 với console serial. Cả hai dùng một CPU. Kernel có 64 vị trí cho tiến trình và luồng, 32 descriptor hoặc handle mỗi bảng, stack người dùng 512 KiB và 2.048 nút VFS. Đường dẫn tối đa 191 byte. ELF và PE nhận tối đa 64 đối số cùng 64 biến môi trường, mỗi chuỗi tối đa 511 byte chưa tính NUL.
 - Các syscall Linux, dịch vụ NT và hàm xuất từ DLL mới bao phủ một phần API. Tệp ELF cần đủ thư viện trong rootfs. Ứng dụng PE cần các DLL và hàm import tương thích. Chưa hỗ trợ PE 32-bit, SEH đầy đủ hoặc số syscall trực tiếp của từng bản Windows. Tối đa 32 module PE.
 - SFOS dùng `main` của `noble`, `noble-updates` và `noble-security`. Trong hệ thống một người dùng này, APT tải bằng quyền root, xác minh chữ ký kho và mã băm gói. APT tắt PTY và mặc định bỏ qua `Recommends`. Chưa kiểm chứng nâng cấp toàn hệ thống, `systemd` hoặc các gói đòi hỏi dịch vụ chạy nền. Ma trận sáu rootfs vẫn chỉ truy vấn phiên bản trình quản lý gói.
-- SF hỗ trợ khóa `fcntl` toàn tệp và `mmap` riêng tư tối đa 128 MiB mỗi lần. Linux chia sẻ trang `memfd` qua `MAP_SHARED` và truyền descriptor qua `SCM_RIGHTS` trên socket Unix stream. Win32 có file mapping `PAGE_READONLY`/`PAGE_READWRITE` tối đa 128 MiB, chia sẻ view qua section handle và ghi về tệp bằng `FlushViewOfFile`. Tên mapping và security descriptor chưa được hỗ trợ. `sync_file_range` đồng bộ cả volume. Mạng dùng IPv4. UDP nhận tùy chọn `IP_RECVERR` nhưng chưa xếp hàng lỗi ICMP.
+- SF hỗ trợ khóa `fcntl` toàn tệp và `mmap` riêng tư tối đa 128 MiB mỗi lần. Linux chia sẻ trang `memfd` qua `MAP_SHARED` và truyền descriptor qua `SCM_RIGHTS` trên socket Unix stream và datagram. `sync_file_range` đồng bộ cả volume. Mạng dùng IPv4. UDP nhận tùy chọn `IP_RECVERR` nhưng chưa xếp hàng lỗi ICMP.
+- Win32 hỗ trợ `SEC_COMMIT` với `PAGE_READONLY`, `PAGE_READWRITE` và `PAGE_WRITECOPY` tối đa 128 MiB mỗi section. Độ lệch trong tệp và địa chỉ cố định của `MapViewOfFileEx` phải là bội số của 64 KiB. Chưa hỗ trợ ánh xạ có quyền thực thi, `SEC_IMAGE` và security descriptor.
 - Bộ đọc ext2 của đĩa BIOS hỗ trợ block gián tiếp hai cấp. Initramfs tối đa 64 MiB, độc lập với dung lượng rootfs ngoài. FAT32 hỗ trợ tên ngắn 8.3. Mỗi tệp tmpfs tối đa 32 MiB, cấp phát theo nhu cầu. Dữ liệu tmpfs và Registry mất khi khởi động lại.
 - SF dùng [lwext4](third_party/lwext4/LICENSE) tại `b2d8fe025940cf4091fc40334aedd64d56034cdc` và các hàm toán học musl có thông báo bản quyền trong [`third_party/musl-math/COPYRIGHT`](third_party/musl-math/COPYRIGHT); nanoprintf kèm điều khoản trong đầu/cuối [`third_party/nanoprintf.h`](third_party/nanoprintf.h). lwext4 build tắt journaling và xattr. Ảnh ext4 mới được tạo với `^metadata_csum_seed,^orphan_file`. Bộ thử kiểm tra tắt máy bình thường và `e2fsck -fn`. Độ bền khi mất điện chưa được kiểm tra. Ở chế độ ảnh native, chỉ tệp thường, thư mục và symlink được đưa vào cây tạm. UID/GID giả không thay thế cơ chế phân quyền của host.
 - `sfrun` cần Linux amd64 cho phép seccomp và các syscall `process_vm_readv`/`process_vm_writev`. Backend ptrace cần quyền theo dõi tiến trình con. Backend SIGSYS dành tín hiệu `SIGSYS` cho trình chạy. Trình chạy native nhận ELF và script `#!`, các ví dụ PE chạy trong SF qua QEMU.

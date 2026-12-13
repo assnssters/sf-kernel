@@ -14,12 +14,76 @@
 #endif
 #define CHECK(x) do { if (!(x)) { printf("policy failure %d: %s\n",__LINE__,#x); return 1; } } while (0)
 
+#ifdef _WIN32
+/* The producer may write the disk. The child's executable label adds a
+ * restriction after the writable section handle has been inherited. */
+static int mapping_child(HANDLE inherited,int enforce) {
+    char *shared=MapViewOfFile(inherited,FILE_MAP_WRITE,0,0,0);
+    CHECK(enforce?!shared && GetLastError()==ERROR_ACCESS_DENIED:shared!=NULL);
+    HANDLE opened=OpenFileMappingA(FILE_MAP_WRITE,FALSE,"PolicyDisk");
+    CHECK(enforce?!opened && GetLastError()==ERROR_ACCESS_DENIED:opened!=NULL);
+    HANDLE alias=CreateFileMappingA(INVALID_HANDLE_VALUE,NULL,PAGE_READWRITE,0,1,"Local\\PolicyDisk");
+    CHECK(enforce?!alias && GetLastError()==ERROR_ACCESS_DENIED:alias && GetLastError()==ERROR_ALREADY_EXISTS);
+    HANDLE read=OpenFileMappingA(FILE_MAP_READ,FALSE,"PolicyDisk");
+    char *view=MapViewOfFile(read,FILE_MAP_READ,0,0,0);
+    char *copy=MapViewOfFile(read,FILE_MAP_COPY,0,0,0);
+    DWORD old;
+    CHECK(view && copy && *view=='P' && !VirtualProtect(view,1,PAGE_READWRITE,&old));
+    *copy='X';
+    CHECK(FlushViewOfFile(copy,0) && *view=='P');
+    if (shared) {
+        *shared='A';
+        CHECK(FlushViewOfFile(shared,0) && *view=='A' && *copy=='X');
+    }
+    HANDLE ram=CreateFileMappingA(INVALID_HANDLE_VALUE,NULL,PAGE_READWRITE,0,16,"PolicyRam");
+    char *msg=MapViewOfFile(ram,FILE_MAP_WRITE,0,0,0);
+    CHECK(msg && !*msg);
+    *msg='R';
+    CHECK(FlushViewOfFile(msg,0) && UnmapViewOfFile(msg));
+    HANDLE tmp=CreateFileA("Z:/tmp/mapped.bin",GENERIC_READ|GENERIC_WRITE,0,NULL,CREATE_ALWAYS,0,NULL);
+    HANDLE local=CreateFileMappingA(tmp,NULL,PAGE_READWRITE,0,4097,NULL);
+    char *scratch=MapViewOfFile(local,FILE_MAP_WRITE,0,0,0);
+    CHECK(scratch && CloseHandle(local) && !scratch[4096]);
+    scratch[4096]='T';
+    CHECK(UnmapViewOfFile(scratch));
+    OVERLAPPED at={.Offset=4096};
+    char result; DWORD n;
+    CHECK(ReadFile(tmp,&result,1,&n,&at) && n==1 && result=='T' && CloseHandle(tmp));
+    return 0;
+}
+static int mapping_parent(int enforce) {
+    HANDLE file=CreateFileA("Z:/mapped.bin",GENERIC_READ|GENERIC_WRITE,0,NULL,CREATE_ALWAYS,0,NULL);
+    DWORD n;
+    CHECK(file!=INVALID_HANDLE_VALUE && WriteFile(file,"P",1,&n,NULL) && n==1);
+    SECURITY_ATTRIBUTES sa={sizeof(sa),NULL,TRUE};
+    HANDLE section=CreateFileMappingA(file,&sa,PAGE_READWRITE,0,0,"PolicyDisk");
+    CHECK(section && CloseHandle(file));
+    WCHAR command[]=L"policy.exe audit";
+    WCHAR blocked[]=L"policy.exe enforce";
+    char handle[16];
+    CHECK(snprintf(handle,sizeof(handle),"%u",(unsigned)(ULONG_PTR)section)>0 && SetEnvironmentVariableA("SF_SECTION",handle));
+    STARTUPINFOW si={.cb=sizeof(si)};
+    PROCESS_INFORMATION pi;
+    CHECK(CreateProcessW(L"C:\\Apps\\policy.exe",enforce?blocked:command,NULL,NULL,TRUE,0,NULL,NULL,&si,&pi));
+    CHECK(WaitForSingleObject(pi.hProcess,5000)==WAIT_OBJECT_0 && GetExitCodeProcess(pi.hProcess,&n) && !n);
+    const char *view=MapViewOfFile(section,FILE_MAP_READ,0,0,0);
+    CHECK(view && *view==(enforce?'P':'A'));
+    puts("[pass] disk policy on inherited and named sections, private copies, RAM and tmpfs");
+    return 0;
+}
+#endif
+
 int main(int argc,char **argv) {
     CHECK(argc==2);
     int enforce=!strcmp(argv[1],"enforce");
     int offline=!strcmp(argv[1],"offline");
     enforce|=offline;
 #ifdef _WIN32
+    if (!strcmp(argv[1],"produce-audit") || !strcmp(argv[1],"produce-enforce"))
+        return mapping_parent(!strcmp(argv[1],"produce-enforce"));
+    char inherited[16];
+    if (GetEnvironmentVariableA("SF_SECTION",inherited,sizeof(inherited)))
+        return mapping_child((HANDLE)(ULONG_PTR)atoi(inherited),enforce);
     WSADATA data;
     CHECK(!WSAStartup(0x202,&data));
     SOCKET raw=socket(AF_INET,SOCK_RAW,1);

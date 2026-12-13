@@ -13,8 +13,10 @@ IMPORT LONG NtReleaseMutant(HANDLE,LONG *);
 IMPORT LONG NtWaitForMultipleObjects(DWORD,const HANDLE *,DWORD,BOOL,const LONGLONG *);
 IMPORT LONG NtDuplicateObject(HANDLE,HANDLE,HANDLE,HANDLE *,DWORD,ULONG,ULONG);
 IMPORT LONG NtOpenProcess(HANDLE *,DWORD,void *,ULONG_PTR *);
-IMPORT LONG SfSection(HANDLE,ULONG_PTR,ULONGLONG,void *,DWORD,BOOL);
-IMPORT LONG SfFlushSection(const void *,SIZE_T);
+IMPORT LONG NtCreateSection(HANDLE *,DWORD,void *,LARGE_INTEGER *,DWORD,DWORD,HANDLE);
+IMPORT LONG NtOpenSection(HANDLE *,DWORD,void *);
+IMPORT LONG NtMapViewOfSection(HANDLE,HANDLE,void **,ULONG_PTR,SIZE_T,LARGE_INTEGER *,SIZE_T *,DWORD,DWORD,DWORD);
+IMPORT LONG NtFlushVirtualMemory(HANDLE,void **,SIZE_T *,Io *);
 IMPORT LONG NtUnmapViewOfSection(HANDLE,void *);
 IMPORT LONG SfPort(HANDLE,void *,ULONG_PTR,ULONG_PTR);
 IMPORT LONG SfWaitAddress(ULONG_PTR,volatile void *,const void *,DWORD);
@@ -70,8 +72,8 @@ EXPORT PSLIST_ENTRY WINAPI InterlockedPopEntrySList(PSLIST_HEADER h) {
 }
 EXPORT USHORT WINAPI QueryDepthSList(PSLIST_HEADER h) { return h->HeaderX64.Depth; }
 
-/* One interactive session. Win32 names are case sensitive, and the Local
- * prefix selects the same namespace as an unqualified name. */
+/* Local and unqualified Win32 names select the caller's terminal session.
+ * Keep the Global prefix so the kernel can match it across sessions. */
 typedef struct { USHORT length,max; LPCWSTR text; } Name;
 typedef struct { ULONG_PTR size; HANDLE root; Name *name; ULONG_PTR flags; void *security,*qos; } Attributes;
 static BOOL attributes(Attributes *attr,Name *str,LPSECURITY_ATTRIBUTES sa,LPCWSTR name,BOOL create) {
@@ -85,10 +87,16 @@ static BOOL attributes(Attributes *attr,Name *str,LPSECURITY_ATTRIBUTES sa,LPCWS
     }
     unsigned i=0;
     while (L"Local\\"[i] && name[i]==L"Local\\"[i]) ++i;
+    unsigned prefix=0;
     if (i==6) name+=6;
-    unsigned n=0;
-    while (n<PATH_CAP && name[n]) n++;
-    if (!n || n==PATH_CAP) { SetLastError(ERROR_INVALID_NAME); return FALSE; }
+    else {
+        i=0;
+        while (L"Global\\"[i] && name[i]==L"Global\\"[i]) ++i;
+        if (i==7) prefix=7;
+    }
+    unsigned n=prefix;
+    while (n<PATH_CAP && name[n] && name[n]!='\\') n++;
+    if (n==prefix || n==PATH_CAP || name[n]) { SetLastError(ERROR_INVALID_NAME); return FALSE; }
     *str=(Name){2*n,2*n+2,name}; attr->name=str;
     return TRUE;
 }
@@ -220,35 +228,48 @@ EXPORT BOOL WINAPI InitializeCriticalSectionAndSpinCount(LPCRITICAL_SECTION cs,D
 EXPORT BOOL WINAPI InitializeCriticalSectionEx(LPCRITICAL_SECTION cs,DWORD spin,DWORD flags) {
     (void)flags; return InitializeCriticalSectionAndSpinCount(cs,spin);
 }
-static HANDLE create_mapping(HANDLE file,LPSECURITY_ATTRIBUTES sa,DWORD mode,DWORD high,DWORD low,LPCWSTR name) {
-    if (file==INVALID_HANDLE_VALUE) { SetLastError(ERROR_INVALID_HANDLE); return NULL; }
-    if (name) { SetLastError(ERROR_NOT_SUPPORTED); return NULL; }
-    if (sa && (sa->nLength<sizeof(*sa) || sa->lpSecurityDescriptor)) {
-        SetLastError(ERROR_NOT_SUPPORTED); return NULL;
-    }
+EXPORT HANDLE WINAPI CreateFileMappingW(HANDLE file,LPSECURITY_ATTRIBUTES sa,DWORD mode,DWORD high,DWORD low,LPCWSTR name) {
+    Attributes attr; Name str;
+    if (!file) { SetLastError(ERROR_INVALID_HANDLE); return NULL; }
+    if (!attributes(&attr,&str,sa,name,TRUE)) return NULL;
+    if (mode&~(SEC_COMMIT|0xffu)) { SetLastError(ERROR_NOT_SUPPORTED); return NULL; }
+    DWORD protect=mode&0xff,access=SECTION_QUERY|SECTION_MAP_READ;
+    if (protect==PAGE_READWRITE) access|=SECTION_MAP_WRITE;
+    LARGE_INTEGER size={.QuadPart=((ULONGLONG)high<<32)|low};
     HANDLE h=NULL;
-    LONG rc=SfSection(NULL,(ULONG_PTR)file,((ULONGLONG)high<<32)|low,&h,mode,sa && sa->bInheritHandle);
-    return success(rc)?h:NULL;
+    LONG rc=NtCreateSection(&h,access,&attr,&size,protect,SEC_COMMIT,file==INVALID_HANDLE_VALUE?NULL:file);
+    return created(rc,h);
 }
 EXPORT HANDLE WINAPI CreateFileMappingA(HANDLE file,LPSECURITY_ATTRIBUTES sa,DWORD mode,DWORD high,DWORD low,LPCSTR name) {
     WCHAR wide[PATH_CAP];
     if (!wide_name(name,wide)) return NULL;
-    return create_mapping(file,sa,mode,high,low,name?wide:NULL);
+    return CreateFileMappingW(file,sa,mode,high,low,name?wide:NULL);
 }
-EXPORT HANDLE WINAPI CreateFileMappingW(HANDLE file,LPSECURITY_ATTRIBUTES sa,DWORD mode,DWORD high,DWORD low,LPCWSTR name) {
-    return create_mapping(file,sa,mode,high,low,name);
+EXPORT HANDLE WINAPI OpenFileMappingW(DWORD access,BOOL inherit,LPCWSTR name) {
+    if (access==FILE_MAP_COPY) access=SECTION_MAP_READ;
+    return open_sync(NtOpenSection,access,inherit,name);
+}
+EXPORT HANDLE WINAPI OpenFileMappingA(DWORD access,BOOL inherit,LPCSTR name) {
+    WCHAR wide[PATH_CAP];
+    return wide_name(name,wide)?OpenFileMappingW(access,inherit,name?wide:NULL):NULL;
+}
+EXPORT LPVOID WINAPI MapViewOfFileEx(HANDLE h,DWORD access,DWORD hi,DWORD lo,SIZE_T bytes,LPVOID base) {
+    if (access&~FILE_MAP_ALL_ACCESS) { SetLastError(ERROR_NOT_SUPPORTED); return NULL; }
+    LARGE_INTEGER offset={.QuadPart=((ULONGLONG)hi<<32)|lo};
+    DWORD protect=access==FILE_MAP_COPY?PAGE_WRITECOPY:access&FILE_MAP_WRITE?PAGE_READWRITE:
+                  access&FILE_MAP_READ?PAGE_READONLY:PAGE_NOACCESS;
+    LONG rc=NtMapViewOfSection(h,GetCurrentProcess(),&base,0,0,&offset,&bytes,1,0,protect);
+    return success(rc)?base:NULL;
 }
 EXPORT LPVOID WINAPI MapViewOfFile(HANDLE h,DWORD access,DWORD hi,DWORD lo,SIZE_T bytes) {
-    void *view;
-    if (!h || (access!=FILE_MAP_READ && access!=FILE_MAP_WRITE && access!=(FILE_MAP_READ|FILE_MAP_WRITE) &&
-               access!=FILE_MAP_ALL_ACCESS)) { SetLastError(ERROR_NOT_SUPPORTED); return NULL; }
-    return success(SfSection(h,((ULONGLONG)hi<<32)|lo,bytes,&view,access,FALSE))?view:NULL;
+    return MapViewOfFileEx(h,access,hi,lo,bytes,NULL);
 }
 EXPORT BOOL WINAPI UnmapViewOfFile(LPCVOID p) {
     return success(NtUnmapViewOfSection(GetCurrentProcess(),(void *)p));
 }
 EXPORT BOOL WINAPI FlushViewOfFile(LPCVOID p,SIZE_T bytes) {
-    return success(SfFlushSection(p,bytes));
+    void *base=(void *)p; Io io;
+    return success(NtFlushVirtualMemory(GetCurrentProcess(),&base,&bytes,&io));
 }
 typedef struct { ULONG_PTR key; OVERLAPPED *ptr; ULONGLONG bytes; } Packet;
 EXPORT HANDLE WINAPI CreateIoCompletionPort(HANDLE file,HANDLE port,ULONG_PTR key,DWORD threads) {

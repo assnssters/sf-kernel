@@ -24,13 +24,15 @@ Use `audit` for serial log entries without blocking operations. Use `enforce` fo
 
 | Permission | Operation restricted |
 | --- | --- |
-| `disk-write` | Writable opens and changes to the persistent filesystem, including writes through inherited descriptors. Scratch storage on tmpfs stays writable. |
+| `disk-write` | Writable opens and changes to the persistent filesystem, including writes through inherited descriptors and Windows shared mappings. Scratch storage on tmpfs stays writable. |
 | `network` | IPv4 sockets, socket I/O and the kernel DNS resolver. Local socket pairs stay available. |
 | `raw` | Raw IP sockets, including ICMP. |
 | `wx` | Simultaneous write and execute access on ELF or PE sections and application memory pages. |
 | `mount` | Mounting and unmounting tmpfs. |
 | `registry-write` | Creating registry keys, setting values and changing service definitions. |
 | `service-control` | Creating, reconfiguring, deleting, starting or sending controls to Windows services. Listing and querying services remain available with the corresponding handle rights. |
+
+For a Windows section backed by persistent storage, the kernel checks `disk-write` when creating or opening it for shared writes, mapping a writable view and writing changes back. A child that inherits a writable handle still needs permission to map shared writes. `VirtualProtect` cannot upgrade a read-only view to shared write access. `FILE_MAP_COPY` keeps changes private. Pagefile-backed RAM and tmpfs mappings remain writable. `make test-policy` verifies both modes by reading the backing file from the unmounted volume.
 
 The [Windows service manager](winmng.md#run-winmng-as-a-windows-service) checks the calling process even when it has a full-access handle. Creating, changing or deleting a service also requires `registry-write` and, on an external volume, `disk-write`. Only the manager writes the service database. A service can report its own state through its registered dispatcher.
 

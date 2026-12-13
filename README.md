@@ -111,6 +111,16 @@ The launcher uses the SFOS volume when available. Without a volume or seed, `exe
 
 `CreateToolhelp32Snapshot` captures process and thread lists with independent cursors. `OpenProcess` on another process accepts query and synchronization rights. Image paths, times, resident and private memory, handle counts, I/O counters and the single-account `SF\root` identity are available through query handles. A wait requires `SYNCHRONIZE`. The [MinGW tests](tests/win11.c) cover both ELF and PE processes and verify that duplicating a handle cannot grant additional rights.
 
+### Windows shared memory
+
+`CreateFileMappingA/W` creates a [section](kernel/section.c) backed by a file or by zeroed RAM (`INVALID_HANDLE_VALUE`). Another process can call `OpenFileMappingA/W` by name or use an inherited or duplicated handle. Names are case-sensitive. Plain names and `Local\` refer to the current terminal session. `Global\` spans sessions. Closing the last handle frees the name. Existing views stay mapped until unmap or process exit.
+
+Independent mappings of the same file share pages across processes and hard links. `ReadFile` and `WriteFile` see the shared data. `FILE_MAP_COPY` gives the caller a private page on the first write, including writes from `ReadFile`. `FlushViewOfFile`, unmapping a writable shared view and process exit write changed shared pages back to the file. To request a disk flush, follow `FlushViewOfFile` with `FlushFileBuffers` on the file handle.
+
+You can rename the mapped file or its parent directory. SF blocks deletion, replacement and truncation below the largest active section until its handles and views close. Extending a file fills the new bytes with zeros.
+
+SF supports `SEC_COMMIT` with `PAGE_READONLY`, `PAGE_READWRITE` and `PAGE_WRITECOPY` up to 128 MiB per section. View offsets and fixed `MapViewOfFileEx` addresses must be 64 KiB aligned. Executable views, `SEC_IMAGE` and security descriptors are unsupported. `make test-windows` checks the data after reboot. `make test-policy` checks [disk-write restrictions](docs/policy.md) on named and inherited sections.
+
 ## Linux filesystems and standalone programs
 
 `make boot` accepts a Linux root directory, a flat tar archive (including `docker export`), gzip, xz or zstd compressed tar, a raw ext2/3/4 filesystem or `.ext4.gz`. A root filesystem supplies its own ELF interpreter and libraries. The default [init](user/init.c) tries Bash, sh and BusyBox. `CMD` overrides init with a program and arguments. Use a shell for pipelines or redirection.

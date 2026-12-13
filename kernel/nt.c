@@ -8,7 +8,9 @@ enum Status {
     SUCCESS=0, TIMEOUT=0x102, INVALID_HANDLE=0xc0000008, INVALID_PARAMETER=0xc000000d,
     NO_MEMORY=0xc0000017, DENIED=0xc0000022, BUFFER_SMALL=0xc0000023, FAULT=0xc0000005,
     NOT_FOUND=0xc0000034, EXISTS=0xc0000035, END_OF_FILE=0xc0000011, UNSUPPORTED=0xc0000002,
-    NAME_EXISTS=0x40000000, TYPE_MISMATCH=0xc0000024
+    NAME_EXISTS=0x40000000, TYPE_MISMATCH=0xc0000024, ADDRESS_CONFLICT=0xc0000018,
+    NOT_MAPPED=0xc0000019, INVALID_VIEW_SIZE=0xc000001f, SECTION_TOO_BIG=0xc0000040,
+    EMPTY_FILE=0xc000011e, MAPPED_ALIGNMENT=0xc0000220, USER_MAPPED_FILE=0xc0000243
 };
 typedef struct { u16 length, maximum; u32 pad; u64 buffer; } Unicode;
 typedef struct { u64 size, root, name, flags, security, qos; } Attributes;
@@ -18,6 +20,9 @@ typedef struct { u64 status, info; } IoStatus;
 static u64 handle(int slot) { return (slot+1)*4; }
 static int slot(u64 h) { return h && !(h & 3) && h <= MAX_FD*4 ? (int)(h/4)-1 : -1; }
 enum { PROCESS_QUERY=0x400, PROCESS_LIMITED=0x1000, SYNCHRONIZE=0x100000, PROCESS_ALL=0x1fffff };
+enum { SECTION_QUERY=1, SECTION_WRITE=2, SECTION_READ=4, SECTION_ALL=0xf001f,
+       SEC_FILE=0x800000, SEC_COMMIT=0x8000000, VIEW_ALIGN=65536 };
+enum { PAGE_NONE=1, PAGE_READ=2, PAGE_WRITE=4, PAGE_COPY=8 };
 static u32 publish(int index, u64 ptr) {
     if (index < 0) return NO_MEMORY;
     u64 h = handle(index);
@@ -72,7 +77,7 @@ static u32 create_file(u64 *a) {
     if (disposition == 0 || disposition >= 4) flags |= 512;
     bool exists = lookup(path,true) != NULL;
     int fd = open_file(path,flags,true);
-    if (fd < 0) return fd == -E_NOENT ? NOT_FOUND : fd == -E_EXIST ? EXISTS : DENIED;
+    if (fd < 0) return fd == -E_NOENT ? NOT_FOUND : fd == -E_EXIST ? EXISTS : fd == -E_BUSY ? USER_MAPPED_FILE : DENIED;
     current->files->handle_flags[fd]=inherit;
     IoStatus io = {SUCCESS,exists ? 1 : 2};
     copyout(a[3],&io,sizeof(io));
@@ -118,7 +123,9 @@ static u32 file_info(u64 *a,bool set) {
             if (!(o->flags&3) || vfs_change(TIMES,o->node->path,NULL,data[0],data[1])) return DENIED;
         } else if ((u32)a[4]==14) o->pos=data[0];
         else if ((u32)a[4]==20) {
-            if (!(o->flags&3) || vfs_change(TRUNCATE,o->node->path,NULL,data[0],0)) return DENIED;
+            if (!(o->flags&3)) return DENIED;
+            int rc=vfs_change(TRUNCATE,o->node->path,NULL,data[0],0);
+            if (rc) return rc==-E_BUSY?USER_MAPPED_FILE:DENIED;
         } else return UNSUPPORTED;
         len=0;
     } else {
@@ -215,7 +222,8 @@ static u32 device_io(u64 *a) {
     return copyout(a[8],data,n) && copyout(a[4],&io,16)?SUCCESS:FAULT;
 }
 static u32 protection(u64 flags) {
-    if (flags & NOACCESS) return 1;
+    if (flags & NOACCESS) return PAGE_NONE;
+    if (flags & WRITE_COPY) return PAGE_COPY;
     return (flags & RW ? 4u : 2u) << (flags & NX ? 0 : 4);
 }
 static u64 vm_permissions(u32 protect) {
@@ -229,11 +237,31 @@ static VmRegion *region_at(Vm *vm,u64 address) {
     }
     return NULL;
 }
+/* Skip fixed views and VirtualAlloc reservations ahead of the allocation
+ * cursor. Their addresses need not be in creation order. */
+static u64 next_address(Vm *vm,u64 size) {
+    u64 base=vm->next;
+    for (unsigned i=0;i<COUNT(vm->regions);) {
+        VmRegion *r=vm->regions+i++;
+        if (base<r->base+r->size && base+size>r->base) {
+            base=ROUND(r->base+r->size,65536ull);
+            i=0;
+        }
+    }
+    return base;
+}
 static u32 query_memory(u64 *a) {
     if (a[0] != UINT64_MAX || (u32)a[2] || a[4] < 48) return INVALID_PARAMETER;
     u64 base = FLOOR(a[1]), flags;
-    if (!vm_flags(current->vm,base,&flags)) return INVALID_PARAMETER;
-    u64 info[6] = {base,base,protection(flags),PAGE,0x1000 | ((u64)protection(flags) << 32),0x20000};
+    if (base>=USER_TOP) return INVALID_PARAMETER;
+    u64 info[6]={base};
+    if (!vm_flags(current->vm,base,&flags)) {
+        info[3]=(base<USER_MIN?USER_MIN:vm_free_end(current->vm,base))-base;
+        info[4]=0x10000 | ((u64)PAGE_NONE<<32); /* MEM_FREE */
+    } else {
+        info[1]=base; info[2]=protection(flags); info[3]=PAGE;
+        info[4]=0x1000 | ((u64)protection(flags)<<32); info[5]=0x20000;
+    }
     VmRegion *r=region_at(current->vm,base);
     if (r) {
         info[1]=r->base;
@@ -253,14 +281,20 @@ static u32 protect_memory(u64 *a) {
     if (!copyin(&addr,a[1],8) || !copyin(&size,a[2],8) || !vm_check(current->vm,a[4],4,RW)) return FAULT;
     if (!size || addr>=USER_TOP || size>USER_TOP-addr || !vm_flags(current->vm,addr,&old)) return INVALID_PARAMETER;
     Vm *vm=current->vm;
+    u32 requested=a[3];
+    u64 perms=vm_permissions(requested);
     for (unsigned i=0;i<COUNT(vm->regions);i++) {
         VmRegion *r=vm->regions+i;
         if (!r->section || addr>=r->base+r->size || addr+size<=r->base) continue;
         if (addr<r->base || addr+size>r->base+r->size) return INVALID_PARAMETER;
-        if (a[3]!=1 && a[3]!=2 && !(a[3]==4 && r->protection==4)) return DENIED;
+        if (requested!=PAGE_NONE && (r->protection==PAGE_NONE ||
+            (requested!=PAGE_READ && requested!=PAGE_COPY && !(requested==PAGE_WRITE && r->protection==PAGE_WRITE))))
+            return INVALID_PARAMETER;
+        if (requested==PAGE_COPY) perms=NX|WRITE_COPY;
     }
-    if (!policy_memory(vm_permissions(a[3]))) return DENIED;
-    if (!vm_protect(vm,addr,size,vm_permissions(a[3]))) return INVALID_PARAMETER;
+    if (requested==PAGE_COPY && !(perms&WRITE_COPY)) return INVALID_PARAMETER;
+    if (!policy_memory(perms)) return DENIED;
+    if (!vm_protect(vm,addr,size,perms)) return INVALID_PARAMETER;
     u32 prev = protection(old);
     return copyout(a[4],&prev,4) ? SUCCESS : FAULT;
 }
@@ -278,10 +312,11 @@ static u32 virtual_memory(u64 *a, bool allocate) {
         unsigned i = 0;
         while (i < COUNT(vm->regions) && vm->regions[i].base) ++i;
         if (i == COUNT(vm->regions)) return NO_MEMORY;
-        if (!addr) addr = vm->next;
+        bool automatic=!addr;
+        if (automatic) addr=next_address(vm,size);
         if (!vm_map(vm,addr,size,vm_permissions(a[5]))) return NO_MEMORY;
         vm->regions[i]=(VmRegion){.base=addr,.size=size,.protection=a[5]};
-        if (addr == vm->next) vm->next += ROUND(size,65536ull);
+        if (automatic) vm->next=addr+ROUND(size,65536ull);
     } else {
         VmRegion *r=region_at(vm,addr);
         if (!r || r->base!=addr || r->section) return INVALID_PARAMETER;
@@ -519,16 +554,13 @@ static u32 wait(u64 *a,u32 nr) {
     if (!o) return wait_set(a,1,false,deadline);
     return wait_thread(o->id,deadline);
 }
-static u32 sync_handle(u32 nr,u64 *a) {
-    bool create=nr==NtCreateEvent || nr==NtCreateSemaphore || nr==NtCreateMutant;
-    enum ObjectKind kind=nr==NtCreateEvent || nr==NtOpenEvent?EVENT_OBJ:
-                         nr==NtCreateMutant || nr==NtOpenMutant?MUTEX_OBJ:SEMAPHORE_OBJ;
-    if (nr==NtCreateEvent && (u32)a[3]>1) return INVALID_PARAMETER;
-    if (nr==NtCreateSemaphore && ((int)a[3]<0 || (int)a[4]<=0 || (int)a[3]>(int)a[4])) return INVALID_PARAMETER;
+/* Sections and synchronization objects share one namespace. Reserve the
+ * handle before initializing a new object. No other thread runs until return. */
+static u32 named_handle(enum ObjectKind kind,bool create,u64 attrs,u32 access,int *out,bool *found) {
     Attributes attr={0};
     char name[PATH_MAX]={0};
-    if (a[2]) {
-        if (!copyin(&attr,a[2],sizeof(attr)) || (u32)attr.size<sizeof(attr)) return INVALID_PARAMETER;
+    if (attrs) {
+        if (!copyin(&attr,attrs,sizeof(attr)) || (u32)attr.size<sizeof(attr)) return INVALID_PARAMETER;
         if (attr.root || attr.security || attr.qos) return UNSUPPORTED;
         if (attr.name && !nt_unicode(attr.name,name,sizeof(name))) return INVALID_PARAMETER;
     }
@@ -539,14 +571,30 @@ static u32 sync_handle(u32 nr,u64 *a) {
     if (!old && !create) return NOT_FOUND;
     int fd=old?share_object(old):install(kind,0);
     if (fd<0) return NO_MEMORY;
+    if (!old && *name) {
+        Object *o=object(fd,kind);
+        size_t n=strlen(name)+1;
+        o->nt_name=kmalloc(n);
+        if (!o->nt_name) { close_fd(fd); return NO_MEMORY; }
+        memcpy(o->nt_name,name,n);
+        o->tty=current->tty;
+    }
+    current->files->handle_flags[fd]=!!(attr.flags&2);
+    current->files->access[fd]=access;
+    *out=fd; *found=old!=NULL;
+    return SUCCESS;
+}
+static u32 sync_handle(u32 nr,u64 *a) {
+    bool create=nr==NtCreateEvent || nr==NtCreateSemaphore || nr==NtCreateMutant;
+    enum ObjectKind kind=nr==NtCreateEvent || nr==NtOpenEvent?EVENT_OBJ:
+                         nr==NtCreateMutant || nr==NtOpenMutant?MUTEX_OBJ:SEMAPHORE_OBJ;
+    if (nr==NtCreateEvent && (u32)a[3]>1) return INVALID_PARAMETER;
+    if (nr==NtCreateSemaphore && ((int)a[3]<0 || (int)a[4]<=0 || (int)a[3]>(int)a[4])) return INVALID_PARAMETER;
+    int fd; bool old;
+    u32 rc=named_handle(kind,create,a[2],a[1],&fd,&old);
+    if (rc) return rc;
     if (!old) {
         Object *o=object(fd,kind);
-        if (*name) {
-            size_t n=strlen(name)+1;
-            o->nt_name=kmalloc(n);
-            if (!o->nt_name) { close_fd(fd); return NO_MEMORY; }
-            memcpy(o->nt_name,name,n);
-        }
         if (kind==MUTEX_OBJ) {
             if ((u8)a[3]) mutex_acquire(o,0);
         } else {
@@ -554,8 +602,7 @@ static u32 sync_handle(u32 nr,u64 *a) {
             o->pos=kind==EVENT_OBJ?!!(u8)a[4]:(u32)a[3];
         }
     }
-    current->files->handle_flags[fd]=!!(attr.flags&2);
-    u32 rc=publish(fd,a[0]);
+    rc=publish(fd,a[0]);
     return !rc && old && create?NAME_EXISTS:rc;
 }
 static u32 sync_object(u32 nr,u64 *a) {
@@ -605,103 +652,170 @@ static u32 duplicate(u64 *a) {
     if (!rc && (a[6]&1)) close_fd(src);
     return rc;
 }
-/* Handles and mapped views hold references to the same section object. Each
- * page also has one owner reference independent of the individual PTEs. */
-typedef struct SharedSection {
-    unsigned count;
-    u64 size;
-    u32 protection;
-    Object *file;
-    u64 pages[];
-} SharedSection;
-void nt_section_free(SharedSection *s) {
-    for (unsigned i=0;i<s->count;i++) page_free(s->pages[i]);
-    object_put(s->file);
-    kfree(s);
+static bool section_write_allowed(Object *file) {
+    return !file || !file->node->disk || permitted(DISK_WRITE);
 }
-static u32 section(u64 *a) {
-    if (!a[0]) {
-        Object *file=object(slot(a[1]),FILE_OBJ);
-        u32 protection=(u32)a[4];
+static u32 init_section(Object *o,u64 file_handle,u64 size,u32 protect) {
+    Object *file=NULL;
+    if (file_handle) {
+        file=object(slot(file_handle),FILE_OBJ);
         if (!file) return INVALID_HANDLE;
-        if (protection!=2 && protection!=4) return INVALID_PARAMETER;
         if (file->node->kind!=REGULAR && file->node->kind!=TMPFILE) return INVALID_PARAMETER;
-        if ((file->flags&3)==1 || (protection==4 && (file->flags&3)!=2)) return DENIED;
-        if (protection==4 && file->node->disk && !permitted(DISK_WRITE)) return DENIED;
-        if (!vm_check(current->vm,a[3],8,RW)) return FAULT;
-        u64 size=a[2]?a[2]:file->node->size;
-        if (!size || size>128*1024*1024) return INVALID_PARAMETER;
+        if ((file->flags&3)==1 || (protect==PAGE_WRITE && ((file->flags&3)!=2 || !section_write_allowed(file))))
+            return DENIED;
+        if (!size) size=file->node->size;
+        if (!size) return EMPTY_FILE;
+    } else if (!size) return INVALID_PARAMETER;
+    if (size>SECTION_LIMIT) return SECTION_TOO_BIG;
+    if (file) {
         if (size>file->node->size) {
-            if (protection!=4 || vfs_change(TRUNCATE,file->node->path,NULL,size,0)) return DENIED;
+            if (protect!=PAGE_WRITE) return SECTION_TOO_BIG;
+            if (vfs_change(TRUNCATE,file->node->path,NULL,size,0)) return DENIED;
         }
         if (size>file->node->size || !node_load(file->node)) return NO_MEMORY;
-        unsigned count=ROUND(size,PAGE)/PAGE;
-        SharedSection *s=kmalloc(sizeof(*s)+(size_t)count*sizeof(u64));
-        if (!s) return NO_MEMORY;
-        s->size=size; s->count=count; s->protection=protection; s->file=file; file->refs++;
-        for (unsigned i=0;i<count;i++) {
-            s->pages[i]=page_alloc();
-            if (!s->pages[i]) { s->count=i; nt_section_free(s); return NO_MEMORY; }
-            u64 offset=(u64)i*PAGE;
-            memcpy(phys(s->pages[i]),file->node->data+offset,MIN(PAGE,size-offset));
-        }
-        int fd=install(SECTION_OBJ,0);
-        if (fd<0) { nt_section_free(s); return NO_MEMORY; }
-        Object *o=object(fd,SECTION_OBJ);
-        o->section=s;
-        current->files->handle_flags[fd]=!!a[5];
-        return publish(fd,a[3]);
+    } else size=ROUND(size,PAGE);
+    o->section=section_create(file,size,protect);
+    return o->section?SUCCESS:NO_MEMORY;
+}
+static u32 section_handle(u64 *a,bool create) {
+    u32 access=a[1],protect=a[4];
+    if (access&~SECTION_ALL) return DENIED;
+    if (!vm_check(current->vm,a[0],8,RW)) return FAULT;
+    u64 size=0;
+    if (create) {
+        if ((u32)a[5]!=SEC_COMMIT) return UNSUPPORTED;
+        if (protect!=PAGE_WRITE && protect!=PAGE_READ && protect!=PAGE_COPY) return INVALID_PARAMETER;
+        if (a[3] && !copyin(&size,a[3],8)) return FAULT;
     }
-    Object *o=object(slot(a[0]),SECTION_OBJ);
-    if (!o || !o->section) return INVALID_HANDLE;
+    int fd; bool old;
+    u32 rc=named_handle(SECTION_OBJ,create,a[2],access,&fd,&old);
+    if (rc) return rc;
+    Object *o=object(fd,SECTION_OBJ);
+    /* OBJ_OPENIF returns the original backing and size. In particular it
+     * must not extend a different file supplied with a colliding name. */
+    if (!old) rc=init_section(o,a[6],size,protect);
+    else if ((access&SECTION_WRITE) && (o->section->protection!=PAGE_WRITE || !section_write_allowed(o->section->file)))
+        rc=DENIED;
+    if (rc) { close_fd(fd); return rc; }
+    rc=publish(fd,a[0]);
+    return !rc && old && create?NAME_EXISTS:rc;
+}
+static u32 query_section(u64 *a) {
+    int fd=slot(a[0]);
+    Object *o=object(fd,SECTION_OBJ);
+    if (!o) return INVALID_HANDLE;
+    if (!(current->files->access[fd]&SECTION_QUERY)) return DENIED;
+    if ((u32)a[1]==1) return a[3]<64?0xc0000004:0xc0000049; /* not an image */
+    if ((u32)a[1]) return UNSUPPORTED;
     SharedSection *s=o->section;
-    u64 offset=a[1],size=a[2];
-    u32 access=(u32)a[4];
-    bool writable=access==2 || access==6 || access==0xf001f;
-    if ((!writable && access!=4) || offset>=s->size || (offset&65535) || size>s->size-offset)
-        return INVALID_PARAMETER;
-    if (writable && s->protection!=4) return DENIED;
+    u64 info[]={0,s->file?SEC_FILE:SEC_COMMIT,s->size},len=sizeof(info);
+    if (a[3]<len) return 0xc0000004;
+    if (a[4] && !copyout(a[4],&len,8)) return FAULT;
+    return copyout(a[2],info,len)?SUCCESS:FAULT;
+}
+static u32 map_section(u64 h,u64 base_ptr,u64 base,u64 offset,u64 size_ptr,u64 size,u32 protect) {
+    int fd=slot(h);
+    Object *o=object(fd,SECTION_OBJ);
+    if (!o) return INVALID_HANDLE;
+    SharedSection *s=o->section;
+    if ((offset|base)&(VIEW_ALIGN-1)) return MAPPED_ALIGNMENT;
+    if (offset>=s->size || size>s->size-offset) return INVALID_VIEW_SIZE;
+    if (protect!=PAGE_READ && protect!=PAGE_WRITE && protect!=PAGE_COPY && protect!=PAGE_NONE) return INVALID_PARAMETER;
+    u32 required=protect==PAGE_WRITE?SECTION_WRITE:SECTION_READ;
+    if (!(current->files->access[fd]&required)) return DENIED;
+    if (protect==PAGE_WRITE && (s->protection!=PAGE_WRITE || !section_write_allowed(s->file))) return DENIED;
     if (!size) size=s->size-offset;
     size=ROUND(size,PAGE);
     Vm *vm=current->vm;
+    if (!vm_check(vm,base_ptr,8,RW) || (size_ptr && !vm_check(vm,size_ptr,8,RW))) return FAULT;
+    bool automatic=!base;
+    if (automatic) base=next_address(vm,size);
+    else if (base<USER_MIN || base>=USER_TOP || size>USER_TOP-base || vm_free_end(vm,base)<base+size)
+        return ADDRESS_CONFLICT;
     unsigned i=0;
     while (i<COUNT(vm->regions) && vm->regions[i].base) ++i;
-    if (!vm_check(vm,a[3],8,RW)) return FAULT;
-    if (i==COUNT(vm->regions) || !vm_map_pages(vm,vm->next,s->pages+offset/PAGE,size/PAGE,
-                                                NX|SHARED|(writable?RW:0))) return NO_MEMORY;
-    u64 base=vm->next;
-    if (!copyout(a[3],&base,8)) {
+    u64 flags=protect==PAGE_COPY?NX|WRITE_COPY:vm_permissions(protect);
+    if (i==COUNT(vm->regions) || !vm_map_pages(vm,base,s->pages+offset/PAGE,size/PAGE,flags|SHARED)) return NO_MEMORY;
+    if (!copyout(base_ptr,&base,8) || (size_ptr && !copyout(size_ptr,&size,8))) {
         vm_unmap(vm,base,size); return FAULT;
     }
     o->refs++;
-    vm->regions[i]=(VmRegion){.base=base,.size=size,.offset=offset,.section=o,.protection=writable?4:2};
-    vm->next+=ROUND(size,65536ull); return SUCCESS;
+    vm->regions[i]=(VmRegion){.base=base,.size=size,.offset=offset,.section=o,.protection=protect};
+    if (automatic) vm->next=base+ROUND(size,65536ull);
+    return SUCCESS;
+}
+static u32 map_view(u64 *a) {
+    if (a[1]!=UINT64_MAX) return INVALID_HANDLE;
+    if (a[3] || a[4] || (u32)a[8]) return UNSUPPORTED;
+    if ((u32)a[7]!=1 && (u32)a[7]!=2) return INVALID_PARAMETER;
+    u64 base,offset=0,size;
+    if (!copyin(&base,a[2],8) || !copyin(&size,a[6],8) || (a[5] && !copyin(&offset,a[5],8))) return FAULT;
+    return map_section(a[0],a[2],base,offset,a[6],size,a[9]);
+}
+/* Older SF runtime DLLs use this combined create/map entry point. */
+static u32 section(u64 *a) {
+    u32 mode=a[4];
+    if (a[0]) {
+        if (mode!=SECTION_READ && mode!=SECTION_WRITE && mode!=6 && mode!=SECTION_ALL) return INVALID_PARAMETER;
+        return map_section(a[0],a[3],0,a[1],0,a[2],mode&SECTION_WRITE?PAGE_WRITE:PAGE_READ);
+    }
+    if (!a[1]) return INVALID_HANDLE;
+    if (mode!=PAGE_READ && mode!=PAGE_WRITE) return INVALID_PARAMETER;
+    if (!vm_check(current->vm,a[3],8,RW)) return FAULT;
+    int fd=install(SECTION_OBJ,0);
+    if (fd<0) return NO_MEMORY;
+    u32 rc=init_section(object(fd,SECTION_OBJ),a[1],a[2],mode);
+    if (rc) { close_fd(fd); return rc; }
+    current->files->handle_flags[fd]=!!a[5];
+    current->files->access[fd]=SECTION_QUERY|SECTION_READ|(mode==PAGE_WRITE?SECTION_WRITE:0);
+    return publish(fd,a[3]);
+}
+static u32 write_view(Task *owner,VmRegion *r,u64 begin,u64 end) {
+    if (r->protection!=PAGE_WRITE) return SUCCESS;
+    int rc=section_flush(owner,r->section->section,r->offset+begin,r->offset+end);
+    return !rc?SUCCESS:rc==-E_ACCES?DENIED:0xc0000185; /* STATUS_IO_DEVICE_ERROR */
+}
+/* A service timeout may release a different process's address space. Its
+ * writeback uses the owner's policy and kernel addresses exclusively. */
+void nt_flush_views(Task *owner) {
+    for (unsigned i=0;i<COUNT(owner->vm->regions);i++) {
+        VmRegion *r=&owner->vm->regions[i];
+        if (r->section && write_view(owner,r,0,r->size)) {
+            logstr("[section] writeback failed pid="); number(owner->pid); putc('\n');
+        }
+    }
 }
 static u32 unmap_section(u64 *a) {
     if (a[0]!=UINT64_MAX) return INVALID_HANDLE;
     VmRegion *r=region_at(current->vm,a[1]);
-    if (!r || !r->section) return INVALID_PARAMETER;
+    if (!r || !r->section) return NOT_MAPPED;
+    u32 rc=write_view(current,r,0,r->size);
+    if (rc) return rc;
     vm_unmap(current->vm,r->base,r->size);
     object_put(r->section);
     *r=(VmRegion){0};
     return SUCCESS;
 }
-static u32 flush_section(u64 *a) {
-    u64 address=a[0],bytes=a[1];
+static u32 flush_section(u64 address,u64 bytes,u64 *flushed) {
     VmRegion *r=region_at(current->vm,address);
-    if (!r || !r->section) return INVALID_PARAMETER;
-    SharedSection *s=r->section->section;
+    if (!r || !r->section) return NOT_MAPPED;
     u64 delta=address-r->base;
     if (bytes>r->size-delta) return INVALID_PARAMETER;
-    if (s->protection!=4) return SUCCESS;
     u64 begin=FLOOR(delta);
     u64 end=bytes?ROUND(delta+bytes,PAGE):r->size;
-    for (u64 pos=begin;pos<end;pos+=PAGE) {
-        u64 filepos=r->offset+pos;
-        size_t n=MIN(PAGE,s->size-filepos);
-        if (write_regular(s->file->node,filepos,phys(s->pages[filepos/PAGE]),n)!=(i64)n) return DENIED;
-    }
-    return SUCCESS;
+    if (flushed) *flushed=end-begin;
+    return write_view(current,r,begin,end);
+}
+static u32 flush_memory(u64 *a) {
+    if (a[0]!=UINT64_MAX) return INVALID_HANDLE;
+    u64 address,size,flushed=0;
+    if (!copyin(&address,a[1],8) || !copyin(&size,a[2],8) || !vm_check(current->vm,a[1],8,RW) ||
+        !vm_check(current->vm,a[2],8,RW) || !vm_check(current->vm,a[3],sizeof(IoStatus),RW)) return FAULT;
+    u32 rc=flush_section(address,size,&flushed);
+    IoStatus io={rc,rc?0:flushed};
+    address=FLOOR(address);
+    if (!rc && (!copyout(a[1],&address,8) || !copyout(a[2],&flushed,8))) return FAULT;
+    return copyout(a[3],&io,sizeof(io))?rc:FAULT;
 }
 typedef struct { u64 key,ptr,bytes; } Packet;
 typedef struct { unsigned first,count; Packet data[64]; } Port;
@@ -1047,7 +1161,11 @@ static u32 dispatch(u32 nr, u64 *a) {
     }
     case SfDirectory: return directory(a);
     case SfSection: return section(a);
-    case SfFlushSection: return flush_section(a);
+    case SfFlushSection: return flush_section(a[0],a[1],NULL);
+    case NtCreateSection: case NtOpenSection: return section_handle(a,nr==NtCreateSection);
+    case NtQuerySection: return query_section(a);
+    case NtMapViewOfSection: return map_view(a);
+    case NtFlushVirtualMemory: return flush_memory(a);
     case NtUnmapViewOfSection: return unmap_section(a);
     case SfPort: return port(a);
     case SfWaitAddress: return address_wait(a);
@@ -1178,11 +1296,11 @@ void nt_call(Frame *f) {
         if (current->state!=IO_WAIT) current->io_deadline=0;
         return;
     case SfModule: f->rax=pe_module(a[0],a[1],a[2],a[3]); return;
-    case NtDeviceIoControlFile: extra=6; break;
-    case NtDuplicateObject: extra=3; break;
+    case NtDeviceIoControlFile: case NtMapViewOfSection: extra=6; break;
+    case NtDuplicateObject: case NtCreateSection: extra=3; break;
     case NtCreateSemaphore: case NtCreateEvent: case NtWaitForMultipleObjects: extra=1; break;
     case SfSection: extra=2; break;
-    case NtQueryInformationFile: case NtSetInformationFile: extra=1; break;
+    case NtQueryInformationFile: case NtSetInformationFile: case NtQuerySection: extra=1; break;
     case NtCreateFile: case NtCreateThreadEx: extra = 7; break;
     case NtReadFile: case NtWriteFile: extra = 5; break;
     case NtCreateKey: extra = 3; break;
