@@ -1,4 +1,4 @@
-"""Run Ubuntu apt/dpkg in Mây OS on a disposable persistent volume."""
+"""Run Ubuntu apt/dpkg in SFOS on a disposable persistent volume."""
 from pathlib import Path
 import shlex
 import subprocess
@@ -30,14 +30,14 @@ def verify(text, expected):
 log.write_text('')
 with tempfile.TemporaryDirectory(dir='build') as tmp:
     work = Path(tmp)
-    make = ['make', '-s', '--no-print-directory', 'may', f'MAY_DIR={work}', f'MAY_FS={source}']
+    make = ['make', '-s', '--no-print-directory', 'sfos', f'SFOS_DIR={work}', f'SFOS_FS={source}']
     fsck = ['e2fsck', '-fn', work/'rootfs.ext4']
     script = ('cat /etc/os-release; date -u; test ! -e /usr/bin/hello; '
               'apt update; apt install -y hello bc file; hello; file /usr/bin/hello; echo 6*7 | bc')
     command = shlex.join(['/bin/sh', '-ec', script])
     run([*make, f'CMD={command}', 'OPTIONS='], 480)
     verify(log.read_text(errors='replace'),
-           ['ID=may', 'noble InRelease', 'noble-updates InRelease', 'noble-security InRelease',
+           ['ID=sfos', 'noble InRelease', 'noble-updates InRelease', 'noble-security InRelease',
             '/usr/bin/gpgv ', 'Setting up hello ', 'Setting up bc ', 'Setting up file ',
             'Hello, world!', '/usr/bin/hello: ELF 64-bit', '\n42\n'])
     run(fsck, 60)
@@ -45,7 +45,7 @@ with tempfile.TemporaryDirectory(dir='build') as tmp:
     # Rebuild the boot disk with the normal init and use its interactive shell.
     tty = Serial(['timeout', '-k', '5', '480', *make], work/'reboot.log')
     try:
-        verify(tty.expect('may# ', 30), ['May OS 1', 'external root mounted on /'])
+        verify(tty.expect('sfos# ', 30), ['SFOS 1', 'external root mounted on /'])
         for line, expected in [
             ('dpkg -s hello bc file | grep ^Status', ['Status: install ok installed\n'*3]),
             ('hello && file /usr/bin/hello && echo 7*8 | bc', ['Hello, world!', '/usr/bin/hello: ELF 64-bit', '\n56\n']),
@@ -55,7 +55,7 @@ with tempfile.TemporaryDirectory(dir='build') as tmp:
             ('dpkg --audit > /tmp/audit && test ! -s /tmp/audit', [])
         ]:
             tty.send(line+' && echo ok\n')
-            verify(tty.expect('may# ', 220).partition('\n')[2], [*expected, 'ok\n'])
+            verify(tty.expect('sfos# ', 220).partition('\n')[2], [*expected, 'ok\n'])
         tty.send('exit\n')
         tty.expect(r'\[init\] status=0 .*\n')
         if tty.guest.wait(timeout=5): raise SystemExit('Reboot failed')

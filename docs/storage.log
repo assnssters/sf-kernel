@@ -18,7 +18,7 @@ sfsh$ storage write
 [pass] flock hardlink dup release, statfs and prctl
 [pass] persistent write and sync
 sfsh$ exit
-[init] status=0 ticks=22 timer switches=0
+[init] status=0 ticks=29 timer switches=0
 ext2 read
 SF kernel x86_64
 [cpu] long mode GDT/TSS IDT syscall PIT=100Hz
@@ -36,7 +36,7 @@ sfsh$ storage read
 [exec] ELF64 /bin/storage pid=2 ring=3 entry=0x40203d
 [pass] 65536 bytes metadata links after reboot
 sfsh$ exit
-[init] status=0 ticks=13 timer switches=2
+[init] status=0 ticks=10 timer switches=2
 e2fsck 1.47.2 (1-Jan-2025)
 Pass 1: Checking inodes, blocks, and sizes
 Pass 2: Checking directory structure
@@ -82,7 +82,7 @@ sfsh$ storage read
 [exec] ELF64 /bin/storage pid=2 ring=3 entry=0x40203d
 [pass] 65536 bytes metadata links after reboot
 sfsh$ exit
-[init] status=0 ticks=12 timer switches=2
+[init] status=0 ticks=8 timer switches=0
 e2fsck 1.47.2 (1-Jan-2025)
 Pass 1: Checking inodes, blocks, and sizes
 Pass 2: Checking directory structure
@@ -110,7 +110,7 @@ sfsh$ storage write
 [pass] flock hardlink dup release, statfs and prctl
 [pass] persistent write and sync
 sfsh$ exit
-[init] status=0 ticks=23 timer switches=1
+[init] status=0 ticks=53 timer switches=3
 ext4 read
 SF kernel x86_64
 [cpu] long mode GDT/TSS IDT syscall PIT=100Hz
@@ -128,7 +128,7 @@ sfsh$ storage read
 [exec] ELF64 /bin/storage pid=2 ring=3 entry=0x40203d
 [pass] 65536 bytes metadata links after reboot
 sfsh$ exit
-[init] status=0 ticks=8 timer switches=0
+[init] status=0 ticks=12 timer switches=2
 e2fsck 1.47.2 (1-Jan-2025)
 Pass 1: Checking inodes, blocks, and sizes
 Pass 2: Checking directory structure

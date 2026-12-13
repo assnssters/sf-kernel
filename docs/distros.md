@@ -37,9 +37,9 @@ make -s -j8 test-sigsys
 | Arch | `/usr/lib/ld-linux-x86-64.so.2` |
 | Fedora | `/usr/lib64/ld-linux-x86-64.so.2` |
 
-## Cài gói Ubuntu trên Mây OS
+## Cài gói Ubuntu trên SFOS
 
-[Mây OS](https://github.com/assnssters/may-os) dùng Ubuntu Base 24.04.4 LTS và có cấu hình APT riêng. `make test-apt` chạy trong QEMU với SF Kernel, RAM 896 MiB và một volume ext4 ghi được. [Log APT](apt.log) ghi hai lần boot, cài `hello`, `bc`, `file` cùng các phụ thuộc và kiểm tra lại sau khi khởi động. [Ảnh VGA](may.png) cho thấy kết quả cài gói tại dấu nhắc `may#`. [Thử nghiệm bổ sung](apt-tools.log) cài `curl`, `wget`, `nano` và tải cùng tệp qua hai chương trình HTTP.
+[SFOS](https://github.com/assnssters/sfos) dùng Ubuntu Base 24.04.4 LTS và có cấu hình APT riêng. `make test-apt` chạy trong QEMU với SF Kernel, RAM 896 MiB và một volume ext4 ghi được. [Log APT](https://github.com/assnssters/sfos/blob/v1.1.0/docs/apt.log) ghi hai lần boot, cài `hello`, `bc`, `file` cùng các phụ thuộc và kiểm tra lại sau khi khởi động. [Ảnh VGA](https://github.com/assnssters/sfos/blob/v1.1.0/docs/sfos.png) cho thấy kết quả cài gói tại dấu nhắc `sfos#`. [Thử nghiệm bổ sung](https://github.com/assnssters/sfos/blob/v1.1.0/docs/apt-tools.log) cài `curl`, `wget`, `nano` và tải cùng tệp qua hai chương trình HTTP.
 
 ## Các thử nghiệm dùng Alpine ngoài ma trận
 

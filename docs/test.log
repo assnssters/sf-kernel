@@ -48,7 +48,7 @@ MinGW WinMain received 'exec' and displayed MessageBoxA
 [pass] user32 MessageBoxA framebuffer
 [pass] Windows to Linux shared VFS
 ALL TESTS PASSED
-[init] status=0 ticks=94 timer switches=68
+[init] status=0 ticks=99 timer switches=62
 QEMU verified 37 checkpoints
 SF kernel x86_64
 [cpu] long mode GDT/TSS IDT syscall PIT=100Hz
@@ -108,7 +108,7 @@ sfsh$ cat
 ^C
 sfsh$ echo $?
 130
-sfsh$ [init] status=0 ticks=72 timer switches=33
+sfsh$ [init] status=0 ticks=76 timer switches=34
 Shell verified 16 checkpoints
 PS/2 keyboard and VGA verified 2 checkpoints
 QEMU VGA 640x480 captured to build/sfsh.png
@@ -131,7 +131,7 @@ sfsh$ storage write
 [pass] flock hardlink dup release, statfs and prctl
 [pass] persistent write and sync
 sfsh$ exit
-[init] status=0 ticks=22 timer switches=0
+[init] status=0 ticks=29 timer switches=0
 SF kernel x86_64
 [cpu] long mode GDT/TSS IDT syscall PIT=100Hz
 [mm] E820 free pages=32224
@@ -148,7 +148,7 @@ sfsh$ storage read
 [exec] ELF64 /bin/storage pid=2 ring=3 entry=0x40203d
 [pass] 65536 bytes metadata links after reboot
 sfsh$ exit
-[init] status=0 ticks=13 timer switches=2
+[init] status=0 ticks=10 timer switches=2
 e2fsck 1.47.2 (1-Jan-2025)
 Pass 1: Checking inodes, blocks, and sizes
 Pass 2: Checking directory structure
@@ -193,7 +193,7 @@ sfsh$ storage read
 [exec] ELF64 /bin/storage pid=2 ring=3 entry=0x40203d
 [pass] 65536 bytes metadata links after reboot
 sfsh$ exit
-[init] status=0 ticks=12 timer switches=2
+[init] status=0 ticks=8 timer switches=0
 e2fsck 1.47.2 (1-Jan-2025)
 Pass 1: Checking inodes, blocks, and sizes
 Pass 2: Checking directory structure
@@ -221,7 +221,7 @@ sfsh$ storage write
 [pass] flock hardlink dup release, statfs and prctl
 [pass] persistent write and sync
 sfsh$ exit
-[init] status=0 ticks=23 timer switches=1
+[init] status=0 ticks=53 timer switches=3
 SF kernel x86_64
 [cpu] long mode GDT/TSS IDT syscall PIT=100Hz
 [mm] E820 free pages=32221
@@ -238,7 +238,7 @@ sfsh$ storage read
 [exec] ELF64 /bin/storage pid=2 ring=3 entry=0x40203d
 [pass] 65536 bytes metadata links after reboot
 sfsh$ exit
-[init] status=0 ticks=8 timer switches=0
+[init] status=0 ticks=12 timer switches=2
 e2fsck 1.47.2 (1-Jan-2025)
 Pass 1: Checking inodes, blocks, and sizes
 Pass 2: Checking directory structure
@@ -266,7 +266,7 @@ Docker export verified 3 checkpoints
 [pass] qemu arch: uname, os-release, ls, .--.                  Pacman v7.1.0 - libalpm v16.0.1
 [pass] qemu fedora: uname, os-release, ls, dnf5 version 5.2.17.0
 qemu distro matrix verified 24 checkpoints
-127.0.0.1 - - [13/Dec/2026 20:50:55] "GET /probe HTTP/1.1" 200 -
+127.0.0.1 - - [13/Dec/2026 21:05:39] "GET /probe HTTP/1.1" 200 -
 SF kernel x86_64
 [cpu] long mode GDT/TSS IDT syscall PIT=100Hz
 [mm] E820 free pages=97757
@@ -290,8 +290,8 @@ nameserver 10.0.2.3
 [pass] TCP bind listen connect accept4 getpeername poll FIN
 [elf] PT_INTERP /lib/ld-musl-x86_64.so.1
 [exec] ELF64 /bin/busybox pid=4 ring=3 entry=0x7f000006a9d5
-Server:		10.0.2.2:55007
-Address:	10.0.2.2:55007
+Server:		10.0.2.2:43073
+Address:	10.0.2.2:43073
 
 Non-authoritative answer:
 Name:	probe.sf.test
@@ -307,13 +307,13 @@ PING 10.0.2.2 (10.0.2.2): 56 data bytes
 round-trip min/avg/max = 10.000/10.000/10.000 ms
 [elf] PT_INTERP /lib/ld-musl-x86_64.so.1
 [exec] ELF64 /bin/busybox pid=1 ring=3 entry=0x7f000006a9d5
-Connecting to 10.0.2.2:46087 (10.0.2.2:46087)
+Connecting to 10.0.2.2:35113 (10.0.2.2:35113)
 writing to stdout
-SF over HTTP 8e2d5c3c01b2ab83f97d77aa
+SF over HTTP 688af59079bf2ca7cc521c7d
 
 -                    100% |********************************|    38  0:00:00 ETA
 written to stdout
-[init] status=0 ticks=35 timer switches=8
+[init] status=0 ticks=40 timer switches=8
 Network verified 8 checkpoints
 [pass] ptrace uid=65534 busybox: uname, os-release, ls, BusyBox v1.37.0 (Ubuntu 1:1.37.0-7ubuntu1) multi-call binary.
 [pass] ptrace uid=65534 alpine: uname, os-release, ls, apk-tools 2.14.6, compiled for x86_64.
@@ -333,7 +333,7 @@ sigsys distro matrix verified 24 checkpoints
 [pass] ptrace bind cwd symlink shebang pipe descendants exit status
 [pass] ptrace default binds and guest /proc/self/exe
 [pass] ptrace foreign ELF rejected
-127.0.0.1 - - [13/Dec/2026 20:51:19] "GET /probe HTTP/1.1" 200 -
+127.0.0.1 - - [13/Dec/2026 21:06:11] "GET /probe HTTP/1.1" 200 -
 [pass] ptrace unprivileged tar root and BusyBox wget via host TCP
 [pass] ptrace lwext4 save, reopen, read and unlink
 [pass] ptrace hard link to existing inode and retargeted symlink survive reopen
@@ -342,7 +342,7 @@ sigsys distro matrix verified 24 checkpoints
 [pass] sigsys bind cwd symlink shebang pipe descendants exit status
 [pass] sigsys default binds and guest /proc/self/exe
 [pass] sigsys foreign ELF rejected
-127.0.0.1 - - [13/Dec/2026 20:51:21] "GET /probe HTTP/1.1" 200 -
+127.0.0.1 - - [13/Dec/2026 21:06:13] "GET /probe HTTP/1.1" 200 -
 [pass] sigsys unprivileged tar root and BusyBox wget via host TCP
 [pass] sigsys lwext4 save, reopen, read and unlink
 [pass] sigsys hard link to existing inode and retargeted symlink survive reopen
@@ -367,14 +367,14 @@ SF kernel x86_64
 [exec] ELF64 /bin/busybox pid=2 ring=3 entry=0x7f000006a9d5
 [elf] PT_INTERP /lib/ld-musl-x86_64.so.1
 [exec] ELF64 /bin/busybox pid=3 ring=3 entry=0x7f000006a9d5
-0ec7e1556e5d94de5bade424
-/ # [6necho 09ccbf5b554b52ec92215e57 >>/root/latest && rm /root/check && sync
+1e2b36976b69f50a2e9190a9
+/ # [6necho d2824a10f5f661029b2e4e80 >>/root/latest && rm /root/check && sync
 [elf] PT_INTERP /lib/ld-musl-x86_64.so.1
 [exec] ELF64 /bin/busybox pid=4 ring=3 entry=0x7f000006a9d5
 [elf] PT_INTERP /lib/ld-musl-x86_64.so.1
 [exec] ELF64 /bin/busybox pid=5 ring=3 entry=0x7f000006a9d5
 / # [6nexit
-[init] status=0 ticks=47 timer switches=10
+[init] status=0 ticks=41 timer switches=8
 [pass] native ptrace to QEMU, automatic shell and shebang
 [pass] QEMU to native SIGSYS, append via symlink and unlink
 [pass] shared ext4 e2fsck -fn clean
