@@ -75,6 +75,7 @@ static void dns_done(const char *name,const ip_addr_t *address,void *arg) {
     if (address) task->dns_address=address->addr;
 }
 i64 net_resolve(u64 src,u64 out) {
+    if (!permitted(NETWORK)) return -E_ACCES;
     char name[256];
     if (!userstr(name,sizeof(name),src) || !vm_check(current->vm,out,4,RW)) return -E_FAULT;
     size_t len=strlen(name);
@@ -243,6 +244,7 @@ unsigned socket_events(Object *o) {
 }
 i64 socket_io(Object *o,u64 buf,size_t n,bool write,int flags,u64 addr,u64 len) {
     Socket *s=o->private;
+    if (s->type!=LOCAL && (!permitted(NETWORK) || (s->raw && !permitted(RAW_SOCKET)))) return -E_ACCES;
     unsigned nonblock=(flags&64)?2048:o->flags;
     if (!write && (flags&0x2000)) return -E_AGAIN; /* no queued ICMP errors */
     if (!n) return 0;
@@ -292,6 +294,7 @@ i64 socket_call(Frame *f) {
     if (nr==41) {
         if (a!=2) return -97;
         int type=b&15;
+        if (!permitted(NETWORK) || (type==RAW && !permitted(RAW_SOCKET))) return -E_ACCES;
         if ((type!=STREAM && type!=DGRAM && type!=RAW) || (type==RAW && (!c || c>254)) ||
             (type==STREAM && c && c!=6) || (type==DGRAM && c && c!=17)) return -93;
         return create_socket(type,b,c);
@@ -307,6 +310,7 @@ i64 socket_call(Frame *f) {
     Object *o=object(a,SOCK_OBJ); if (!o) return -E_BADF;
     Socket *s=o->private;
     if (nr==44 || nr==45) return socket_io(o,b,c,nr==44,d,e,g);
+    if (s->type!=LOCAL && (!permitted(NETWORK) || (s->raw && !permitted(RAW_SOCKET)))) return -E_ACCES;
     if (nr==46 || nr==47) {
         struct { u64 name,namelen,iov,count,control,clen,flags; } msg;
         if (!copyin(&msg,b,sizeof(msg)) || msg.count>1024) return -E_FAULT;

@@ -196,6 +196,7 @@ int task_clone(u64 flags, u64 stack, u64 ptid, u64 ctid, u64 tls) {
     t->pgid=current->pgid; t->sid=current->sid;
     t->tty=current->tty;
     t->umask=current->umask;
+    t->denied=current->denied;
     t->cmdlen=current->cmdlen; memcpy(t->cmdline,current->cmdline,t->cmdlen);
     strcopy(t->cwd,PATH_MAX,current->cwd);
     if (flags & CLONE_THREAD) { t->pid = current->pid; t->ppid = current->ppid; }
@@ -248,6 +249,7 @@ int nt_spawn(const char *path,const char *cwd,const Args *args,Object **stdio,bo
     if (!t) return -E_AGAIN;
     t->ppid=parent->pid; t->pgid=parent->pgid; t->sid=parent->sid;
     t->tty=parent->tty;
+    t->denied=parent->denied;
     t->nt_child=true; t->suspended=suspended; t->umask=parent->umask;
     strcopy(t->cwd,PATH_MAX,cwd);
     t->files=files_create(NULL);

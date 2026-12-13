@@ -31,6 +31,7 @@ static void unlink_tmp(Node *n) {
     if (!n->opens) { kfree((void *)n->data); n->data=NULL; }
 }
 int vfs_mount(const char *path,const char *type) {
+    if (!permitted(MOUNT_FS)) return -E_ACCES;
     if (!equal(type,"tmpfs")) return -E_INVAL;
     Node *dir=lookup(path,false);
     if (!dir || dir->kind!=DIRECTORY) return -E_NOTDIR;
@@ -46,6 +47,7 @@ int vfs_mount(const char *path,const char *type) {
     return -E_NOMEM;
 }
 int vfs_unmount(const char *path) {
+    if (!permitted(MOUNT_FS)) return -E_ACCES;
     unsigned id=tmp_mount(path);
     if (id<=1 || !equal(path,mounts[id-1]->path)) return -E_INVAL;
     for (unsigned i=0;i<COUNT(mounts);i++) if (mounts[i] && below(mounts[i]->path,path)) return -E_BUSY;
@@ -342,7 +344,7 @@ static int tmp_reserve(Node *n,u64 end) {
 int vfs_change(enum Mutation op,const char *path,const char *dst,u64 a,u64 b) {
     unsigned id=tmp_mount(path);
     if (dst && op!=SYM && tmp_mount(dst)!=id) return -E_XDEV;
-    if (!id) return volume_change(op,path,dst,a,b);
+    if (!id) return permitted(DISK_WRITE)?volume_change(op,path,dst,a,b):-E_ACCES;
     Node *n=lookup(path,false);
     if (op==CREATE_FILE || op==MKDIR || op==SYM) {
         if (n) return -E_EXIST;
@@ -574,6 +576,7 @@ int open_file(const char *path, unsigned flags, bool fold) {
         node=lookup(path,false);
     }
     if (!node) return -E_NOENT;
+    if (node->disk && (flags&(3|512)) && !permitted(DISK_WRITE)) return -E_ACCES;
     if ((flags & 65536) && node->kind != DIRECTORY) return -E_NOTDIR;
     if ((flags & 3) && node->kind==DIRECTORY) return -E_ISDIR;
     if ((flags & 3) && !(node->mode & 0222) && !node->disk) return -E_ROFS;
@@ -697,7 +700,7 @@ i64 file_read(int fd, u64 dst, size_t n, u64 *offset) {
 }
 i64 write_regular(Node *node,u64 pos,const void *src,size_t n) {
     if (!n) return 0;
-    if (node->disk) return volume_write(node,pos,src,n);
+    if (node->disk) return permitted(DISK_WRITE)?volume_write(node,pos,src,n):-E_ACCES;
     if (node->kind!=TMPFILE) return -E_ROFS;
     if (pos>TMP_MAX || n>TMP_MAX-pos) return -E_FBIG;
     int rc=tmp_reserve(node,pos+n); if (rc) return rc;

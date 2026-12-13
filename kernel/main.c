@@ -27,6 +27,7 @@ void kernel_main(void) {
     check_memory();
     video_init();
     vfs_init();
+    policy_init();
     net_init();
     run_init();
 }

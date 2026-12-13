@@ -253,6 +253,7 @@ static u32 protect_memory(u64 *a) {
         if (addr<r->base || addr+size>r->base+r->size) return INVALID_PARAMETER;
         if (a[3]!=1 && a[3]!=2 && !(a[3]==4 && r->protection==4)) return DENIED;
     }
+    if (!policy_memory(vm_permissions(a[3]))) return DENIED;
     if (!vm_protect(vm,addr,size,vm_permissions(a[3]))) return INVALID_PARAMETER;
     u32 prev = protection(old);
     return copyout(a[4],&prev,4) ? SUCCESS : FAULT;
@@ -266,6 +267,7 @@ static u32 virtual_memory(u64 *a, bool allocate) {
     if (size > 64*1024*1024 || addr % PAGE) return INVALID_PARAMETER;
     size = ROUND(size,PAGE);
     if (allocate) {
+        if (!policy_memory(vm_permissions(a[5]))) return DENIED;
         if (!size || !(a[4] & 0x3000)) return INVALID_PARAMETER;
         unsigned i = 0;
         while (i < COUNT(vm->regions) && vm->regions[i].base) ++i;
@@ -294,6 +296,7 @@ static Value values[64];
 static unsigned value_count;
 
 static u32 key_open(u64 *a, bool create) {
+    if (create && !permitted(REGISTRY_WRITE)) return DENIED;
     Attributes attr;
     char path[PATH_MAX];
     if (!copyin(&attr,a[2],sizeof(attr)) || !nt_unicode(attr.name,path,sizeof(path))) return INVALID_PARAMETER;
@@ -325,6 +328,7 @@ static u32 key_open(u64 *a, bool create) {
     return publish(install(KEY_OBJ,parent),a[0]);
 }
 static u32 key_value(u64 *a, bool set) {
+    if (set && !permitted(REGISTRY_WRITE)) return DENIED;
     Object *key = object(slot(a[0]),KEY_OBJ);
     if (!key) return INVALID_HANDLE;
     char name[64];
@@ -607,6 +611,7 @@ static u32 section(u64 *a) {
         if (protection!=2 && protection!=4) return INVALID_PARAMETER;
         if (file->node->kind!=REGULAR && file->node->kind!=TMPFILE) return INVALID_PARAMETER;
         if ((file->flags&3)==1 || (protection==4 && (file->flags&3)!=2)) return DENIED;
+        if (protection==4 && file->node->disk && !permitted(DISK_WRITE)) return DENIED;
         if (!vm_check(current->vm,a[3],8,RW)) return FAULT;
         u64 size=a[2]?a[2]:file->node->size;
         if (!size || size>128*1024*1024) return INVALID_PARAMETER;

@@ -145,6 +145,7 @@ static i64 mmap(u64 addr, u64 len, int prot, int flags, int fd, u64 off) {
     bool shared=(flags&15)==1;
     if (!len || len>MAP_LIMIT || off%PAGE || (!shared && (flags&15)!=2)) return -E_INVAL;
     if (shared && ((prot&2) || (flags&32))) return -E_OPNOTSUPP;
+    if (!policy_memory(permissions(prot))) return -E_ACCES;
     Vm *vm = current->vm;
     bool fixed = flags & 0x100010;
     if (fixed && (!addr || addr % PAGE)) return -E_INVAL;
@@ -295,7 +296,9 @@ static i64 dispatch(Frame *f) {
     case 5: return stat_fd(a,b);
     case 8: return seek(a,b,c);
     case 9: return mmap(a,b,c,d,e,g);
-    case 10: return !(a % PAGE) && vm_protect(vm,a,b,permissions(c)) ? 0 : -E_INVAL;
+    case 10:
+        if (!policy_memory(permissions(c))) return -E_ACCES;
+        return !(a % PAGE) && vm_protect(vm,a,b,permissions(c)) ? 0 : -E_INVAL;
     case 11:
         if (a % PAGE || !b || b > MAP_LIMIT) return -E_INVAL;
         vm_unmap(vm,a,b); return 0;

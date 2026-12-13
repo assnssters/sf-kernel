@@ -105,6 +105,11 @@ enum { E_PERM=1, E_NOENT=2, E_SRCH=3, E_INTR=4, E_IO=5, E_2BIG=7, E_NOEXEC=8, E_
 
 #define PATH_MAX 192
 #define MAX_FD 32
+enum Permission { DISK_WRITE, NETWORK, RAW_SOCKET, WRITE_EXEC, MOUNT_FS, REGISTRY_WRITE, PERMISSION_COUNT };
+void policy_init(void);
+bool permitted(enum Permission);
+unsigned policy_exec(const char *);
+bool policy_memory(u64);
 enum NodeKind { REGULAR, DIRECTORY, CONSOLE, ZERO, NULLDEV, PROC, FREE_PAGES, TMPFILE, RANDOM, PROCS, MOUNTS, SYMLINK, CMDLINE, MAPS, MEMINFO };
 typedef struct Node {
     char path[PATH_MAX];
@@ -243,6 +248,7 @@ typedef struct task_struct {
     char cwd[PATH_MAX];
     char cmdline[1024];
     unsigned cmdlen,umask;
+    unsigned denied;
     u64 robust,io_deadline,alarm;
     int pgid, sid;
     u8 tty;

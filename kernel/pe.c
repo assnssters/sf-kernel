@@ -250,7 +250,7 @@ static Module *map_image(Loader *l, Node *file, enum ImageType type) {
         u32 len = s->size > s->raw ? s->size : s->raw;
         if (!len) continue;
         u64 flags = (s->flags & 0x80000000 ? RW : 0) | (s->flags & 0x20000000 ? 0 : NX);
-        if (s->rva % PAGE || !inside(m,s->rva,len) || s->offset > file->size || s->raw > file->size-s->offset ||
+        if (!policy_memory(flags) || s->rva % PAGE || !inside(m,s->rva,len) || s->offset > file->size || s->raw > file->size-s->offset ||
             !vm_put(l->vm,m->base+s->rva,file->data+s->offset,s->raw) ||
             !vm_protect(l->vm,m->base+s->rva,len,flags)) return NULL;
     }

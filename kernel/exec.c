@@ -65,7 +65,7 @@ static bool map_elf(Node *file, Vm *vm, u64 dynbase, struct ElfInfo *info) {
             p->memsz > 64*1024*1024 || p->va >= USER_TOP || p->va % PAGE != p->offset % PAGE) return false;
         u64 base = bias + p->va;
         u64 flags = (p->flags & 2 ? RW : 0) | (p->flags & 1 ? 0 : NX);
-        if (!vm_map(vm, base, p->memsz, flags) ||
+        if (!policy_memory(flags) || !vm_map(vm, base, p->memsz, flags) ||
             !vm_put(vm, base, file->data + p->offset, p->filesz)) return false;
         if (e->phoff >= p->offset && e->phoff + e->count * e->entsize <= p->offset + p->filesz)
             phdr = base + e->phoff - p->offset;
@@ -95,6 +95,7 @@ static int load_image(const char *path, const Args *args,int depth) {
     Node *file = lookup(path, false);
     if (!file) return -E_NOENT;
     if (!node_load(file) || !(file->mode & 0111)) return -E_ACCES;
+    unsigned saved=current->denied;
     if (file->size>2 && !memcmp(file->data,"#!",2)) {
         if (depth>=4) return -40;
         char line[256],interp[PATH_MAX]; unsigned n=0;
@@ -119,15 +120,20 @@ static int load_image(const char *path, const Args *args,int depth) {
         if (*p) strcopy(next->argv[next->argc++],ARG_SIZE,p);
         strcopy(next->argv[next->argc++],ARG_SIZE,path);
         for (int i=1;i<args->argc;i++) strcopy(next->argv[next->argc++],ARG_SIZE,args->argv[i]);
-        rc=load_image(interp,next,depth+1); kfree(next); return rc;
+        current->denied=policy_exec(file->path);
+        rc=load_image(interp,next,depth+1);
+        if (rc) current->denied=saved;
+        kfree(next); return rc;
     }
     if (current->pid != current->tid || (current->vm && current->vm->refs > 1)) return -E_AGAIN;
     Image img = {.vm = vm_create()};
     if (!img.vm) return -E_NOMEM;
     bool pe = file->size >= 2 && !memcmp(file->data, "MZ", 2);
+    current->denied=policy_exec(file->path);
     if (!vm_map(img.vm, STACK_TOP - STACK_SIZE, STACK_SIZE, RW | NX) ||
         !(pe ? load_pe(file, &img, args) : load_elf(file, &img, args))) {
         vm_release(img.vm);
+        current->denied=saved;
         return -E_NOEXEC;
     }
     for (int i = 0; i < MAX_FD; ++i)

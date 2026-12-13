@@ -58,6 +58,7 @@ endif
 	$(MAKE) -s test-distros
 	$(MAKE) -s test-net
 	$(MAKE) -s test-winsock
+	$(MAKE) -s test-policy
 	$(MAKE) -s test-ptrace
 	$(MAKE) -s test-sigsys
 	$(MAKE) -s test-native
@@ -163,7 +164,12 @@ test-interop: sfrun $(DISK_INPUTS)
 	python3 tools/interop.py
 test-net: build/nettest $(DISK_INPUTS)
 	python3 tools/nettest.py
-.PHONY: test-tls test-winsock
+.PHONY: test-tls test-winsock test-policy
+test-policy: build/policy build/win/policy.exe $(DISK_INPUTS) $(WINLIBS) build/sfinit
+	python3 tools/policy_test.py
+build/policy: tests/policy.c
+	@mkdir -p $(@D)
+	musl-gcc $(ELFFLAGS) $< -o $@
 test-winsock: build/win/winsock.exe $(DISK_INPUTS) $(WINLIBS) build/sfinit
 	python3 tools/nettest.py --winsock
 test-tls: build/busybox $(DISK_INPUTS) $(WINLIBS) build/sfinit
@@ -268,6 +274,9 @@ WIN_TARGET := -Os -s -Wall -Wextra -Werror -D_WIN32_WINNT=0x0a00 -Wl,--no-insert
 build/win/winsock.exe: tests/winsock.c
 	@mkdir -p $(@D)
 	$(WINCC) $(WIN_TARGET) $< -o $@ -lws2_32 -liphlpapi
+build/win/policy.exe: tests/policy.c
+	@mkdir -p $(@D)
+	$(WINCC) $(WIN_TARGET) $< -o $@ -lws2_32 -ladvapi32
 build/win/win10.exe: tests/win10.c
 	@mkdir -p $(@D)
 	$(WINCC) $(WIN_TARGET) -DNTDDI_VERSION=0x0A000008 $< -o $@ -lsynchronization

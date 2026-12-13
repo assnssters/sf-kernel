@@ -17,6 +17,7 @@ static int error(int e) {
     case 9: return WSAENOTSOCK;
     case 11: case 115: return WSAEWOULDBLOCK;
     case 12: return WSAENOBUFS;
+    case 13: return WSAEACCES;
     case 14: return WSAEFAULT;
     case 24: return WSAEMFILE;
     case 32: return WSAESHUTDOWN;

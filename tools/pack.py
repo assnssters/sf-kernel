@@ -1,6 +1,7 @@
 """Build a deterministic SVR4 newc archive from a directory."""
 from pathlib import Path
 import argparse
+import json
 from ipaddress import IPv4Address
 import os
 import shlex
@@ -71,6 +72,33 @@ def windows_dirs():
     add(701, 'Windows/Users/root', 0o120777, b'/root')
 
 
+def policy():
+    path=os.environ.get('SF_POLICY')
+    if not path:
+        return
+    permissions=('disk-write','network','raw','wx','mount','registry-write')
+    try:
+        config=json.loads((args.win_base/path).read_text())
+        if set(config)!={'mode','deny'} or config['mode'] not in ('enforce','audit'):
+            raise ValueError('expected mode enforce or audit and deny rules')
+        rules=config['deny']
+        if not isinstance(rules,dict) or not 1<=len(rules)<=256:
+            raise ValueError('expected 1 to 256 executable labels')
+        data=bytearray(b'SF1')
+        data.append(config['mode']=='enforce')
+        for label,deny in rules.items():
+            if label!='*' and (not label.startswith('/') or len(label.encode())>=192 or '\0' in label or
+                               any(part in ('','.','..') for part in label[1:].split('/'))):
+                raise ValueError(f'expected absolute resolved path or *, got {label!r}')
+            if not isinstance(deny,list) or not deny or any(p not in permissions for p in deny):
+                raise ValueError(f'expected permission list using {permissions}')
+            mask=sum(1<<i for i,p in enumerate(permissions) if p in deny)
+            data.extend(struct.pack('<I192s',mask,label.encode()))
+        add(503,'.sfpolicy',0o100444,data)
+    except (ValueError,TypeError,OSError) as error:
+        parser.error(f'SF_POLICY: {error}')
+
+
 if args.external:
     try:
         words=shlex.split(args.cmd)
@@ -92,6 +120,7 @@ if args.external:
         parser.error('CMD exceeds argv limits')
     data=b''.join(w.encode()+b'\0' for w in [args.options,*words])
     add(1,'.sfroot',0o100444,data)
+    policy()
     if os.environ.get('SF_DNS'):
         address,sep,port=os.environ['SF_DNS'].partition(':')
         try:
