@@ -356,7 +356,7 @@ static i64 dispatch(Frame *f) {
         Object *out=object(a,FILE_OBJ);
         if (!out || out->node->kind!=CONSOLE || !(out->flags&3)) return -E_INVAL;
         if (host_stdio) serial_output(out->stream==2?2:1,(const char *)in->node->data+off,count);
-        else for (size_t i=0;i<count;i++) tty_putc(in->node->data[off+i]);
+        else for (size_t i=0;i<count;i++) tty_putc(out->tty,in->node->data[off+i]);
         off+=count;
         if (!c) in->pos=off; else if (!copyout(c,&off,8)) return -E_FAULT;
         return count;

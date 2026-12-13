@@ -1,88 +1,136 @@
 #include "io.h"
 
 /* Linux termios (the kernel layout, without libc's speed fields). */
-static struct { u32 in,out,control,local; u8 line,cc[19]; } term = {
-    0x500,5,0xbf,0x8a3b,0,{3,28,127,21,4,0,1,0,17,19,26,0,18,15,23,22}
-};
-static int foreground=1;
-static u8 queue[4096];
-static unsigned head,ready,editing;
-static bool echo_video;
-static u8 *at(unsigned index) { return &queue[(head+index)%sizeof(queue)]; }
-void tty_putc(char c) {
-    if (host_stdio) serial_output(2,&c,1);
-    else putc(c);
-    if (echo_video) video_char(c);
+typedef struct { u32 in,out,control,local; u8 line,cc[19]; u32 ispeed,ospeed; } Termios;
+typedef struct {
+    Termios term;
+    int foreground;
+    unsigned head,ready,editing;
+    bool video;
+    u8 queue[4096];
+} Terminal;
+static Terminal consoles[TTY_COUNT];
+static unsigned active;
+static Terminal *terminal(unsigned index) {
+    Terminal *t=&consoles[index];
+    if (!t->foreground) {
+        t->foreground=1;
+        t->term=(Termios){0x500,5,0xbf,0x8a3b,0,{3,28,127,21,4,0,1,0,17,19,26,0,18,15,23,22},38400,38400};
+    }
+    return t;
 }
-bool tty_ready(void) { return ready!=0; }
-i64 tty_read(u64 dst,size_t n,unsigned flags) {
+void tty_putc(unsigned index,char c) {
+    if (!index) {
+        if (host_stdio) serial_output(2,&c,1);
+        else putc(c);
+    }
+    if (consoles[index].video) video_char(index,c);
+}
+bool tty_ready(unsigned index) { return consoles[index].ready!=0; }
+i64 tty_read(Object *o,u64 dst,size_t n) {
+    Terminal *t=terminal(o->tty);
     if (!n) return 0;
-    if (!ready) return !(term.local&2) && !term.cc[6] ? 0 : io_wait(flags);
-    if (!vm_check(current->vm,dst,MIN(ready,n),RW)) return -E_FAULT;
+    if (!t->ready) return !(t->term.local&2) && !t->term.cc[6] ? 0 : io_wait(o->flags);
+    if (!vm_check(current->vm,dst,MIN(t->ready,n),RW)) return -E_FAULT;
     size_t len=0;
-    while (len<n && ready) {
-        u8 c=*at(0);
-        head=(head+1)%sizeof(queue); ready--;
-        if ((term.local&2) && c==term.cc[4]) break;
+    while (len<n && t->ready) {
+        u8 c=t->queue[t->head];
+        t->head=(t->head+1)%sizeof(t->queue); t->ready--;
+        if ((t->term.local&2) && c==t->term.cc[4]) break;
         ((u8 *)dst)[len++]=c;
-        if ((term.local&2) && c=='\n') break;
+        if ((t->term.local&2) && c=='\n') break;
     }
     return len;
 }
-static void input(u8 c) {
-    bool echo=term.local&8, canonical=term.local&2;
-    if ((term.in&256) && c=='\r') c='\n';
-    if ((term.local&1) && c==term.cc[0]) {
-        editing=0;
-        if (echo) { tty_putc('^'); tty_putc('C'); tty_putc('\n'); }
-        signal_group(foreground,2);
+static void input(unsigned index,u8 c) {
+    Terminal *t=terminal(index);
+    Termios *term=&t->term;
+    bool echo=term->local&8, canonical=term->local&2;
+    if ((term->in&256) && c=='\r') c='\n';
+    if ((term->local&1) && c==term->cc[0]) {
+        t->editing=0;
+        if (echo) { tty_putc(index,'^'); tty_putc(index,'C'); tty_putc(index,'\n'); }
+        signal_group(t->foreground,2);
         return;
     }
-    if (canonical && (c==term.cc[2] || c==8 || c==term.cc[3])) {
-        while (editing) {
-            editing--;
-            if (echo) { tty_putc('\b'); tty_putc(' '); tty_putc('\b'); }
-            if (c!=term.cc[3]) break;
+    if (canonical && (c==term->cc[2] || c==8 || c==term->cc[3])) {
+        while (t->editing) {
+            t->editing--;
+            if (echo) { tty_putc(index,'\b'); tty_putc(index,' '); tty_putc(index,'\b'); }
+            if (c!=term->cc[3]) break;
         }
         return;
     }
-    if (ready+editing>=sizeof(queue)) return;
-    *at(ready+editing++)=c;
-    if (echo && (!canonical || c!=term.cc[4])) tty_putc(c);
-    if (!canonical || c=='\n' || c==term.cc[4] || ready+editing==sizeof(queue)) {
-        ready+=editing; editing=0;
+    if (t->ready+t->editing>=sizeof(t->queue)) return;
+    t->queue[(t->head+t->ready+t->editing++)%sizeof(t->queue)]=c;
+    if (echo && (!canonical || c!=term->cc[4])) tty_putc(index,c);
+    if (!canonical || c=='\n' || c==term->cc[4] || t->ready+t->editing==sizeof(t->queue)) {
+        t->ready+=t->editing; t->editing=0;
     }
 }
+static void activate(unsigned index) {
+    if (index>=TTY_COUNT || index==active) return;
+    active=index;
+    video_switch(index);
+    logstr("[tty] tty"); number(index+1); putc('\n');
+}
 static void key(u8 code) {
-    static bool shift,ctrl;
+    static bool shift,ctrl,alt,extended;
     static const char plain[]="\0\0331234567890-=\b\tqwertyuiop[]\n\0asdfghjkl;'`\0\\zxcvbnm,./\0*\0 ";
     static const char upper[]="\0\033!@#$%^&*()_+\b\tQWERTYUIOP{}\n\0ASDFGHJKL:\"~\0|ZXCVBNM<>?\0*\0 ";
     unsigned k=code&127;
-    if (k==42 || k==54) shift=code<128;
-    if (k==29) ctrl=code<128;
+    if (code==0xe0) { extended=true; return; }
+    bool ext=extended; extended=false;
+    if (!ext && (k==42 || k==54)) { shift=code<128; return; }
+    if (k==29) { ctrl=code<128; return; }
+    if (k==56) { alt=code<128; return; }
+    if (code>=128) return;
+    if (ctrl && alt && k>=59 && k<59+TTY_COUNT) {
+        ctrl=alt=false;
+        activate(k-59); return;
+    }
+    if (ext) {
+        static const char *seq[84]={[71]="1~",[72]="A",[73]="5~",[75]="D",[77]="C",
+                                    [79]="4~",[80]="B",[81]="6~",[82]="2~",[83]="3~"};
+        if (k<COUNT(seq) && seq[k]) {
+            input(active,27); input(active,'[');
+            for (const char *s=seq[k];*s;s++) input(active,*s);
+        } else if (k==28) input(active,'\n');
+        return;
+    }
     if (code>=sizeof(plain)-1 || !plain[k]) return;
-    input(ctrl ? plain[k]&31 : shift ? upper[k] : plain[k]);
+    if (alt) input(active,27);
+    input(active,ctrl ? plain[k]&31 : shift ? upper[k] : plain[k]);
 }
 void tty_poll(void) {
-    for (unsigned i=0;i<128 && (inb(0x3fd)&1);i++) input(inb(0x3f8));
+    for (unsigned i=0;i<128 && (inb(0x3fd)&1);i++) input(0,inb(0x3f8));
     while (inb(0x64)&1) key(inb(0x60));
 }
 int tty_ioctl(int fd,unsigned request,u64 ptr) {
     Object *o=object(fd,FILE_OBJ);
     if (!o || o->node->kind!=CONSOLE) return -E_NOTTY;
+    Terminal *t=terminal(o->tty);
     u16 size[]={30,80,640,480};
+    size_t len=request>0xffff?sizeof(Termios):offsetof(Termios,ispeed);
     switch (request) {
-    case 0x5401: echo_video=true; return copyout(ptr,&term,sizeof(term))?0:-E_FAULT;
+    case 0x802c542a: case 0x5401: t->video=true; return copyout(ptr,&t->term,len)?0:-E_FAULT;
+    case 0x402c542b: case 0x402c542c: case 0x402c542d:
     case 0x5402: case 0x5403: case 0x5404:
-        if (!copyin(&term,ptr,sizeof(term))) return -E_FAULT;
-        if (request==0x5404) ready=editing=0;
-        if (!(term.local&2)) { ready+=editing; editing=0; }
+        if (!copyin(&t->term,ptr,len)) return -E_FAULT;
+        if (request==0x5404 || request==0x402c542d) t->ready=t->editing=0;
+        if (!(t->term.local&2)) { t->ready+=t->editing; t->editing=0; }
         return 0;
-    case 0x540e: return 0;
-    case 0x540f: return copyout(ptr,&foreground,4)?0:-E_FAULT;
-    case 0x5410: return copyin(&foreground,ptr,4)?0:-E_FAULT;
+    case 0x540e:
+        current->tty=o->tty; t->foreground=current->pgid; t->video=true; return 0;
+    case 0x540f: return copyout(ptr,&t->foreground,4)?0:-E_FAULT;
+    case 0x5410: return copyin(&t->foreground,ptr,4)?0:-E_FAULT;
     case 0x5413: return copyout(ptr,size,sizeof(size))?0:-E_FAULT;
-    case 0x541b: return copyout(ptr,&ready,4)?0:-E_FAULT;
+    case 0x541b: return copyout(ptr,&t->ready,4)?0:-E_FAULT;
+    case 0x5603: {
+        u16 state[]={active+1,0,(1u<<(TTY_COUNT+1))-1};
+        return copyout(ptr,state,sizeof(state))?0:-E_FAULT;
+    }
+    case 0x5606: if (!ptr || ptr>TTY_COUNT) return -E_INVAL; activate(ptr-1); return 0;
     default: return -E_NOTTY;
     }
 }

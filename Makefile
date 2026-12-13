@@ -21,6 +21,9 @@ WINLIBS := $(addprefix $(SYS)/,ntdll.dll kernel32.dll kernelbase.dll user32.dll 
 MUSL_LOADER ?= /lib/ld-musl-x86_64.so.1
 GLIBC_LOADER ?= /lib64/ld-linux-x86-64.so.2
 GLIBC ?= /lib/x86_64-linux-gnu/libc.so.6
+BASH_BIN ?= /bin/bash
+TINFO ?= /lib/x86_64-linux-gnu/libtinfo.so.6
+TERMINFO ?= $(firstword $(wildcard /lib/terminfo/l/linux /usr/share/terminfo/l/linux))
 ROOT := build/root/init build/root/bin/check build/root/bin/native.exe build/root/bin/dynamic \
         build/root/lib/ld-musl-x86_64.so.1 \
         build/root/lib64/ld-linux-x86-64.so.2 build/root/lib/x86_64-linux-gnu/libc.so.6 \
@@ -44,6 +47,7 @@ winapi: $(WINLIBS)
 test: all build/shell.img
 	python3 tools/test.py $(QEMU) -display none
 	$(MAKE) -s test-shell
+	$(MAKE) -s test-bash
 	$(MAKE) -s shell-screenshot
 	$(MAKE) -s test-storage
 	$(MAKE) -s test-formats
@@ -89,23 +93,35 @@ test-sigsys: sfrun
 test-native: sfrun
 	python3 tools/native.py
 
-.PHONY: shell shell-gui shell-screenshot test-shell test-storage
-shell shell-gui shell-screenshot test-shell test-storage: IMAGE = build/shell.img
+.PHONY: shell shell-gui shell-screenshot test-shell test-bash test-storage
+shell shell-gui shell-screenshot test-bash: IMAGE = build/shell.img
+test-shell test-storage: IMAGE = build/sfsh.img
 shell-screenshot: build/shell.img
 	python3 tools/screenshot.py --shell $(MACHINE)
-test-storage: build/shell.img
+test-storage: build/sfsh.img
 	python3 tools/storage.py $(QEMU) -display none
 shell-gui: build/shell.img
 	$(MACHINE) $(CONSOLE)
 shell: build/shell.img
 	python3 tools/run.py $(QEMU) -display none
-test-shell: build/shell.img
+test-shell: build/sfsh.img
 	python3 tools/serial.py $(QEMU) -display none
+test-bash: build/shell.img
+	python3 tools/bash_test.py $(QEMU) -display none
 build/sfsh: user/sfsh.c
 	@mkdir -p $(@D)
 	musl-gcc $(ELFFLAGS) $< -o $@
-build/shell.img: build/sfsh $(ROOT) tools/pack.py
-	python3 tools/pack.py build/root build/shell.cpio --shell $<
+build/sfsh.img: build/sfsh $(ROOT) tools/pack.py
+	python3 tools/pack.py build/root build/sfsh.cpio --shell $<
+	python3 tools/disk.py build/boot.bin build/kernel.bin build/sfsh.cpio $@
+build/sfinit: user/init.c
+	@mkdir -p $(@D)
+	musl-gcc $(ELFFLAGS) $< -o $@
+build/busybox: tools/distros.py
+	@mkdir -p $(@D)
+	PYTHONPATH=tools python3 -c 'from distros import source; import shutil; shutil.copyfile(source("busybox")/"bin/busybox", "$@")'
+build/shell.img: build/sfinit build/busybox $(BASH_BIN) $(TINFO) $(TERMINFO) $(ROOT) tools/pack.py
+	python3 tools/pack.py build/root build/shell.cpio --shell $< --bash $(BASH_BIN) $(TINFO) $(TERMINFO) build/busybox
 	python3 tools/disk.py build/boot.bin build/kernel.bin build/shell.cpio $@
 
 build/$(IP)/%.o: $(IP)/%.c include/lwipopts.h include/arch/cc.h
@@ -134,7 +150,7 @@ build/boot.o: arch/x86_64/boot.S build/kernel.bin
 build/boot.bin: build/boot.o
 	ld -m elf_x86_64 -Ttext=0x7c00 --oformat=binary -o $@ $<
 DISK_INPUTS := build/boot.bin build/kernel.bin tools/disk.py tools/fat.py $(wildcard tests/disk/*) tests/disk
-build/shell.img: $(DISK_INPUTS)
+build/shell.img build/sfsh.img: $(DISK_INPUTS)
 .PHONY: boot boot-image test-formats test-docker-export test-distros test-net test-interop
 test-formats: $(DISK_INPUTS)
 	python3 tools/formats.py
@@ -161,7 +177,7 @@ boot sfos:
 boot-image: boot-disk
 	@test -n "$$ROOTFS" || { echo 'ROOTFS required'; exit 1; }
 	tools/mkrootfs.sh "$$ROOTFS" "$(BOOT_DIR)/rootfs.ext4"
-boot-disk build/sfos/boot.img: $(DISK_INPUTS) tools/pack.py $(WINLIBS) build/root/bin/hello.exe
+boot-disk build/sfos/boot.img: $(DISK_INPUTS) tools/pack.py $(WINLIBS) build/root/bin/hello.exe build/sfinit
 	@mkdir -p "$(BOOT_DIR)"
 	python3 tools/pack.py build/root "$(BOOT_DIR)/boot.cpio" --external --cmd "$$CMD" --options "$$OPTIONS"
 	python3 tools/disk.py build/boot.bin build/kernel.bin "$(BOOT_DIR)/boot.cpio" "$(BOOT_DIR)/boot.img"
@@ -174,7 +190,7 @@ SFOS_DIR ?= state/sfos
 sfos sfos-image: override BOOT_DIR = $(SFOS_DIR)
 build/sfos/boot.img: override BOOT_DIR = build/sfos
 build/sfos/boot.img: override WIN_APPS =
-sfos-image build/sfos/boot.img: export CMD = /sbin/sfos-init
+sfos-image build/sfos/boot.img: export CMD = /.sfinit sfos
 sfos-image build/sfos/boot.img: export OPTIONS = sf.quiet=1
 sfos-image: boot-disk
 	@test -f "$(SFOS_DIR)/rootfs.ext4" || tools/mkrootfs.sh "$(SFOS_FS)" "$(SFOS_DIR)/rootfs.ext4"

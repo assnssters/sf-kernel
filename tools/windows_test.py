@@ -248,7 +248,7 @@ if __name__ == '__main__':
     LOG.write_text('')
     with tempfile.TemporaryDirectory(dir='build') as tmp:
         directory = Path(tmp)
-        apps = [*map(Path, sys.argv[2:]), *tools(directory)]
+        apps = [Path('build/root/bin/hello.exe'), *map(Path, sys.argv[2:]), *tools(directory)]
         check = subprocess.run([sys.executable, 'tools/winapi.py', '--check', *apps, *sorted(SYSTEM.glob('*.dll')),
                                 SYSTEM/'ntoskrnl.exe'], stdout=subprocess.PIPE, text=True)
         record(check.stdout)

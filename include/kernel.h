@@ -153,7 +153,7 @@ typedef struct Object {
     u64 pos;
     unsigned flags;
     unsigned flock;
-    u8 stream;
+    u8 stream,tty;
     char *nt_name;
     struct Object *lock_next;
     union { Node *node; int id; Mutex mutex; Window *window; Pipe *pipe; void *private; struct SharedSection *section; };
@@ -201,10 +201,12 @@ int vfs_mount(const char *,const char *);
 int vfs_unmount(const char *);
 int tty_ioctl(int,unsigned,u64);
 void tty_poll(void);
-bool tty_ready(void);
-i64 tty_read(u64,size_t,unsigned);
-void tty_putc(char);
-void video_char(char);
+#define TTY_COUNT 4
+bool tty_ready(unsigned);
+i64 tty_read(Object *,u64,size_t);
+void tty_putc(unsigned,char);
+void video_char(unsigned,char);
+void video_switch(unsigned);
 i64 random_bytes(u64,size_t);
 int process_list(char *,size_t);
 void signal_group(int,unsigned);
@@ -239,6 +241,7 @@ typedef struct task_struct {
     unsigned cmdlen,umask;
     u64 robust,io_deadline,alarm;
     int pgid, sid;
+    u8 tty;
 } Task;
 extern Task *current;
 int mutex_acquire(Object *, u64);

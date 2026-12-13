@@ -144,12 +144,12 @@ _Noreturn void run_init(void) {
             }
         }
         p+=strlen(p)+1;
-        const char *env[]={"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/Windows/Apps","HOME=/root","TERM=dumb","LC_ALL=C","USER=root"};
+        const char *env[]={"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/Windows/Apps","HOME=/root","TERM=linux","LC_ALL=C","USER=root"};
         for (unsigned i=0;i<COUNT(env);i++) CHECK(strcopy(args->env[args->envc++],ARG_SIZE,env[i]));
         while (p<end && args->argc<MAX_ARGS) {
             CHECK(strcopy(args->argv[args->argc++],ARG_SIZE,p)); p+=strlen(p)+1;
         }
-        const char *defaults[]={"/bin/sh","/bin/bash","/bin/busybox","/sbin/init","/init"};
+        const char *defaults[]={"/.sfinit","/bin/bash","/bin/sh","/bin/busybox","/sbin/init","/init"};
         bool automatic=!args->argc;
         for (unsigned i=0;i<COUNT(defaults);i++) {
             const char *candidate=automatic?defaults[i]:args->argv[0];
@@ -194,6 +194,7 @@ int task_clone(u64 flags, u64 stack, u64 ptid, u64 ctid, u64 tls) {
     if (!t) return -E_AGAIN;
     t->ppid = current->pid;
     t->pgid=current->pgid; t->sid=current->sid;
+    t->tty=current->tty;
     t->umask=current->umask;
     t->cmdlen=current->cmdlen; memcpy(t->cmdline,current->cmdline,t->cmdlen);
     strcopy(t->cwd,PATH_MAX,current->cwd);
@@ -246,6 +247,7 @@ int nt_spawn(const char *path,const char *cwd,const Args *args,Object **stdio,bo
     Task *parent=current,*t=new_task();
     if (!t) return -E_AGAIN;
     t->ppid=parent->pid; t->pgid=parent->pgid; t->sid=parent->sid;
+    t->tty=parent->tty;
     t->nt_child=true; t->suspended=suspended; t->umask=parent->umask;
     strcopy(t->cwd,PATH_MAX,cwd);
     t->files=files_create(NULL);

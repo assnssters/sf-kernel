@@ -114,7 +114,8 @@ static void unpack(const u8 *base, size_t size) {
             if (!dir && !volume_change(MKDIR,path,NULL,0755,0)) dir=lookup(path,false);
             if (dir && dir->kind==DIRECTORY) { pos=ROUND(pos+len,4ull); continue; }
         }
-        Node *n = add(path, (mode & 0170000) == 0040000 ? DIRECTORY : REGULAR, base + pos, len);
+        enum NodeKind kind=(mode&0170000)==0040000?DIRECTORY:(mode&0170000)==0120000?SYMLINK:REGULAR;
+        Node *n = add(path,kind,base+pos,len);
         CHECK(n);
         n->mode = mode;
         pos = ROUND(pos + len, 4ull);
@@ -146,6 +147,10 @@ void vfs_init(void) {
     add("/dev/console", CONSOLE, NULL, 0);
     add("/dev/tty",CONSOLE,NULL,0);
     add("/dev/ttyS0",CONSOLE,NULL,0);
+    for (unsigned i=0;i<TTY_COUNT;i++) {
+        char name[]="/dev/tty1"; name[8]+=i;
+        add(name,CONSOLE,NULL,0);
+    }
     add("/dev/urandom",RANDOM,NULL,0);
     add("/dev/random",RANDOM,NULL,0);
     add("/proc/self/exe",SYMLINK,NULL,0)->mode=0120777;
@@ -229,8 +234,9 @@ int link_target(const char *name,char *out) {
     if (!n) return -E_NOENT;
     if (n->kind!=SYMLINK) return -E_INVAL;
     if (n->disk) return volume_link(name,out);
-    if (!strcopy(out,PATH_MAX,(const char *)n->data)) return -36;
-    return strlen(out);
+    if (n->size>=PATH_MAX) return -36;
+    memcpy(out,n->data,n->size); out[n->size]=0;
+    return n->size;
 }
 /* Resolve each component before processing '..'. A symlink is relative to its parent. */
 int resolve_path(const char *base,const char *src,char *path,bool follow) {
@@ -554,6 +560,12 @@ int open_file(const char *path, unsigned flags, bool fold) {
     if (fd < 0) return fd;
     Object *o = object(fd, FILE_OBJ);
     o->node = node;
+    if (node->kind==CONSOLE) {
+        o->tty=current->tty;
+        if (starts(node->path,"/dev/tty") && node->path[8]>='1' && node->path[8]<'1'+TTY_COUNT)
+            o->tty=node->path[8]-'1';
+        if (equal(node->path,"/dev/ttyS0")) o->tty=0;
+    }
     node->opens++;
     o->flags = flags;
     if (flags & 0x80000) current->files->cloexec |= 1u << fd;
@@ -618,7 +630,7 @@ i64 file_read(int fd, u64 dst, size_t n, u64 *offset) {
     Object *o = object(fd, FILE_OBJ);
     if (!o || (o->flags & 3) == 1) return -E_BADF;
     Node *node = o->node;
-    if (node->kind==CONSOLE) return tty_read(dst,n,o->flags);
+    if (node->kind==CONSOLE) return tty_read(o,dst,n);
     if (node->kind==RANDOM) return random_bytes(dst,n);
     if (node->kind == DIRECTORY) return -E_ISDIR;
     if (node->kind == ZERO) {
@@ -723,7 +735,7 @@ i64 file_write(int fd, u64 src, size_t n, u64 *offset) {
     } else if (node->kind == CONSOLE) {
         const char *s = (const char *)src;
         if (host_stdio) serial_output(o->stream==2?2:1,s,n);
-        else for (size_t i = 0; i < n; i++) tty_putc(s[i]);
+        else for (size_t i = 0; i < n; i++) tty_putc(o->tty,s[i]);
     } else if (node->kind != NULLDEV && node->kind != ZERO) return -E_ROFS;
     return n;
 }

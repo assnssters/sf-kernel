@@ -39,7 +39,7 @@ case "${1:-shell}" in
                 set -- --exe "$@"
             else
                 seed=${2:-"$seed"}
-                set -- --cmd /sbin/sfos-init
+                set -- --cmd '/.sfinit sfos'
             fi
             python3 tools/pack.py build/root "$stage/apps.cpio" --external --win-base "$start" --options sf.quiet=1 "$@"
             python3 tools/disk.py build/boot.bin build/kernel.bin "$stage/apps.cpio" "$image" >&2

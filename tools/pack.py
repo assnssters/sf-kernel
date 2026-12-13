@@ -9,7 +9,8 @@ parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('root', type=Path)
 parser.add_argument('output', type=Path)
 parser.add_argument('--app', type=Path, help='replace /init with this Linux ELF or Windows PE')
-parser.add_argument('--shell',type=Path,help='use sfsh as /init, retaining /bin')
+parser.add_argument('--shell',type=Path,help='use an interactive init')
+parser.add_argument('--bash',type=Path,nargs=4,metavar=('BASH','TINFO','TERMINFO','BUSYBOX'))
 parser.add_argument('--external',action='store_true')
 parser.add_argument('--win-app', type=Path, action='append', default=[], help='include a PE file in /Windows/Apps')
 parser.add_argument('--win-base', type=Path, default=Path('.'), help='base for relative WIN_APPS and EXE paths')
@@ -55,13 +56,13 @@ if args.external:
         parser.error('CMD exceeds argv limits')
     data=b''.join(w.encode()+b'\0' for w in [args.options,*words])
     add(1,'.sfroot',0o100444,data)
+    if not words or words[0]=='/.sfinit':
+        add(500,'.sfinit',0o100555,(root.parent/'sfinit').read_bytes())
     add(2,'Windows',0o40555,b'')
     add(3,'Windows/System32',0o40555,b'')
     add(4,'Windows/Apps',0o40555,b'')
     system=root/'Windows/System32'
     files=[*sorted(system.glob('*.dll')),system/'ntoskrnl.exe']
-    if not any(p.name.lower()=='hello.exe' for p in apps):
-        apps.append(root/'bin/hello.exe')
     if len(apps)>256:
         parser.error('Too many files in /Windows/Apps (maximum 256)')
     seen=set()
@@ -88,6 +89,8 @@ for ino, path in enumerate(sorted(root.rglob('*')), 1):
     name = path.relative_to(root).as_posix()
     if args.shell and name=='init':
         path=args.shell
+    if args.bash and name.startswith('bin/') and name not in ('bin/hello.exe','bin/window.exe'):
+        continue
     if args.app:
         if name == 'init':
             path = args.app
@@ -101,7 +104,19 @@ if args.app:
             parser.error(f'Expected a DLL with a unique name, got {dll}')
         libraries.add(dll.name.lower())
         add(ino+index, dll.name, 0o100555, dll.read_bytes())
-else:
+elif args.bash:
+    bash,tinfo,terminfo,busybox=args.bash
+    for folder in ('usr','usr/share','usr/share/terminfo','usr/share/terminfo/l'):
+        ino+=1
+        add(ino,folder,0o40555,b'')
+    for name,path in [('bin/bash',bash),('lib/x86_64-linux-gnu/libtinfo.so.6',tinfo),
+                      ('usr/share/terminfo/l/linux',terminfo),('bin/busybox',busybox)]:
+        ino+=1
+        add(ino,name,0o100555,path.read_bytes())
+    for applet in 'sh cat ls cp mv rm mkdir env uname mount umount ps id date clear echo sleep ping wget head tail grep wc sort touch readlink sync'.split():
+        ino+=1
+        add(ino,'bin/'+applet,0o120777,b'/bin/busybox')
+elif not args.shell:
     # Truncated images for the execve rollback checks in the test init.
     for index, (file, kind) in enumerate([('check', 'elf'), ('native.exe', 'exe')], 1):
         add(ino+index, 'bin/incomplete.'+kind, 0o100555, (root/'bin'/file).read_bytes()[:256])

@@ -1,4 +1,4 @@
-"""Capture VGA output, optionally typing into sfsh via the QEMU keyboard."""
+"""Capture VGA output, optionally typing into Bash via the QEMU keyboard."""
 from pathlib import Path
 import argparse
 import json
@@ -25,13 +25,17 @@ def command(qemu, name, **args):
         raise RuntimeError(reply['error'])
 
 
+def press(qemu,*keys):
+    events=[{'type':'key','data':{'down':down,'key':{'type':'qcode','data':key}}}
+            for down in (True,False) for key in (keys if down else reversed(keys))]
+    command(qemu,'input-send-event',events=events)
+    time.sleep(.035)
+
+
 def type_line(qemu,line):
     keys={' ':'spc','\n':'ret','-':'minus','/':'slash'}
     for char in line+'\n':
-        code={'type':'qcode','data':keys.get(char,char)}
-        events=[{'type':'key','data':{'down':down,'key':code}} for down in [True,False]]
-        command(qemu,'input-send-event',events=events)
-        time.sleep(.025)
+        press(qemu,keys.get(char,char))
 
 
 parser = argparse.ArgumentParser(description=__doc__)
@@ -40,7 +44,7 @@ parser.add_argument('--shell',action='store_true')
 parser.add_argument('command', nargs=argparse.REMAINDER)
 args = parser.parse_args()
 prefix = 'shell-' if args.shell else 'app-' if args.app else ''
-output = Path('build/sfsh.png' if args.shell else f'build/{prefix}window.png')
+output = Path('build/bash.png' if args.shell else f'build/{prefix}window.png')
 serial = Path(f'build/{prefix}capture.log')
 serial.unlink(missing_ok=True)
 target = output.with_suffix('.ppm').resolve()
@@ -50,13 +54,24 @@ with subprocess.Popen(cmd, text=True, stdin=subprocess.PIPE, stdout=subprocess.P
         receive(proc)
         command(proc, 'qmp_capabilities')
         deadline = time.monotonic() + 20
-        pending=['uname -a','help','ps','ls /','exit'] if args.shell else []
+        pending=['uname -a','echo ac','arrows','sessions','cat /tmp/tty2','exit'] if args.shell else []
         prompts=0
         while time.monotonic() < deadline:
             log = serial.read_text() if serial.exists() else ''
-            if pending and log.count('sfsh$ ')>prompts:
-                type_line(proc,pending.pop(0))
-                prompts+=1
+            if pending and len(re.findall(r'^.*?sf# ',log,re.M))>prompts:
+                line=pending.pop(0)
+                if line=='arrows':
+                    for key in ('up','down','up','left','b','right','d','ret'):
+                        press(proc,key)
+                elif line=='sessions':
+                    press(proc,'ctrl','alt','f2')
+                    type_line(proc,'touch /tmp/tty2')
+                    for n in (3,4,1):
+                        press(proc,'ctrl','alt',f'f{n}')
+                    type_line(proc,'ls /tmp')
+                else:
+                    type_line(proc,line)
+                prompts=len(re.findall(r'^.*?sf# ',log,re.M))
             if re.search(r'\[init\] status=0 ticks=\d+ timer switches=\d+\n', log):
                 break
             if re.search(r'\[init\] (status=[1-9]|cannot execute)|PANIC ', log) or proc.poll() is not None:
@@ -64,7 +79,8 @@ with subprocess.Popen(cmd, text=True, stdin=subprocess.PIPE, stdout=subprocess.P
             time.sleep(0.05)
         else:
             raise TimeoutError('Guest did not complete\n'+log)
-        if args.shell and (pending or 'Linux sf 6.1.0-sf' not in log or '1 /init' not in log or '\nproc\n' not in log):
+        required=['Linux sf 6.1.0-sf','\nabcd\n','\ntty2\n',*(f'[tty] tty{i}' for i in (2,3,4,1))]
+        if args.shell and (pending or any(s not in log for s in required)):
             raise RuntimeError(log)
         command(proc, 'screendump', filename=str(target))
         command(proc, 'quit')
