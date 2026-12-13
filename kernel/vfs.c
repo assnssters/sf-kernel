@@ -201,6 +201,10 @@ void vfs_init(void) {
     add("/proc/self/maps",MAPS,NULL,0);
     add("/proc/self/mounts",MOUNTS,NULL,0);
     add("/proc/self/fd",DIRECTORY,NULL,0);
+    add("/proc/self/net",DIRECTORY,NULL,0);
+    add("/proc/net",SYMLINK,"self/net",8)->mode=0120777;
+    add("/proc/self/net/dev",NETDEV,NULL,0)->mode=0100444;
+    add("/proc/self/net/route",ROUTES,NULL,0)->mode=0100444;
     static const char cpu[]="processor\t: 0\nmodel name\t: SF " ARCH_NAME "\n";
     add("/proc/cpuinfo",REGULAR,cpu,sizeof(cpu)-1);
     add("/proc/meminfo",MEMINFO,NULL,0);
@@ -723,6 +727,9 @@ i64 file_read(int fd, u64 dst, size_t n, u64 *offset) {
     if (node->kind==CMDLINE) { data=(u8 *)current->cmdline; size=current->cmdlen; }
     if (node->kind==MAPS || node->kind==MEMINFO) {
         size=memory_info(generated,sizeof(generated),node->kind==MAPS); data=(u8 *)generated;
+    }
+    if (node->kind==NETDEV || node->kind==ROUTES) {
+        size=net_proc(generated,sizeof(generated),node->kind==ROUTES); data=(u8 *)generated;
     }
     if (node->kind==PROCS || node->kind==MOUNTS) {
         size=node->kind==PROCS ? process_list(generated,sizeof(generated)) : mount_list(generated);

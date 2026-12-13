@@ -545,10 +545,6 @@ Frame *schedule(bool timer) {
             arch_activate(t->vm, t->fs, t->gs);
             return &t->frame;
         }
-#ifdef __aarch64__
-        arm_idle();
-#else
-        __asm__ volatile("sti; hlt; cli" ::: "memory");
-#endif
+        arch_idle();
     }
 }

@@ -21,8 +21,9 @@ def serial():
 def wait(check,message,seconds=12):
     end=time.monotonic()+seconds
     while time.monotonic()<end:
-        if check():
-            return
+        result=check()
+        if result:
+            return result
         if proc.poll() is not None or re.search(r'PANIC|\[fault\]|\[pe\] unresolved',serial()):
             break
         time.sleep(.06)
@@ -39,6 +40,13 @@ def desktop():
     image=snap()
     return image.size==(1024,768) and all(image.getpixel(pos)==color for pos,color in [
         ((186,158),(22,56,88)), ((566,380),(248,252,251)), ((164,556),(255,255,255))])
+
+
+def focused_client(remaining):
+    image=snap()
+    for name,x,color in [('Clock',389,(23,101,158)),('Memory',511,(0,119,111))]:
+        if name in remaining and image.getpixel((x,748))==color:
+            return name
 
 
 def move(dx,dy):
@@ -116,9 +124,14 @@ with subprocess.Popen(cmd,text=True,stdin=subprocess.PIPE,stdout=subprocess.PIPE
         wait(lambda: snap().getpixel((27,60))==(105,82,191),'Alt+Tab did not restore Notes')
         press(proc,'alt','f4')
         wait(lambda: '[notes] WM_QUIT' in serial() and ' status=0\n' in serial(),'Win32 close failed')
+        # waitpid can report a child before the compositor processes its
+        # socket disconnect. Wait for the dock to show the next focus too.
+        remaining={'Clock','Memory'}
         for i in (2,3):
+            client=wait(lambda: focused_client(remaining),'Focus did not move to the next client')
+            remaining.remove(client)
             press(proc,'alt','f4')
-            wait(lambda: serial().count(' status=0\n')>=i,'Desktop client failed to exit')
+            wait(lambda: serial().count(' status=0\n')>=i,client+' failed to exit')
         wait(lambda: 'WM_DELETE_WINDOW' in serial() and 'xdg_toplevel.close' in serial(),'Missing close events')
         leave()
         type_line(proc,'cat /tmp/xinfo /tmp/winfo')

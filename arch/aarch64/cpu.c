@@ -56,11 +56,12 @@ static void tick(void) {
         ticks+=elapsed; deadline+=elapsed*period;
         WRITE_REG(cntv_cval_el0,deadline);
         __asm__ volatile("isb");
-        tty_poll(); net_poll();
+        if (current) tty_poll();
+        net_poll();
     }
     if ((irq&1023)<1020) MMIO(0x08010010)=irq;
 }
-void arm_idle(void) { __asm__ volatile("dsb sy; wfi"); tick(); }
+void arch_idle(void) { __asm__ volatile("dsb sy; wfi"); tick(); }
 void arch_reset_fp(void *fp) { memset(fp,0,512); }
 void arch_activate(Vm *vm,u64 tls,u64 gs) {
     (void)gs;

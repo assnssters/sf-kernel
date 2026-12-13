@@ -70,6 +70,7 @@ void arch_init(void) {
     __asm__ volatile("fxsave64 %0" : "=m"(initial_fp));
     logstr("[cpu] long mode GDT/TSS IDT syscall PIT=100Hz\n");
 }
+void arch_idle(void) { __asm__ volatile("sti; hlt; cli" ::: "memory"); }
 void arch_reset_fp(void *dest) { memcpy(dest, initial_fp, sizeof(initial_fp)); }
 void arch_activate(Vm *vm, u64 fs, u64 gs) {
     vm_switch(vm);
@@ -79,7 +80,11 @@ void arch_activate(Vm *vm, u64 fs, u64 gs) {
 }
 Frame *trap(Frame *f) {
     bool timer = f->vector == 32;
-    if (timer) { ticks++; outb(0x20, 0x20); tty_poll(); net_poll(); }
+    if (timer) {
+        ticks++; outb(0x20, 0x20);
+        if (current) tty_poll();
+        net_poll();
+    }
     if ((f->cs & 3) == 0 && timer) return f; /* idle */
     if (!timer && f->vector != 256) {
         u64 cr2;

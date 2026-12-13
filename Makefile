@@ -35,7 +35,11 @@ ROOT := build/root/init build/root/bin/check build/root/bin/native.exe build/roo
 IMAGE ?= build/sf.img
 MEM ?= 128M
 NIC ?= -nic none
-USER_NET = -netdev user,id=net0 -device virtio-net-pci,netdev=net0,disable-modern=on
+export SF_NIC ?= virtio
+NIC_virtio := virtio-net-pci,disable-modern=on
+NIC_e1000 := e1000
+NIC_rtl8139 := rtl8139
+USER_NET = -netdev user,id=net0 -device $(or $(NIC_$(SF_NIC)),$(error Expected SF_NIC=virtio, e1000 or rtl8139)),netdev=net0
 MACHINE = qemu-system-x86_64 -accel tcg -cpu max -machine pc -m $(MEM) -smp 1 \
         -drive "format=raw,file=$(IMAGE),if=ide,index=0,snapshot=on" -boot c \
         -no-reboot -monitor none $(NIC)
@@ -57,8 +61,7 @@ ifneq ($(strip $(DOCKER_EXPORT)),)
 	$(MAKE) -s test-docker-export
 endif
 	$(MAKE) -s test-distros
-	$(MAKE) -s test-net
-	$(MAKE) -s test-winsock
+	$(MAKE) -s test-nics
 	$(MAKE) -s test-policy
 	$(MAKE) -s test-services
 	$(MAKE) -s test-ptrace
@@ -134,6 +137,7 @@ build/$(IP)/%.o: $(IP)/%.c include/lwipopts.h include/arch/cc.h
 	$(KCC) $(KFLAGS) $(IPFLAGS) -Os -w -c $< -o $@
 build/kernel/net.o: KFLAGS += $(IPFLAGS)
 build/kernel/net.o: include/lwipopts.h include/arch/cc.h
+build/kernel/net.o build/kernel/ifconfig.o build/kernel/virtio_net.o build/arch/x86_64/e1000.o build/arch/x86_64/rtl8139.o: include/ethernet.h include/nt_files.h
 build/$(EXT)/src/%.o: $(EXT)/src/%.c Makefile
 	@mkdir -p $(@D)
 	$(KCC) $(KFLAGS) $(EXTFLAGS) -Os -w -c $< -o $@
@@ -167,7 +171,12 @@ test-interop: sfrun $(DISK_INPUTS)
 	python3 tools/interop.py
 test-net: build/nettest $(DISK_INPUTS)
 	python3 tools/nettest.py
-.PHONY: test-tls test-winsock test-policy test-services
+.PHONY: test-tls test-winsock test-policy test-services test-nics
+test-nics: build/nettest build/win/winsock.exe $(DISK_INPUTS) $(WINLIBS) build/sfinit build/root/bin/hello.exe
+	@set -e; for nic in virtio e1000 rtl8139; do \
+		SF_NIC=$$nic python3 tools/nettest.py; \
+		SF_NIC=$$nic python3 tools/nettest.py --winsock; \
+	done
 test-services: build/win/services.exe build/busybox $(DISK_INPUTS) $(WINLIBS) build/sfinit
 	python3 tools/services_test.py
 test-policy: build/policy build/win/policy.exe $(DISK_INPUTS) $(WINLIBS) build/sfinit
@@ -323,7 +332,7 @@ $(SYS)/bcryptprimitives.dll: runtime/bcryptprimitives.def runtime/forward.S
 	$(WINCC) $(WINFLAGS) -shared -Wl,-e,0,--image-base,0x1e2000000 $^ -o $@
 $(SYS)/%.dll: runtime/%.c build/libntdll.a
 	$(WINCC) $(WINFLAGS) -shared -Wl,-e,0,--enable-auto-image-base $(filter %.c %.a,$^) -o $@ -lkernel32 -lgcc
-$(SYS)/iphlpapi.dll $(SYS)/ws2_32.dll build/kernel/net.o: include/nt_files.h
+$(SYS)/iphlpapi.dll $(SYS)/ws2_32.dll: include/nt_files.h
 $(SYS)/shlwapi.dll: runtime/shlwapi.c
 	@mkdir -p $(@D)
 	$(WINCC) $(WINFLAGS) -shared -Wl,-e,0,--image-base,0x1b0000000 $< -o $@ -lkernel32

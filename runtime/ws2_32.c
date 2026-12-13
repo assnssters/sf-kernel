@@ -76,24 +76,65 @@ EXPORT int WINAPI recvfrom(SOCKET s,char *p,int n,int flags,struct sockaddr *a,i
 }
 EXPORT int WINAPI send(SOCKET s,const char *p,int n,int flags) { return sendto(s,p,n,flags,NULL,0); }
 EXPORT int WINAPI recv(SOCKET s,char *p,int n,int flags) { return recvfrom(s,p,n,flags,NULL,NULL); }
-EXPORT int WINAPI WSASend(SOCKET s,LPWSABUF bufs,DWORD n,LPDWORD sent,DWORD flags,LPWSAOVERLAPPED ov,LPWSAOVERLAPPED_COMPLETION_ROUTINE cb) {
-    if (!sent || !bufs || ov || cb) return fail(WSAEOPNOTSUPP);
-    *sent=0;
-    for (DWORD i=0;i<n;i++) {
-        int rc=send(s,bufs[i].buf,bufs[i].len,flags);
-        if (rc<0) return *sent?0:SOCKET_ERROR;
-        *sent+=rc;
-        if ((DWORD)rc<bufs[i].len) break;
+/* Give all buffers to the kernel in one operation so a UDP message remains
+ * atomic. On receive the kernel returns the source length and MSG_TRUNC. */
+static int transfer(SOCKET s,BOOL write,LPWSABUF bufs,DWORD count,LPDWORD bytes,LPDWORD flags,
+                    const struct sockaddr *addr,int *length) {
+    if (!bytes || !bufs || !flags || (addr && !length)) return fail(WSAEFAULT);
+    if (!count || count>1024 || (addr && *length<0)) return fail(WSAEINVAL);
+    if (*flags&~(write?MSG_DONTROUTE:MSG_PEEK)) return fail(WSAEOPNOTSUPP);
+    SfIoVec small[16],*v=count<=16?small:HeapAlloc(GetProcessHeap(),0,sizeof(*v)*count);
+    if (!v) return fail(WSAENOBUFS);
+    for (DWORD i=0;i<count;i++) v[i]=(SfIoVec){(uintptr_t)bufs[i].buf,bufs[i].len};
+    SfSocketMessage msg={.name=(uintptr_t)addr,.namelen=addr?*length:0,.iov=(uintptr_t)v,.count=count};
+    intptr_t rc=SfSocket(write?46:47,(uintptr_t[]){s,(uintptr_t)&msg,*flags,0,0,0});
+    if (v!=small) HeapFree(GetProcessHeap(),0,v);
+    *bytes=0;
+    if (rc<0) return fail(error(-rc));
+    *bytes=rc;
+    if (!write) {
+        if (addr) *length=msg.namelen;
+        *flags=0;
+        if (msg.flags&32) return fail(WSAEMSGSIZE);
     }
     return 0;
 }
+EXPORT int WINAPI WSASendTo(SOCKET s,LPWSABUF bufs,DWORD n,LPDWORD sent,DWORD flags,const struct sockaddr *addr,int length,
+                             LPWSAOVERLAPPED ov,LPWSAOVERLAPPED_COMPLETION_ROUTINE cb) {
+    if (ov || cb) return fail(WSAEOPNOTSUPP);
+    return transfer(s,TRUE,bufs,n,sent,&flags,addr,&length);
+}
+EXPORT int WINAPI WSASend(SOCKET s,LPWSABUF bufs,DWORD n,LPDWORD sent,DWORD flags,LPWSAOVERLAPPED ov,LPWSAOVERLAPPED_COMPLETION_ROUTINE cb) {
+    return WSASendTo(s,bufs,n,sent,flags,NULL,0,ov,cb);
+}
+EXPORT int WINAPI WSARecvFrom(SOCKET s,LPWSABUF bufs,DWORD n,LPDWORD received,LPDWORD flags,struct sockaddr *addr,int *length,
+                               LPWSAOVERLAPPED ov,LPWSAOVERLAPPED_COMPLETION_ROUTINE cb) {
+    if (ov || cb) return fail(WSAEOPNOTSUPP);
+    return transfer(s,FALSE,bufs,n,received,flags,addr,length);
+}
+EXPORT int WINAPI WSARecv(SOCKET s,LPWSABUF bufs,DWORD n,LPDWORD received,LPDWORD flags,LPWSAOVERLAPPED ov,LPWSAOVERLAPPED_COMPLETION_ROUTINE cb) {
+    return WSARecvFrom(s,bufs,n,received,flags,NULL,NULL,ov,cb);
+}
 EXPORT int WINAPI ioctlsocket(SOCKET s,long op,u_long *v) {
-    return v && (ULONG)op==FIONBIO?CALL(16,s,*v,0,0,0,0):fail(WSAEOPNOTSUPP);
+    if (!v) return fail(WSAEFAULT);
+    if ((ULONG)op==FIONBIO) return CALL(16,s,SF_FIONBIO,v,0,0,0);
+    if ((ULONG)op==FIONREAD) return CALL(16,s,SF_FIONREAD,v,0,0,0);
+    return fail(WSAEOPNOTSUPP);
 }
 EXPORT int WINAPI WSAIoctl(SOCKET s,DWORD code,LPVOID in,DWORD ni,LPVOID out,DWORD no,LPDWORD used,
                          LPWSAOVERLAPPED ov,LPWSAOVERLAPPED_COMPLETION_ROUTINE cb) {
-    (void)in; (void)ni;
-    if (ov || cb || !used || !out || no<sizeof(s)) return fail(WSAEINVAL);
+    if (ov || cb || !used) return fail(WSAEINVAL);
+    *used=0;
+    if (code==FIONBIO) {
+        if (!in || ni<sizeof(ULONG)) return fail(WSAEFAULT);
+        return ioctlsocket(s,code,in);
+    }
+    if (code==FIONREAD) {
+        if (!out || no<sizeof(ULONG)) return fail(WSAEFAULT);
+        if (ioctlsocket(s,code,out)) return SOCKET_ERROR;
+        *used=sizeof(ULONG); return 0;
+    }
+    if (!out || no<sizeof(s)) return fail(WSAEINVAL);
     if (code!=SIO_BASE_HANDLE && code!=SIO_BSP_HANDLE && code!=SIO_BSP_HANDLE_POLL && code!=SIO_BSP_HANDLE_SELECT)
         return fail(WSAEOPNOTSUPP);
     *(SOCKET *)out=s; *used=sizeof(s); return 0;

@@ -2,11 +2,13 @@
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <net/if.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/random.h>
 #include <sys/socket.h>
@@ -59,11 +61,21 @@ int main(int argc,char **argv) {
     close(fd);
     puts("[pass] virtio-mmio ext4 write, sync and read");
     fd=socket(AF_INET,SOCK_DGRAM,0);
+    struct ifreq req={.ifr_name="sf0"};
+    CHECK(fd>=0 && !ioctl(fd,SIOCGIFMTU,&req) && req.ifr_mtu==1500);
+    CHECK(!ioctl(fd,SIOCGIFADDR,&req));
+    struct sockaddr_in ip;
+    memcpy(&ip,&req.ifr_addr,sizeof(ip));
+    CHECK(ip.sin_family==AF_INET && ip.sin_addr.s_addr==inet_addr("10.0.2.15"));
+    puts("[pass] ARM64 sf0 MTU and DHCP address via ioctl");
     struct sockaddr_in addr={.sin_family=AF_INET,.sin_port=htons(4321),.sin_addr.s_addr=htonl(INADDR_LOOPBACK)};
     CHECK(fd>=0 && !bind(fd,(void *)&addr,sizeof(addr)));
-    CHECK(sendto(fd,"packet",6,0,(void *)&addr,sizeof(addr))==6);
-    CHECK(recv(fd,buf,sizeof(buf),0)==6 && !memcmp(buf,"packet",6));
+    struct iovec out[]={{"pack",4},{"et",2}},in[]={{buf,3},{buf+3,3}};
+    struct msghdr msg={.msg_name=&addr,.msg_namelen=sizeof(addr),.msg_iov=out,.msg_iovlen=2};
+    CHECK(sendmsg(fd,&msg,0)==6);
+    msg.msg_iov=in;
+    CHECK(recvmsg(fd,&msg,0)==6 && !memcmp(buf,"packet",6) && !msg.msg_flags);
     close(fd);
-    puts("[pass] lwIP UDP loopback");
+    puts("[pass] lwIP UDP loopback, sendmsg and recvmsg");
     return 0;
 }

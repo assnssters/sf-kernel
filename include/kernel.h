@@ -23,6 +23,7 @@ bool equal(const char *, const char *);
 bool iequal(const char *, const char *);
 bool starts(const char *, const char *);
 bool strcopy(char *, size_t, const char *);
+char *digits(char *,u64,unsigned,unsigned);
 void serial_init(void);
 void serial_output(unsigned,const char *,size_t);
 void putc(char);
@@ -104,7 +105,6 @@ typedef struct {
 } Frame;
 typedef struct { u64 rax,rdi,rsi,rdx,r10,r8,r9; } Syscall;
 void arm_call(Frame *);
-void arm_idle(void);
 #else
 /* Layout shared with arch/x86_64/entry.S */
 typedef struct {
@@ -114,6 +114,7 @@ typedef struct {
 typedef Frame Syscall;
 #endif
 void arch_init(void);
+void arch_idle(void);
 void arch_activate(Vm *, u64, u64);
 void arch_reset_fp(void *);
 _Noreturn void resume(Frame *);
@@ -124,7 +125,7 @@ extern u64 preemptions;
 
 enum { E_PERM=1, E_NOENT=2, E_SRCH=3, E_INTR=4, E_IO=5, E_2BIG=7, E_NOEXEC=8, E_BADF=9,
        E_CHILD=10, E_AGAIN=11, E_NOMEM=12, E_ACCES=13, E_FAULT=14, E_BUSY=16, E_EXIST=17, E_XDEV=18,
-       E_NOTDIR=20, E_ISDIR=21, E_INVAL=22, E_MFILE=24, E_NOTTY=25, E_FBIG=27,
+       E_NODEV=19, E_NOTDIR=20, E_ISDIR=21, E_INVAL=22, E_MFILE=24, E_NOTTY=25, E_FBIG=27,
        E_SPIPE=29, E_ROFS=30, E_NOLCK=37, E_NOSYS=38, E_NOTEMPTY=39, E_OPNOTSUPP=95, E_TIMEDOUT=110 };
 
 #define PATH_MAX 192
@@ -134,7 +135,7 @@ void policy_init(void);
 bool permitted(enum Permission);
 unsigned policy_exec(const char *);
 bool policy_memory(u64);
-enum NodeKind { REGULAR, DIRECTORY, CONSOLE, ZERO, NULLDEV, PROC, FREE_PAGES, TMPFILE, RANDOM, PROCS, MOUNTS, SYMLINK, CMDLINE, MAPS, MEMINFO };
+enum NodeKind { REGULAR, DIRECTORY, CONSOLE, ZERO, NULLDEV, PROC, FREE_PAGES, TMPFILE, RANDOM, PROCS, MOUNTS, SYMLINK, CMDLINE, MAPS, MEMINFO, NETDEV, ROUTES };
 typedef struct Node {
     char path[PATH_MAX];
     enum NodeKind kind;
@@ -236,10 +237,13 @@ int pipe_create(u64,int);
 void net_init(void);
 void net_poll(void);
 bool net_info(u64);
+size_t net_proc(char *,size_t,bool);
+int socket_ioctl(Object *,unsigned,u64);
 i64 net_resolve(u64,u64);
 void socket_free(void *);
 unsigned socket_events(Object *);
 i64 socket_io(Object *,u64,size_t,bool,int,u64,u64);
+i64 socket_vector(Object *,u64,unsigned,bool);
 i64 socket_call(Syscall *);
 i64 poll_call(Syscall *);
 void set_dns(const char *);

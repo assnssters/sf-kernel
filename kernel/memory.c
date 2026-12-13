@@ -56,10 +56,6 @@ void memory_init(void) {
     total_pages=pages;
 }
 size_t free_pages(void) { return pages; }
-static char *digits(char *p,u64 value,unsigned base,unsigned min) {
-    if (value>=base || min>1) p=digits(p,value/base,base,min?min-1:0);
-    *p++="0123456789abcdef"[value%base]; return p;
-}
 struct Range { u64 start,end,flags; char *out,*limit; };
 static void emit_range(struct Range *r) {
     if (!r->end || r->out+96>=r->limit) return;

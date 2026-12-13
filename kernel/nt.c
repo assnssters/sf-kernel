@@ -972,7 +972,10 @@ static i64 winsock(u64 cmd,u64 ptr) {
     if (cmd!=41) {
         int fd=slot(arg[0]); Object *o=object(fd,SOCK_OBJ);
         if (!o) return -E_BADF;
-        if (cmd==16) { o->flags=(o->flags&~2048u)|(arg[1]?2048:0); return 0; }
+        if (cmd==16) {
+            if (arg[1]!=SF_FIONBIO && arg[1]!=SF_FIONREAD) return -E_INVAL;
+            return socket_ioctl(o,arg[1],arg[2]);
+        }
         if (cmd==3) return close_fd(fd);
         arg[0]=fd;
     }

@@ -17,6 +17,9 @@ extern unsigned short sf_dns_port;
 #define LWIP_DHCP_DOES_ACD_CHECK 0
 #define LWIP_NETIF_LOOPBACK 1
 #define LWIP_HAVE_LOOPIF 1
+struct netif;
+int sf_ip_input(const struct netif *,unsigned);
+#define LWIP_HOOK_IP4_INPUT(p,dev) sf_ip_input(dev,(p)->tot_len)
 #define LWIP_NETIF_STATUS_CALLBACK 1
 #define TCP_MSS 1460
 #define TCP_WND 32768

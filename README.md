@@ -135,7 +135,9 @@ The image backend locks the volume, extracts a temporary tree, then writes chang
 
 ## Networking, TLS and process policy
 
-- [Networking](docs/network.md) uses virtio-net and lwIP for Linux sockets and Winsock. External guests get IPv4, a gateway and DNS via DHCP. `SF_DNS=IPv4[:port]` overrides the resolver. The optional port applies to the kernel resolver. Raw IPv4 supports protocols 1–254. QEMU user networking limits external traffic.
+- [Networking](docs/network.md) uses one lwIP stack for Linux sockets and Winsock. On x86-64, choose `SF_NIC=virtio` (default), `SF_NIC=e1000` or `SF_NIC=rtl8139` with `make boot`, `make sfos` or `./run.sh sfos`. `make test-nics` checks both ABIs on all three adapters.
+- In Alpine, run `busybox ifconfig -a` and `busybox route -n` to inspect `lo`, `sf0`, traffic counters and IPv4 routes. Windows exposes `sf0` through `GetAdaptersAddresses` and `GetIfTable2`. Both ABIs support scatter/gather UDP and `FIONREAD`. Linux also supports Unix-domain streams and datagrams with descriptor passing.
+- External guests get IPv4, a gateway and DNS via DHCP. `SF_DNS=IPv4[:port]` overrides the resolver. The optional port applies to the kernel resolver. Raw IPv4 supports protocols 1–254. QEMU user networking limits external traffic.
 - When the guest lacks a CA bundle, the packer supplies distribution-selected Mozilla roots. Set `SF_CA_BUNDLE=/path/to/roots.pem` when packing to supply a PEM bundle, or use an empty value to disable the fallback. `make test-tls` checks trusted HTTPS and rejection of incorrect hostnames and untrusted issuers.
 - [Process policy](docs/policy.md) applies executable-specific rules to both ABIs. Use `SF_POLICY=policy.json ./run.sh sfos` with `audit` or `enforce`. Restrictions accumulate across fork, threads, exec and service launches. The permissions cover disk writes, IPv4, raw sockets, writable executable pages, mounts, registry changes and Windows service control.
 

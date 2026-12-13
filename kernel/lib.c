@@ -93,6 +93,10 @@ void serial_output(unsigned stream,const char *data,size_t len) {
     }
 }
 void logstr(const char *s) { while (*s) putc(*s++); }
+char *digits(char *p,u64 value,unsigned base,unsigned min) {
+    if (value>=base || min>1) p=digits(p,value/base,base,min?min-1:0);
+    *p++="0123456789abcdef"[value%base]; return p;
+}
 void number(u64 n) {
     if (n >= 10) number(n / 10);
     putc('0' + n % 10);

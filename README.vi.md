@@ -182,13 +182,19 @@ e2fsck -fn state/rootfs.ext4
 
 ### Mạng và chẩn đoán syscall
 
-`make boot` bật virtio-net và mạng user-mode của QEMU. [Mã mạng](kernel/net.c) dùng [lwIP 2.2.1](third_party/lwip/) cho Ethernet, ARP, IPv4, ICMP, UDP, TCP, DHCP và DNS. DHCP cấp `10.0.2.15`, gateway `10.0.2.2` và DNS `10.0.2.3` trong cấu hình thử. SF cập nhật `/etc/resolv.conf` từ DHCP.
+Trên x86-64, `make boot`, `make sfos`, `./run.sh sfos` và `./run.sh exe` dùng mạng user-mode của QEMU. Chọn card bằng `SF_NIC=virtio` (mặc định), `SF_NIC=e1000` (Intel 82540EM) hoặc `SF_NIC=rtl8139` (Realtek RTL8139). Ví dụ, `SF_NIC=e1000 SF_FORWARD=8765:8765 ./run.sh sfos` dùng card Intel và chuyển tiếp cổng cho WinMNG. ARM64 dùng VirtIO MMIO.
+
+SF dùng một card `sf0`. Khi có nhiều card, kernel ưu tiên VirtIO, tiếp theo là Intel rồi Realtek. [Mã mạng](kernel/net.c) dùng [lwIP 2.2.1](third_party/lwip/) cho Ethernet, ARP, IPv4, ICMP, UDP, TCP, DHCP và DNS. DHCP cấp `10.0.2.15`, gateway `10.0.2.2` và DNS `10.0.2.3` trong cấu hình thử. SF cập nhật `/etc/resolv.conf` từ DHCP. Khi không có phản hồi DHCP, kernel tiếp tục khởi động sau tối đa ba giây và thử lại ở chế độ nền.
+
+Trên Alpine, chạy `busybox ifconfig -a` và `busybox route -n` để xem `lo`, `sf0`, MAC, MTU, lưu lượng và bảng định tuyến IPv4. Linux đọc các thông tin này qua `ioctl`, `/proc/net/dev` và `/proc/net/route`. Khi không có card, chỉ còn `lo`. SF chưa hỗ trợ thay đổi cấu hình qua `ioctl` hoặc truy vấn qua netlink. Trên Windows, `GetAdaptersAddresses` và `GetIfTable2` trả về thông tin của `sf0`.
+
+Linux và Winsock hỗ trợ `FIONBIO`, `FIONREAD` và gửi nhận một gói UDP qua nhiều vùng đệm. Với datagram, `FIONREAD` trên Linux trả về độ dài gói đầu tiên, còn Winsock trả về tổng số byte đang chờ. `WSASend`, `WSASendTo`, `WSARecv` và `WSARecvFrom` hỗ trợ thao tác đồng bộ. Socket `AF_UNIX` trên Linux hỗ trợ stream, datagram, tên dạng đường dẫn hoặc tên trừu tượng và truyền descriptor qua `SCM_RIGHTS`. Xem thêm [giới hạn kích thước gói và hàng đợi](docs/network.md#socket-io).
 
 Linux và Winsock dùng chung ngăn xếp IPv4, kể cả raw socket với số giao thức từ 1 đến 254. `SF_DNS` chọn DNS, `SF_FORWARD` chuyển tiếp một cổng TCP qua loopback cho `./run.sh sfos` và `./run.sh exe`. Khi rootfs thiếu chứng chỉ CA, SF dùng các CA Mozilla được bản phân phối trên máy biên dịch chọn. Đặt `SF_CA_BUNDLE` khi đóng gói để dùng tệp PEM riêng hoặc đặt chuỗi trống để tắt gói dự phòng. `make test-tls` kiểm tra HTTPS, sai tên máy chủ, CA không tin cậy và ưu tiên CA của guest.
 
 `SF_POLICY=policy.json ./run.sh sfos` áp dụng [quy tắc theo đường dẫn thực thi](docs/policy.md) cho cả ELF và PE. Chế độ `audit` ghi log, `enforce` chặn thao tác bị cấm. Tiến trình con kế thừa hạn chế. Chính sách SF chỉ bao phủ các thao tác đã liệt kê trong tài liệu.
 
-`make test-net` chạy `ping -c 1 -W 3 10.0.2.2`, dùng `nslookup` truy vấn bản ghi A `probe.sf.test` trên máy chủ UDP cục bộ và dùng BusyBox `wget` lấy nội dung HTTP ngẫu nhiên từ máy chủ thử. [Chương trình kiểm tra socket](tests/network.c) chạy trong cùng rootfs Alpine, kiểm tra `AF_INET`, `AF_UNIX socketpair`, `poll`, `select` và `epoll`. Hai máy chủ chạy trên host, do [bộ thử](tools/nettest.py) chọn cổng trống và đối chiếu phản hồi.
+`make test-nics` chạy lần lượt cả ba card trên Linux và Windows. Để kiểm tra riêng một card, dùng `make test-net SF_NIC=e1000` hoặc `make test-winsock SF_NIC=rtl8139`. [Bộ thử Linux](tests/network.c) kiểm tra socket, `poll`, `select`, `epoll`, sau đó Alpine chạy `nslookup`, `ping` và `wget`. Linux đối chiếu SHA-256 của tệp tải về. [Bộ thử Winsock](tests/winsock.c) kiểm tra tên card, MAC, số byte vào và ra, raw IPv4 trên loopback và khởi động lại TCP. Cả hai kiểm tra dữ liệu HTTP 256 KiB qua nhiều vòng bộ đệm nhận. [Máy chủ DNS và HTTP](tools/nettest.py) dùng cổng tạm trên loopback của host.
 
 Đặt `OPTIONS=sf.strace=1` để in từng syscall trả `ENOSYS` kèm PID. Khi PID 1 thoát, SF tổng hợp các số syscall từ 0 đến 511 theo tần suất giảm dần. Ví dụ [Debian](docs/qemu-debian.log) có `[strace] ENOSYS nr=334 count=5`. Đây là `rseq`, glibc có thể chạy tiếp khi thiếu syscall này.
 

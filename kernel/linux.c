@@ -122,6 +122,8 @@ static i64 seek(int fd, i64 offset, int whence) {
 }
 static i64 vector_io(int fd, u64 vec, int n, bool write) {
     if ((unsigned)n > 1024) return -E_INVAL;
+    Object *sock=object(fd,SOCK_OBJ);
+    if (sock) return socket_vector(sock,vec,n,write);
     i64 total = 0;
     for (int i = 0; i < n; ++i) {
         struct { u64 base, len; } v;
@@ -351,7 +353,10 @@ static i64 dispatch(Syscall *f) {
     case 12: return brk(a);
     case 13: return sigaction(a,b,c,d);
     case 14: return sigmask(a,b,c,d);
-    case 16: return tty_ioctl(a,b,c);
+    case 16: {
+        Object *sock=object(a,SOCK_OBJ);
+        return sock?socket_ioctl(sock,b,c):tty_ioctl(a,b,c);
+    }
     case 17: return file_read(a,b,c,&d);
     case 18: return file_write(a,b,c,&d);
     case 19: case 20: return vector_io(a,b,c,f->rax == 20);

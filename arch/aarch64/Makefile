@@ -14,6 +14,7 @@ ARM_LIB ?= /usr/aarch64-linux-gnu/lib
 $(ARMDIR)/kernel/volume.o: ARMFLAGS += $(EXTFLAGS)
 $(ARMDIR)/$(EXT)/src/%.o: ARMFLAGS += $(EXTFLAGS)
 $(ARMDIR)/kernel/net.o: ARMFLAGS += $(IPFLAGS)
+$(ARMDIR)/kernel/net.o $(ARMDIR)/kernel/ifconfig.o $(ARMDIR)/kernel/virtio_net.o: include/ethernet.h
 $(ARMDIR)/$(IP)/%.o: ARMFLAGS += $(IPFLAGS)
 $(ARMDIR)/third_party/%.o: ARMFLAGS += -w -Os
 $(ARMDIR)/%.o: %.c include/kernel.h include/screen.h $(wildcard arch/aarch64/*.h) include/lwipopts.h include/nt_files.h arch/aarch64/Makefile

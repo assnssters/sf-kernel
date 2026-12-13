@@ -4,6 +4,13 @@
 #include "nt_files.h"
 #define EXPORT __declspec(dllexport)
 __declspec(dllimport) LONG SfStats(SfNic *,ULONG_PTR);
+static LPCWSTR description(const SfNic *nic) {
+    switch (nic->driver) {
+    case SF_NIC_E1000: return L"Intel 82540EM";
+    case SF_NIC_RTL8139: return L"Realtek RTL8139";
+    default: return L"VirtIO Ethernet";
+    }
+}
 EXPORT void WINAPI FreeMibTable(PVOID p) { LocalFree(p); }
 EXPORT DWORD WINAPI GetIfTable2(PMIB_IF_TABLE2 *out) {
     SfNic nic;
@@ -12,11 +19,14 @@ EXPORT DWORD WINAPI GetIfTable2(PMIB_IF_TABLE2 *out) {
     MIB_IF_TABLE2 *t=LocalAlloc(LPTR,sizeof(*t)); if (!t) return ERROR_NOT_ENOUGH_MEMORY;
     t->NumEntries=1;
     MIB_IF_ROW2 *row=t->Table;
-    row->InterfaceIndex=1; row->Type=IF_TYPE_ETHERNET_CSMACD; row->Mtu=1500;
+    row->InterfaceIndex=nic.index; row->Type=IF_TYPE_ETHERNET_CSMACD; row->Mtu=nic.mtu;
     row->OperStatus=IfOperStatusUp; row->PhysicalAddressLength=6;
-    for (int i=0;i<6;i++) row->PhysicalAddress[i]=nic.mac[i];
+    for (int i=0;i<6;i++) row->PermanentPhysicalAddress[i]=row->PhysicalAddress[i]=nic.mac[i];
     row->InOctets=nic.rx; row->OutOctets=nic.tx;
-    lstrcpyW(row->Alias,L"sf0"); lstrcpyW(row->Description,L"VirtIO Ethernet");
+    row->InUcastPkts=nic.rx_packets-nic.rx_group; row->InNUcastPkts=nic.rx_group;
+    row->OutUcastPkts=nic.tx_packets-nic.tx_group; row->OutNUcastPkts=nic.tx_group;
+    row->InDiscards=nic.rx_dropped; row->OutDiscards=nic.tx_dropped;
+    lstrcpyW(row->Alias,L"sf0"); lstrcpyW(row->Description,description(&nic));
     *out=t; return 0;
 }
 typedef struct {
@@ -41,14 +51,14 @@ EXPORT ULONG WINAPI GetAdaptersAddresses(ULONG family,ULONG flags,PVOID reserved
     if (!data || cap<*size) return ERROR_BUFFER_OVERFLOW;
     Adapter *p=(void *)data;
     for (unsigned i=0;i<sizeof(*p);i++) ((BYTE *)p)[i]=0;
-    data->Length=sizeof(*data); data->IfIndex=1; data->IfType=IF_TYPE_ETHERNET_CSMACD;
+    data->Length=sizeof(*data); data->IfIndex=nic.index; data->IfType=IF_TYPE_ETHERNET_CSMACD;
     p->name[0]='s'; p->name[1]='f'; p->name[2]='0'; data->AdapterName=p->name;
     if (!(flags&GAA_FLAG_SKIP_FRIENDLY_NAME)) data->FriendlyName=lstrcpyW(p->friendly,L"sf0");
-    data->Description=lstrcpyW(p->description,L"VirtIO Ethernet");
+    data->Description=lstrcpyW(p->description,description(&nic));
     data->Flags=IP_ADAPTER_DHCP_ENABLED|IP_ADAPTER_IPV4_ENABLED;
-    data->Mtu=1500; data->OperStatus=IfOperStatusUp; data->PhysicalAddressLength=6;
+    data->Mtu=nic.mtu; data->OperStatus=IfOperStatusUp; data->PhysicalAddressLength=6;
     for (int i=0;i<6;i++) data->PhysicalAddress[i]=nic.mac[i];
-    if (!(flags&GAA_FLAG_SKIP_UNICAST)) {
+    if (nic.address && !(flags&GAA_FLAG_SKIP_UNICAST)) {
         data->FirstUnicastAddress=&p->u; p->u.Length=sizeof(p->u);
         p->u.Address=ipv4(&p->ip,nic.address);
         p->u.OnLinkPrefixLength=__builtin_popcount(nic.mask);
@@ -63,7 +73,7 @@ EXPORT ULONG WINAPI GetAdaptersAddresses(ULONG family,ULONG flags,PVOID reserved
         data->FirstGatewayAddress=&p->gateway; p->gateway.Length=sizeof(p->gateway);
         p->gateway.Address=ipv4(&p->router,nic.gateway);
     }
-    if (flags&GAA_FLAG_INCLUDE_PREFIX) {
+    if (nic.address && (flags&GAA_FLAG_INCLUDE_PREFIX)) {
         data->FirstPrefix=&p->prefix; p->prefix.Length=sizeof(p->prefix);
         p->prefix.Address=ipv4(&p->network,nic.address&nic.mask);
         p->prefix.PrefixLength=__builtin_popcount(nic.mask);

@@ -15,6 +15,11 @@ case "${1:-shell}" in
     gui) image=build/shell.img; display=; set -- -nic none ;;
     test)  image=build/sf.img; runner=tools/test.py; set -- -nic none ;;
     sfos|exe)
+        case ${SF_NIC:-virtio} in
+            virtio) nic=virtio-net-pci,disable-modern=on ;;
+            e1000|rtl8139) nic=$SF_NIC ;;
+            *) echo 'Expected SF_NIC=virtio, e1000 or rtl8139' >&2; exit 2 ;;
+        esac
         image=build/sfos/boot.img
         memory=896M
         root=${SFOS_DIR:-state/sfos}/rootfs.ext4
@@ -62,7 +67,7 @@ case "${1:-shell}" in
             done
             forward=,hostfwd=tcp:127.0.0.1:$host_port-:$guest_port
         fi
-        set -- -netdev "user,id=net0$forward" -device virtio-net-pci,netdev=net0,disable-modern=on \
+        set -- -netdev "user,id=net0$forward" -device "$nic,netdev=net0" \
             -drive "if=none,id=root,format=raw,file=$root" -device virtio-blk-pci,drive=root,disable-modern=on ;;
     *) echo 'Usage: ./run.sh [shell|gui|test|sfos [sfos.ext4|sfos.ext4.gz]|exe file.exe [args...]]' >&2; exit 2 ;;
 esac
