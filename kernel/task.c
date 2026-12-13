@@ -165,6 +165,15 @@ _Noreturn void run_init(void) {
     } else {
         strcopy(args->argv[args->argc++],ARG_SIZE,path);
         strcopy(args->env[args->envc++],ARG_SIZE,"PATH=/bin");
+#ifdef __aarch64__
+        Node *cfg=lookup("/.sfargs",false);
+        if (cfg && cfg->size && !cfg->data[cfg->size-1]) {
+            const char *p=(const char *)cfg->data,*end=p+cfg->size;
+            while (p<end && args->argc<MAX_ARGS) {
+                CHECK(strcopy(args->argv[args->argc++],ARG_SIZE,p)); p+=strlen(p)+1;
+            }
+        }
+#endif
     }
     int rc = exec_image(path, args);
     kfree(args);
@@ -225,6 +234,7 @@ int task_clone(u64 flags, u64 stack, u64 ptid, u64 ctid, u64 tls) {
     memcpy(t->comm,current->comm,sizeof(t->comm));
     return t->tid;
 }
+#ifndef __aarch64__
 int nt_thread(u64 start, u64 arg, u64 wrapper) {
     Vm *vm = current->vm;
     if (!vm_check(vm, start, 1, REQUIRE_EXEC) || !vm_check(vm, wrapper, 1, REQUIRE_EXEC)) return -E_INVAL;
@@ -270,6 +280,7 @@ int nt_spawn(const char *path,const char *cwd,const Args *args,Object **stdio,bo
     files_release(t->files); t->state=UNUSED;
     return rc;
 }
+#endif
 int futex_wake(u64 addr, int n) {
     int woke = 0;
     for (int i = 0; i < MAX_TASK && woke < n; ++i) {
@@ -384,6 +395,7 @@ void task_fault(unsigned sig) {
         (current->sigmask & (1ull << (sig-1)))) finish(current, sig);
     else send_signal(current->tid, sig);
 }
+#ifndef __aarch64__
 /* x86-64 Linux rt_sigframe. The kernel's sigset_t here is one 64-bit word. */
 struct SigContext {
     u64 r8,r9,r10,r11,r12,r13,r14,r15,rdi,rsi,rbp,rbx,rdx,rax,rcx,rsp,rip,flags;
@@ -402,18 +414,25 @@ struct SigFrame {
 };
 _Static_assert(offsetof(struct SigFrame,uc.regs) == 48 && offsetof(struct SigFrame,info) == 312,
                "Linux rt_sigframe layout");
+#endif
 static void deliver(void) {
     u64 pending = current->pending & ~current->sigmask;
     if (!pending) return;
     unsigned idx = __builtin_ctzll(pending);
     u64 bit = 1ull << idx;
     current->pending &= ~bit;
+#ifndef __aarch64__
     if (current->abi==WINDOWS && idx==1 && current->vm->console_handler) {
         if (nt_thread(current->vm->console_handler,0,current->vm->thread_start)>0) return;
     }
+#endif
     Action a = current->actions[idx];
     if (a.handler == 1 || (!a.handler && idx == 16)) return;
     if (!a.handler || idx == 8) { finish(current, idx+1); return; }
+#ifdef __aarch64__
+    arm_deliver(idx,&a);
+}
+#else
     Frame *f = &current->frame;
     struct SigFrame sf = {0};
     /* Keep the red zone intact and align the FXSAVE area to 64 bytes. */
@@ -470,6 +489,7 @@ int signal_return(void) {
     };
     return 0;
 }
+#endif
 Frame *schedule(bool timer) {
     Task *previous = current;
     if (timer && current->vm) current->vm->cpu_ticks++;
@@ -484,7 +504,7 @@ Frame *schedule(bool timer) {
                 send_signal(t->tid,14);
             }
             if (t->state==IO_WAIT && t->wake_at<=ticks) {
-                t->frame.rip-=2;
+                t->frame.rip-=SYSCALL_SIZE;
                 wake(t,t->frame.rax);
             } else if (t->state > ZOMBIE && t->wake_at && t->wake_at <= ticks)
                 wake(t, t->state == FUTEX ? -E_TIMEDOUT : t->state == SLEEPING ? 0 : 0x102);
@@ -497,6 +517,10 @@ Frame *schedule(bool timer) {
             arch_activate(t->vm, t->fs, t->gs);
             return &t->frame;
         }
+#ifdef __aarch64__
+        arm_idle();
+#else
         __asm__ volatile("sti; hlt; cli" ::: "memory");
+#endif
     }
 }

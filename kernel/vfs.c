@@ -57,7 +57,11 @@ int vfs_unmount(const char *path) {
     return 0;
 }
 static int mount_list(char *buf) {
-    const char *list="rootfs / rootfs ro 0 0\n/dev/hda1 /disk ext2 ro 0 0\n/dev/hda2 /fat vfat ro 0 0\nproc /proc proc rw 0 0\nsysfs /sys sysfs ro 0 0\ndevtmpfs /dev devtmpfs rw 0 0\n";
+    const char *list="rootfs / rootfs ro 0 0\n"
+#ifndef __aarch64__
+        "/dev/hda1 /disk ext2 ro 0 0\n/dev/hda2 /fat vfat ro 0 0\n"
+#endif
+        "proc /proc proc rw 0 0\nsysfs /sys sysfs ro 0 0\ndevtmpfs /dev devtmpfs rw 0 0\n";
     if (external_root) list="proc /proc proc rw 0 0\nsysfs /sys sysfs ro 0 0\ndevtmpfs /dev devtmpfs rw 0 0\n";
     size_t n=strlen(list); memcpy(buf,list,n);
     if (volume_ready) {
@@ -133,12 +137,19 @@ static void unpack(const u8 *base, size_t size) {
 void vfs_init(void) {
     nodes=kmalloc(NODE_COUNT*sizeof(Node));
     CHECK(nodes);
+#ifdef __aarch64__
+    volume_init();
+    extern const u8 __archive[],__archive_end[];
+    const u8 *archive=__archive;
+    size_t length=__archive_end-__archive;
+#else
     ext2_init();
     fat32_init();
     volume_init();
     void *archive;
     size_t length;
     CHECK(ext2_read_file("boot/initramfs.cpio", &archive, &length, false));
+#endif
     external_root=length>=110 && parse_hex((const u8 *)archive+94)==8 && !memcmp((u8 *)archive+110,".sfroot",8);
     if (external_root) {
         CHECK(volume_ready && lookup("/",false));
@@ -180,7 +191,7 @@ void vfs_init(void) {
     add("/proc/self/maps",MAPS,NULL,0);
     add("/proc/self/mounts",MOUNTS,NULL,0);
     add("/proc/self/fd",DIRECTORY,NULL,0);
-    static const char cpu[]="processor\t: 0\nmodel name\t: SF x86_64\n";
+    static const char cpu[]="processor\t: 0\nmodel name\t: SF " ARCH_NAME "\n";
     add("/proc/cpuinfo",REGULAR,cpu,sizeof(cpu)-1);
     add("/proc/meminfo",MEMINFO,NULL,0);
     add("/proc/mounts",MOUNTS,NULL,0);
@@ -188,8 +199,8 @@ void vfs_init(void) {
     add("/dev/null", NULLDEV, NULL, 0);
     add("/dev/zero", ZERO, NULL, 0);
     add("/proc/self/comm", PROC, NULL, 0);
-    static const char version[] = "Linux version 6.1.0-sf x86_64\n";
-    static const char arch[] = "x86_64\n";
+    static const char version[] = "Linux version 6.1.0-sf " ARCH_NAME "\n";
+    static const char arch[] = ARCH_NAME "\n";
     add("/proc/version", REGULAR, version, sizeof(version) - 1);
     add("/sys/kernel/arch", REGULAR, arch, sizeof(arch) - 1);
     add("/sys/kernel/free_pages", FREE_PAGES, NULL, 0);
@@ -233,6 +244,7 @@ Node *lookup(const char *path, bool fold) {
         if (n) *n=temp;
         return n;
     }
+#ifndef __aarch64__
     bool fat = starts(path,"/fat/");
     if (fat || starts(path, "/disk/")) {
         void *data;
@@ -243,6 +255,7 @@ Node *lookup(const char *path, bool fold) {
             return n;
         }
     }
+#endif
     return NULL;
 }
 int link_target(const char *name,char *out) {
@@ -518,15 +531,19 @@ void object_put(Object *o) {
     if (o->type==SOCK_OBJ) socket_free(o->private);
     if (o->type==AFD_OBJ) { object_put(o->completion); kfree(o->private); }
     if (o->type==EPOLL_OBJ || o->type==PORT_OBJ) kfree(o->private);
+#ifndef __aarch64__
     if (o->type==SECTION_OBJ) nt_section_free(o->section);
+#endif
     if (o->type==FILE_OBJ && o->node && !--o->node->opens && !*o->node->path) {
         kfree((void *)o->node->data); o->node->data=NULL;
     }
     if (o->type==PIPE_OBJ && o->pipe && !--o->pipe->ends) kfree(o->pipe);
+#ifndef __aarch64__
     if (o->type == WINDOW_OBJ) {
         if (o->window && o->window->visible) paint_window(o->window,false);
         kfree(o->window);
     }
+#endif
     kfree(o);
 }
 Files *files_create(Files *src) {
@@ -638,6 +655,7 @@ static i64 pipe_io(Object *o,u64 ptr,size_t n,bool write) {
     }
     return count;
 }
+#ifndef __aarch64__
 i64 random_bytes(u64 dst,size_t n) {
     if (!n) return 0;
     if (!vm_check(current->vm,dst,n,RW)) return -E_FAULT;
@@ -654,6 +672,7 @@ i64 random_bytes(u64 dst,size_t n) {
     }
     return n;
 }
+#endif
 i64 file_read(int fd, u64 dst, size_t n, u64 *offset) {
     Object *sock=object(fd,SOCK_OBJ);
     if (sock) return socket_io(sock,dst,n,false,0,0,0);

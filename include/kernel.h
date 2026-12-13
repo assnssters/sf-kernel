@@ -45,7 +45,17 @@ void unlock(Spinlock *);
 #define NOACCESS 0x200ull
 #define REQUIRE_EXEC 0x400ull
 #define NX (1ull << 63)
+#ifdef __aarch64__
+#define ARCH_NAME "aarch64"
+#define ELF_MACHINE 183
+#define DIRECT 0ull
+#define SYSCALL_SIZE 4
+#else
+#define ARCH_NAME "x86_64"
+#define ELF_MACHINE 62
 #define DIRECT 0xffff800000000000ull
+#define SYSCALL_SIZE 2
+#endif
 static inline void *phys(u64 addr) { return (void *)(DIRECT + addr); }
 typedef struct {
     u64 base, size, offset;
@@ -84,11 +94,23 @@ bool copyout(u64, const void *, size_t);
 bool copyin(void *, u64, size_t);
 bool userstr(char *, size_t, u64);
 
+#ifdef __aarch64__
+/* AArch64 exception frame. x0 is also the system call result. */
+typedef struct {
+    union { u64 x[31]; u64 rax; };
+    u64 rsp,rip,flags,fpcr,fpsr;
+} Frame;
+typedef struct { u64 rax,rdi,rsi,rdx,r10,r8,r9; } Syscall;
+void arm_call(Frame *);
+void arm_idle(void);
+#else
 /* Layout shared with arch/x86_64/entry.S */
 typedef struct {
     u64 r15,r14,r13,r12,r11,r10,r9,r8,rdi,rsi,rbp,rdx,rcx,rbx,rax;
     u64 vector,error,rip,cs,flags,rsp,ss;
 } Frame;
+typedef Frame Syscall;
+#endif
 void arch_init(void);
 void arch_activate(Vm *, u64, u64);
 void arch_reset_fp(void *);
@@ -203,8 +225,8 @@ i64 net_resolve(u64,u64);
 void socket_free(void *);
 unsigned socket_events(Object *);
 i64 socket_io(Object *,u64,size_t,bool,int,u64,u64);
-i64 socket_call(Frame *);
-i64 poll_call(Frame *);
+i64 socket_call(Syscall *);
+i64 poll_call(Syscall *);
 void set_dns(const char *);
 int vfs_mount(const char *,const char *);
 int vfs_unmount(const char *);
@@ -228,6 +250,9 @@ i64 file_copy(int,u64,int,u64,size_t,unsigned);
 enum Abi { LINUX, WINDOWS };
 enum State { UNUSED, READY, ZOMBIE, WAIT_CHILD, WAIT_THREAD, FUTEX, SLEEPING, MUTEX_WAIT, IO_WAIT };
 typedef struct { u64 handler, flags, restorer, mask; } Action;
+#ifdef __aarch64__
+void arm_deliver(unsigned,Action *);
+#endif
 typedef struct task_struct {
     _Alignas(16) u8 fp[512];
     Frame frame;
@@ -272,7 +297,7 @@ int send_signal(int, unsigned);
 int signal_return(void);
 void yield(void);
 Frame *schedule(bool);
-void linux_call(Frame *);
+void linux_call(Syscall *);
 void nt_call(Frame *);
 
 #define MAX_ARGS 64

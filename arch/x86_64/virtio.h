@@ -1,5 +1,7 @@
 #pragma once
-#include "kernel.h"
+#include "io.h"
+static inline u8 virtio_config(u16 port,unsigned i) { return inb(port+20+i); }
+static inline void virtio_ready(u16 port) { outb(port+18,7); }
 typedef struct { u64 addr; u32 len; u16 flags,next; } Desc;
 typedef struct { u32 id,len; } Used;
 typedef struct {

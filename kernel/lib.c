@@ -66,6 +66,7 @@ bool strcopy(char *to, size_t size, const char *from) {
     return true;
 }
 
+#ifndef __aarch64__
 #define COM 0x3f8
 void serial_init(void) {
     outb(COM+1, 0); outb(COM+3, 0x80);
@@ -76,6 +77,7 @@ static void serial_byte(u8 c) {
     while (!(inb(COM+5) & 32)) __asm__ volatile("pause");
     outb(COM, c);
 }
+#endif
 void putc(char c) {
     if (c == '\n') serial_byte('\r');
     serial_byte(c);
@@ -100,14 +102,16 @@ void hex(u64 n) {
     else logstr("0x");
     putc("0123456789abcdef"[n & 15]);
 }
+#ifndef __aarch64__
 _Noreturn void halt(int status) {
     outb(0xf4, status ? 1 : 0);
     for (;;) __asm__ volatile("cli; hlt");
 }
+#endif
 _Noreturn void panic(const char *why) {
     logstr("PANIC "); logstr(why); putc('\n'); halt(1);
 }
 void lock(Spinlock *l) {
-    while (__atomic_exchange_n(&l->held, 1, __ATOMIC_ACQUIRE)) __asm__ volatile("pause");
+    while (__atomic_exchange_n(&l->held, 1, __ATOMIC_ACQUIRE)) arch_pause();
 }
 void unlock(Spinlock *l) { __atomic_store_n(&l->held, 0, __ATOMIC_RELEASE); }

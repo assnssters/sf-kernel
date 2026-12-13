@@ -15,6 +15,8 @@ parser.add_argument('--app', type=Path, help='replace /init with this Linux ELF 
 parser.add_argument('--shell',type=Path,help='use an interactive init')
 parser.add_argument('--bash',type=Path,nargs=4,metavar=('BASH','TINFO','TERMINFO','BUSYBOX'))
 parser.add_argument('--external',action='store_true')
+parser.add_argument('--arm64',type=Path,nargs=2,metavar=('APP','LIB'))
+parser.add_argument('--arm-root',action='store_true')
 parser.add_argument('--win-app', type=Path, action='append', default=[], help='include a PE file in /Windows/Apps')
 parser.add_argument('--win-base', type=Path, default=Path('.'), help='base for relative WIN_APPS and EXE paths')
 parser.add_argument('--exe', nargs=argparse.REMAINDER, help='start a Windows program with these arguments')
@@ -99,6 +101,21 @@ def policy():
         parser.error(f'SF_POLICY: {error}')
 
 
+if args.arm64:
+    app,lib=args.arm64
+    words=shlex.split(args.cmd)
+    if len(words)>=64 or any(len(word.encode())>=512 for word in words):
+        parser.error('CMD exceeds argv limits')
+    add(1,'init',0o100555,app.read_bytes())
+    add(2,'lib',0o40555,b'')
+    for i,name in enumerate(('ld-linux-aarch64.so.1','libc.so.6','libm.so.6'),3):
+        add(i,'lib/'+name,0o100555,(lib/name).read_bytes())
+    add(6,'.sfargs',0o100444,b''.join(word.encode()+b'\0' for word in words))
+    policy()
+    add(0,'TRAILER!!!',0,b'')
+    args.output.write_bytes(archive)
+    raise SystemExit
+
 if args.external:
     try:
         words=shlex.split(args.cmd)
@@ -132,6 +149,10 @@ if args.external:
             parser.error('Expected SF_DNS=IPv4[:port]')
         add(502,'.sfdns',0o100444,address.packed+struct.pack('<H',port))
     ca_bundle()
+    if args.arm_root:
+        add(0,'TRAILER!!!',0,b'')
+        args.output.write_bytes(archive)
+        raise SystemExit
     if not words or words[0]=='/.sfinit':
         add(500,'.sfinit',0o100555,(root.parent/'sfinit').read_bytes())
     add(2,'Windows',0o40555,b'')

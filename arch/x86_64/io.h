@@ -1,5 +1,10 @@
 #pragma once
 #include "kernel.h"
+static inline u32 arch_counter(void) {
+    u32 value;
+    __asm__ volatile("rdtsc":"=a"(value)::"rdx"); return value;
+}
+static inline void arch_pause(void) { __asm__ volatile("pause"); }
 static inline void outw(u16 p,u16 v) { __asm__ volatile("outw %0,%1"::"a"(v),"Nd"(p)); }
 static inline void outl(u16 p,u32 v) { __asm__ volatile("outl %0,%1"::"a"(v),"Nd"(p)); }
 static inline u32 inl(u16 p) { u32 v; __asm__ volatile("inl %1,%0":"=a"(v):"Nd"(p)); return v; }

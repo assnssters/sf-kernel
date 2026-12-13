@@ -24,7 +24,9 @@ void tty_putc(unsigned index,char c) {
         if (host_stdio) serial_output(2,&c,1);
         else putc(c);
     }
+#ifndef __aarch64__
     if (consoles[index].video) video_char(index,c);
+#endif
 }
 bool tty_ready(unsigned index) { return consoles[index].ready!=0; }
 i64 tty_read(Object *o,u64 dst,size_t n) {
@@ -71,9 +73,16 @@ static void input(unsigned index,u8 c) {
 static void activate(unsigned index) {
     if (index>=TTY_COUNT || index==active) return;
     active=index;
+#ifndef __aarch64__
     video_switch(index);
+#endif
     logstr("[tty] tty"); number(index+1); putc('\n');
 }
+#ifdef __aarch64__
+void tty_poll(void) {
+    for (unsigned i=0;i<128 && !(MMIO(0x09000018)&16);i++) input(0,MMIO(0x09000000));
+}
+#else
 static void key(u8 code) {
     static bool shift,ctrl,alt,extended;
     static const char plain[]="\0\0331234567890-=\b\tqwertyuiop[]\n\0asdfghjkl;'`\0\\zxcvbnm,./\0*\0 ";
@@ -106,6 +115,7 @@ void tty_poll(void) {
     for (unsigned i=0;i<128 && (inb(0x3fd)&1);i++) input(0,inb(0x3f8));
     while (inb(0x64)&1) key(inb(0x60));
 }
+#endif
 int tty_ioctl(int fd,unsigned request,u64 ptr) {
     Object *o=object(fd,FILE_OBJ);
     if (!o || o->node->kind!=CONSOLE) return -E_NOTTY;

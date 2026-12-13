@@ -3,11 +3,21 @@
 /* x86-64 Linux syscall register order: rdi, rsi, rdx, r10, r8, r9. */
 struct Timespec { i64 sec, nsec; };
 struct Stat {
+#ifdef __aarch64__
+    u64 dev,ino;
+    u32 mode,nlink,uid,gid;
+    u64 rdev,pad,size;
+    u32 blksize,pad2;
+    u64 blocks;
+    struct Timespec times[3];
+    u64 unused;
+#else
     u64 dev, ino, nlink;
     u32 mode, uid, gid, pad;
     u64 rdev, size, blksize, blocks;
     struct Timespec times[3];
     u64 unused[3];
+#endif
 };
 static int path_flags(int dirfd, u64 ptr, char *path,bool follow) {
     char src[PATH_MAX];
@@ -282,7 +292,7 @@ static int duplicate(int src, int dst, int minimum) {
     f->slot[src]->refs++;
     return dst;
 }
-static i64 dispatch(Frame *f) {
+static i64 dispatch(Syscall *f) {
     u64 a=f->rdi, b=f->rsi, c=f->rdx, d=f->r10, e=f->r8, g=f->r9;
     Vm *vm = current->vm;
     switch (f->rax) {
@@ -373,7 +383,7 @@ static i64 dispatch(Frame *f) {
         if ((int)a<0) { signal_group(-(int)a,b); return 0; }
         return send_signal(a,b);
     case 63: {
-        const char name[6][65] = {"Linux","sf","6.1.0-sf","SF kernel","x86_64","local"};
+        const char name[6][65] = {"Linux","sf","6.1.0-sf","SF kernel",ARCH_NAME,"local"};
         return copyout(a,name,sizeof(name)) ? 0 : -E_FAULT;
     }
     case 72: {
@@ -613,7 +623,7 @@ void strace_summary(void) {
         missing[top]=0;
     }
 }
-void linux_call(Frame *f) {
+void linux_call(Syscall *f) {
     if (f->rax == 15) {
         if (signal_return()) task_fault(11);
         return;

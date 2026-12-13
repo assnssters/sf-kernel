@@ -330,3 +330,5 @@ $(SYS)/ucrtbase.dll $(SYS)/kernelbase.dll $(SYS)/vcruntime140.dll $(SYS)/ntoskrn
 	$(WINCC) $(WINFLAGS) -shared -Wl,-e,0,--image-base,0x1c0000000 $^ -o $@
 build/initramfs: $(ROOT) tools/pack.py
 	python3 tools/pack.py build/root $@
+
+include arch/aarch64/Makefile

@@ -1,9 +1,26 @@
 #include "kernel.h"
 
+#define VALID 1
+#ifdef __aarch64__
+#include "mmu.h"
+#define MAX_PAGES (0x50000000ull / PAGE)
+#define USER (1ull<<55)
+#define TABLE (USER|3)
+#define ADDR 0x0000fffffffff000ull
+static u64 leaf(u64 page,u64 flags) {
+    return page | USER | ARM_PAGE | (flags&NOACCESS?0:1) | (flags&RW?0:ARM_RO) | (flags&NX?ARM_UXN:0);
+}
+static u64 access_flags(u64 entry) {
+    return (entry&VALID?0:NOACCESS) | (entry&ARM_RO?0:RW) | (entry&ARM_UXN?NX:0);
+}
+#else
 #define MAX_PAGES (1024 * 1024 * 1024 / PAGE)
 #define ADDR 0x000ffffffffff000ull
-#define VALID 1
 #define USER 4
+#define TABLE (VALID|USER|RW)
+static u64 leaf(u64 page,u64 flags) { return page|USER|flags|(flags&NOACCESS?0:VALID); }
+static u64 access_flags(u64 entry) { return entry&(RW|NX|NOACCESS); }
+#endif
 static u64 available[MAX_PAGES / 64];
 static u8 references[MAX_PAGES];
 static size_t pages, cursor,total_pages;
@@ -19,6 +36,12 @@ static void mark(size_t n, bool free) {
     else { available[n / 64] &= ~bit; pages--; }
 }
 void memory_init(void) {
+#ifdef __aarch64__
+    extern char __end[];
+    cursor=(u64)__end/PAGE;
+    for (u64 n=cursor;n<MAX_PAGES;n++) mark(n,true);
+    logstr("[mm] virt free pages="); number(pages); putc('\n');
+#else
     struct PACKED Entry { u64 start, length; u32 type; };
     const struct Entry *map = phys(0x5004);
     for (u32 i = 0; i < *(u32 *)phys(0x5000); ++i) {
@@ -28,6 +51,7 @@ void memory_init(void) {
             if (n >= USER_MIN / PAGE && !is_free(n)) mark(n, true);
     }
     logstr("[mm] E820 free pages="); number(pages); putc('\n');
+#endif
     CHECK(pages > 1024);
     total_pages=pages;
 }
@@ -51,7 +75,7 @@ static void list_ranges(struct Range *r,u64 page,unsigned level,u64 va) {
         if (!(pt[i]&USER)) continue;
         u64 start=va+((u64)i<<(12+9*(level-1)));
         if (level>1) { list_ranges(r,pt[i]&ADDR,level-1,start); continue; }
-        u64 flags=pt[i]&(NOACCESS|RW|NX);
+        u64 flags=access_flags(pt[i]);
         if (start!=r->end || flags!=r->flags) { emit_range(r); r->start=start; r->flags=flags; }
         r->end=start+PAGE;
     }
@@ -156,10 +180,18 @@ void kfree(void *ptr) {
 
 void vm_switch(Vm *vm) {
     active_root = vm ? vm->root : (u64)boot_pml4;
+#ifdef __aarch64__
+    __asm__ volatile("dsb ishst; msr ttbr0_el1,%0; isb; tlbi vmalle1; dsb ish; isb" :: "r"(active_root) : "memory");
+#else
     __asm__ volatile("mov %0,%%cr3" :: "r"(active_root) : "memory");
+#endif
 }
 static void invalidate(Vm *vm, u64 va) {
+#ifdef __aarch64__
+    if (active_root==vm->root) __asm__ volatile("dsb ishst; tlbi vaae1,%0; dsb ish; isb" :: "r"(va>>12) : "memory");
+#else
     if (active_root == vm->root) __asm__ volatile("invlpg (%0)" :: "r"(va) : "memory");
+#endif
 }
 /* Drop empty branches bottom-up. A nonzero leaf also covers PROT_NONE. */
 static void prune(u64 **links, unsigned depth) {
@@ -182,8 +214,8 @@ static u64 *walk(Vm *vm, u64 va, bool create, u64 **links) {
             if (!create) return NULL;
             u64 page = page_alloc();
             if (!page) { prune(links,depth); return NULL; }
-            *ent = page | VALID | USER | RW;
-        }
+            *ent = page | TABLE;
+        } else if (!(*ent&USER)) return NULL;
         links[depth++] = ent;
         table = phys(*ent & ADDR);
     }
@@ -208,10 +240,14 @@ Vm *vm_create(void) {
     vm->refs = 1;
     vm->next = 0x2000000000ull;
     vm->thread_top = STACK_TOP - 2 * STACK_SIZE;
+    *(u64 *)phys(root) = pdpt | TABLE;
+    *(u64 *)phys(pdpt) = dir | TABLE;
+#ifdef __aarch64__
+    arm_kernel_blocks(phys(pdpt),phys(dir));
+#else
     ((u64 *)phys(root))[256] = boot_pml4[256];
-    *(u64 *)phys(root) = pdpt | VALID | USER | RW;
-    *(u64 *)phys(pdpt) = dir | VALID | USER | RW;
     *(u64 *)phys(dir) = 0x83; /* low 2 MiB, supervisor only */
+#endif
     return vm;
 }
 static void free_table(u64 page, int level) {
@@ -263,7 +299,7 @@ bool vm_map(Vm *vm, u64 va, size_t n, u64 flags) {
             vm_unmap(vm, FLOOR(va), a - FLOOR(va));
             return false;
         }
-        *ent = page | USER | flags | (flags & NOACCESS ? 0 : VALID);
+        *ent = leaf(page,flags);
         invalidate(vm, a);
     }
     return true;
@@ -277,7 +313,7 @@ bool vm_map_pages(Vm *vm,u64 va,const u64 *pages,size_t count,u64 flags) {
             vm_unmap(vm,va,i*PAGE);
             return false;
         }
-        *ent=pages[i]|USER|flags|(flags&NOACCESS?0:VALID);
+        *ent=leaf(pages[i],flags);
         invalidate(vm,va+i*PAGE);
     }
     return true;
@@ -287,15 +323,16 @@ bool vm_check(Vm *vm, u64 va, size_t n, u64 flags) {
     if (!range(va, n)) return false;
     for (u64 a = FLOOR(va); a < va + n; a += PAGE) {
         u64 *ent = pte(vm, a);
-        if (!ent || !(*ent & VALID) || (flags & RW && !(*ent & RW)) ||
-            (flags & REQUIRE_EXEC && (*ent & NX))) return false;
+        if (!ent || !(*ent & VALID)) return false;
+        u64 prot=access_flags(*ent);
+        if ((flags & RW && !(prot & RW)) || (flags & REQUIRE_EXEC && (prot & NX))) return false;
     }
     return true;
 }
 bool vm_flags(Vm *vm, u64 va, u64 *flags) {
     u64 *ent = pte(vm, va);
     if (!ent || !(*ent & USER)) return false;
-    *flags = *ent & (RW | NX | NOACCESS);
+    *flags = access_flags(*ent);
     return true;
 }
 bool vm_protect(Vm *vm, u64 va, size_t n, u64 flags) {
@@ -306,7 +343,7 @@ bool vm_protect(Vm *vm, u64 va, size_t n, u64 flags) {
     }
     for (u64 a = FLOOR(va); a < va + n; a += PAGE) {
         u64 *ent = pte(vm, a);
-        *ent = (*ent & ADDR) | USER | flags | (flags & NOACCESS ? 0 : VALID);
+        *ent = leaf(*ent & ADDR,flags);
         invalidate(vm, a);
     }
     return true;
@@ -349,7 +386,7 @@ static bool copy_table(Vm *dst, u64 page, int level, u64 prefix) {
         if (level > 1) {
             if (!copy_table(dst, table[i] & ADDR, level - 1, va)) return false;
         } else {
-            if (!vm_map(dst,va,PAGE,table[i] & (RW | NX | NOACCESS))) return false;
+            if (!vm_map(dst,va,PAGE,access_flags(table[i]))) return false;
             u64 *entry = pte(dst,va);
             memcpy(phys(*entry & ADDR),phys(table[i] & ADDR),PAGE);
         }

@@ -25,10 +25,7 @@ bool net_info(u64 out) {
     return copyout(out,&counters,sizeof(counters));
 }
 u32 sys_now(void) { return ticks*(1000/HZ); }
-u32 net_random(void) {
-    u32 value;
-    __asm__ volatile("rdtsc":"=a"(value)::"rdx"); return value;
-}
+u32 net_random(void) { return arch_counter(); }
 /* With no offloads negotiated, the legacy virtio-net header is ten zero bytes. */
 static err_t transmit(struct netif *dev,struct pbuf *p) {
     (void)dev;
@@ -39,12 +36,12 @@ static err_t transmit(struct netif *dev,struct pbuf *p) {
     tx.desc[0]=(Desc){dma(buf),10u+p->tot_len,0,0};
     submit(&tx,0);
     Used u;
-    while (!complete(&tx,&u)) __asm__ volatile("pause");
+    while (!complete(&tx,&u)) arch_pause();
     return ERR_OK;
 }
 static err_t ethernet_init(struct netif *dev) {
     dev->name[0]='s'; dev->name[1]='f'; dev->mtu=1500; dev->hwaddr_len=6;
-    for (int i=0;i<6;i++) dev->hwaddr[i]=inb(rx.port+20+i);
+    for (int i=0;i<6;i++) dev->hwaddr[i]=virtio_config(rx.port,i);
     dev->flags=NETIF_FLAG_BROADCAST|NETIF_FLAG_ETHARP|NETIF_FLAG_ETHERNET;
     dev->output=etharp_output; dev->linkoutput=transmit;
     return ERR_OK;
@@ -110,7 +107,7 @@ void net_init(void) {
     if (!port) return;
     ring_init(&rx,port,0); ring_init(&tx,port,1);
     frames=kmalloc(rx.size*2048); CHECK(frames);
-    outb(port+18,7);
+    virtio_ready(port);
     for (unsigned i=0;i<rx.size;i++) {
         rx.desc[i]=(Desc){dma(frames+i*2048),2048,2,0}; submit(&rx,i);
     }
@@ -289,7 +286,7 @@ i64 socket_io(Object *o,u64 buf,size_t n,bool write,int flags,u64 addr,u64 len) 
     err_t err=s->udp?udp_sendto(s->udp,p,&ip,lwip_ntohs(dst.port)):raw_sendto(s->raw,p,&ip);
     pbuf_free(p); return err?-101:(i64)n;
 }
-i64 socket_call(Frame *f) {
+i64 socket_call(Syscall *f) {
     int nr=f->rax; u64 a=f->rdi,b=f->rsi,c=f->rdx,d=f->r10,e=f->r8,g=f->r9;
     if (nr==41) {
         if (a!=2) return -97;

@@ -1,4 +1,5 @@
 #include "kernel.h"
+#include "io.h"
 
 bool quiet_exec;
 
@@ -30,7 +31,7 @@ static bool initial_stack(Image *img, const Args *args, const struct ElfInfo *ap
         words[n++] = 0;
     }
     u32 seed[4];
-    for (int i = 0; i < 4; ++i) __asm__ volatile("rdtsc" : "=a"(seed[i]) :: "rdx");
+    for (int i = 0; i < 4; ++i) seed[i]=arch_counter();
     sp -= sizeof(seed);
     if (!vm_put(img->vm, sp, seed, sizeof(seed))) return false;
     u64 aux[] = {3,app->phdr, 4,sizeof(struct Program), 5,app->count, 6,PAGE, 7,interp, 9,app->entry,
@@ -43,7 +44,7 @@ static bool initial_stack(Image *img, const Args *args, const struct ElfInfo *ap
 static bool map_elf(Node *file, Vm *vm, u64 dynbase, struct ElfInfo *info) {
     const struct Elf *e = (const void *)file->data;
     if (file->size < sizeof(*e) || memcmp(e->ident, "\177ELF\2\1\1", 7) ||
-        (e->type != 2 && e->type != 3) || e->machine != 62 || e->version != 1 ||
+        (e->type != 2 && e->type != 3) || e->machine != ELF_MACHINE || e->version != 1 ||
         e->entsize != sizeof(struct Program) || e->phoff > file->size ||
         e->count > (file->size-e->phoff)/e->entsize) return false;
     u64 bias = e->type == 3 ? dynbase : 0;
@@ -130,8 +131,16 @@ static int load_image(const char *path, const Args *args,int depth) {
     if (!img.vm) return -E_NOMEM;
     bool pe = file->size >= 2 && !memcmp(file->data, "MZ", 2);
     current->denied=policy_exec(file->path);
-    if (!vm_map(img.vm, STACK_TOP - STACK_SIZE, STACK_SIZE, RW | NX) ||
-        !(pe ? load_pe(file, &img, args) : load_elf(file, &img, args))) {
+    bool loaded=vm_map(img.vm, STACK_TOP - STACK_SIZE, STACK_SIZE, RW | NX);
+#ifdef __aarch64__
+    /* mov x8, #__NR_rt_sigreturn; svc #0 */
+    const u32 trampoline[]={0xd2801168,0xd4000001};
+    loaded=loaded && !pe && load_elf(file,&img,args) && vm_map(img.vm,STACK_TOP,PAGE,0) &&
+           vm_put(img.vm,STACK_TOP,trampoline,sizeof(trampoline));
+#else
+    loaded=loaded && (pe ? load_pe(file, &img, args) : load_elf(file, &img, args));
+#endif
+    if (!loaded) {
         vm_release(img.vm);
         current->denied=saved;
         return -E_NOEXEC;
@@ -140,7 +149,11 @@ static int load_image(const char *path, const Args *args,int depth) {
         if (current->files->cloexec & (1u << i)) close_fd(i);
     vm_release(current->vm);
     current->vm = img.vm;
+#ifdef __aarch64__
+    current->frame = (Frame){.rip=img.entry,.rsp=img.sp};
+#else
     current->frame = (Frame){.cs=0x23, .ss=0x1b, .rip=img.entry, .rsp=img.sp, .flags=0x202};
+#endif
     current->fs = current->clear_tid = current->robust = 0;
     current->gs = img.gs;
     current->abi = img.abi;
@@ -159,7 +172,13 @@ static int load_image(const char *path, const Args *args,int depth) {
     }
     if (!quiet_exec) {
         logstr(pe ? "[exec] PE32+ " : "[exec] ELF64 "); logstr(path);
-        logstr(" pid="); number(current->pid); logstr(" ring=3 entry="); hex(img.entry); putc('\n');
+        logstr(" pid="); number(current->pid);
+#ifdef __aarch64__
+        logstr(" EL0 entry=");
+#else
+        logstr(" ring=3 entry=");
+#endif
+        hex(img.entry); putc('\n');
     }
     return 0;
 }

@@ -1,6 +1,10 @@
 #include "kernel.h"
 
+#ifdef __aarch64__
+typedef struct { u32 events; u64 data; } Event;
+#else
 typedef struct PACKED { u32 events; u64 data; } Event;
+#endif
 typedef struct { int fd; u16 events,revents; } Pollfd;
 
 static unsigned ready(int fd) {
@@ -28,7 +32,7 @@ static int interval(u64 ptr,bool usec,i64 *ms) {
     if (t[0]<0 || t[0]>INT32_MAX || t[1]<0 || t[1]>=1000*unit) return -E_INVAL;
     *ms=t[0]*1000+(t[1]+unit-1)/unit; return 0;
 }
-i64 poll_call(Frame *f) {
+i64 poll_call(Syscall *f) {
     int nr=f->rax,rc=0; u64 a=f->rdi,b=f->rsi,c=f->rdx,d=f->r10;
     i64 ms=(int)c;
     if (nr==213 || nr==291) {

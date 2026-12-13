@@ -41,13 +41,14 @@ def console(serial, exe):
 
 
 exe = sys.argv[1] == '--exit-status'
-with subprocess.Popen(sys.argv[2 if exe else 1:], stdout=subprocess.PIPE) as guest:
+psci = sys.argv[1] == '--psci'
+with subprocess.Popen(sys.argv[2 if exe or psci else 1:], stdout=subprocess.PIPE) as guest:
     diagnostics = b''
     for chunk in console(guest.stdout, exe):
         diagnostics = (diagnostics + chunk)[-4096:]
     result = re.search(rb'\[init\] status=(\d+) ticks=\d+ timer switches=\d+\r?\n\Z', diagnostics)
     status = int(result[1]) if result else None
-    if status is None or guest.wait() != (3 if status else 1):
+    if status is None or guest.wait() != (0 if psci else 3 if status else 1):
         if exe:
             sys.stderr.buffer.write(diagnostics)
         sys.exit('Guest did not exit successfully')
