@@ -1,0 +1,47 @@
+SF kernel x86_64
+[cpu] long mode GDT/TSS IDT syscall PIT=100Hz
+[mm] E820 free pages=97757
+[pass] PMM heap page isolation fork copy reclaim
+[video] VBE 640x480x32
+[ext2] IDE partition mounted read-only at /disk, block size=4096
+[fat32] IDE partition mounted read-only at /fat
+[block] virtio-blk
+[volume] ext mounted rw
+[vfs] external root mounted on /
+[vfs] dev, proc, sys, tmp mounted
+[net] DHCP 10.0.2.15 gateway 10.0.2.2 DNS 10.0.2.3
+[elf] PT_INTERP /lib/ld-musl-x86_64.so.1
+[exec] ELF64 /bin/busybox pid=1 ring=3 entry=0x7f000006a9d5
+[elf] PT_INTERP /lib/ld-musl-x86_64.so.1
+[exec] ELF64 /bin/busybox pid=2 ring=3 entry=0x7f000006a9d5
+nameserver 10.0.2.3
+[exec] ELF64 /nettest pid=3 ring=3 entry=0x4015d4
+[pass] AF_UNIX socketpair epoll timeout shutdown
+[pass] UDP loopback sendto recvfrom select
+[pass] TCP bind listen connect accept4 getpeername poll FIN
+[elf] PT_INTERP /lib/ld-musl-x86_64.so.1
+[exec] ELF64 /bin/busybox pid=4 ring=3 entry=0x7f000006a9d5
+Server:		10.0.2.2:58871
+Address:	10.0.2.2:58871
+
+Non-authoritative answer:
+Name:	probe.sf.test
+Address: 10.0.2.2
+
+[elf] PT_INTERP /lib/ld-musl-x86_64.so.1
+[exec] ELF64 /bin/busybox pid=5 ring=3 entry=0x7f000006a9d5
+PING 10.0.2.2 (10.0.2.2): 56 data bytes
+64 bytes from 10.0.2.2: seq=0 ttl=255 time=10.000 ms
+
+--- 10.0.2.2 ping statistics ---
+1 packets transmitted, 1 packets received, 0% packet loss
+round-trip min/avg/max = 10.000/10.000/10.000 ms
+[elf] PT_INTERP /lib/ld-musl-x86_64.so.1
+[exec] ELF64 /bin/busybox pid=1 ring=3 entry=0x7f000006a9d5
+Connecting to 10.0.2.2:39817 (10.0.2.2:39817)
+writing to stdout
+SF over HTTP e3c1b0ac1ef745cd091cd943
+
+-                    100% |********************************|    38  0:00:00 ETA
+written to stdout
+[init] status=0 ticks=36 timer switches=8

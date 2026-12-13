@@ -1,0 +1,153 @@
+#include "kernel.h"
+#include "virtio.h"
+#include <ext4.h>
+
+/* Separate from the boot disk. lwext4's physical I/O buffers must be DMA-able. */
+bool external_root,volume_ready;
+static int noop(struct ext4_blockdev *dev) { (void)dev; return 0; }
+static int bread(struct ext4_blockdev *dev,void *buf,u64 lba,u32 n) {
+    (void)dev;
+    return data_sector(false,lba,buf,n)?0:E_IO;
+}
+static int bwrite(struct ext4_blockdev *dev,const void *buf,u64 lba,u32 n) {
+    (void)dev;
+    return data_sector(true,lba,(void *)buf,n)?0:E_IO;
+}
+EXT4_BLOCKDEV_STATIC_INSTANCE(device,512,0,noop,bread,bwrite,noop,NULL,NULL);
+void volume_init(void) {
+    u64 size=block_init();
+    if (!size) return;
+    device.bdif->ph_bcnt=size;
+    device.part_size=size*512;
+    CHECK(!ext4_device_register(&device,"root"));
+    int rc=ext4_mount("root","/",false);
+    if (rc) { logstr("[volume] mount failed errno="); number(rc); putc('\n'); return; }
+    volume_ready=true;
+    logstr("[volume] ext mounted rw\n");
+}
+int volume_sync(bool close) {
+    if (!volume_ready) return 0;
+    int rc=ext4_cache_flush("/");
+    if (!rc && close) { rc=ext4_umount("/"); volume_ready=rc!=0; }
+    return rc || !data_flush() ? -E_IO : 0;
+}
+int volume_stats(StatFs *st) {
+    struct ext4_mount_stats info;
+    if (!volume_ready || ext4_mount_point_stats("/",&info)) return -E_IO;
+    *st=(StatFs){.type=0xef53,.bsize=info.block_size,.frsize=info.block_size,
+        .blocks=info.blocks_count,.bfree=info.free_blocks_count,.bavail=info.free_blocks_count,
+        .files=info.inodes_count,.ffree=info.free_inodes_count,.fsid=2,.namelen=255,.flags=32};
+    return 0;
+}
+const char *disk_path(const char *path) {
+    if (!volume_ready) return NULL;
+    if (!external_root) return starts(path,"/vol/")?path+4:equal(path,"/vol")?"/":NULL;
+    if (starts(path,"/dev/") || starts(path,"/proc/") || starts(path,"/sys/") || starts(path,"/tmp/")) return NULL;
+    return path;
+}
+bool volume_stat(Node *n) {
+    struct ext4_inode raw;
+    const char *path=disk_path(n->path);
+    if (!path || ext4_raw_inode_fill(path,&n->ino,&raw)) return false;
+    n->mode=raw.mode; n->uid=raw.uid; n->gid=raw.gid; n->links=raw.links_count;
+    n->atime=raw.access_time; n->mtime=raw.modification_time;
+    n->disk=true;
+    n->size=raw.size_lo;
+    n->kind=(raw.mode&0170000)==0040000?DIRECTORY:(raw.mode&0170000)==0120000?SYMLINK:REGULAR;
+    return true;
+}
+bool node_load(Node *n) {
+    if (!n || n->data || !n->disk || n->kind!=REGULAR) return n && n->data;
+    const char *path=disk_path(n->path);
+    ext4_file f;
+    if (!path || n->size>128*1024*1024 || ext4_fopen(&f,path,"r")) return false;
+    u8 *buf=kmalloc(n->size+1);
+    size_t len=0;
+    int rc=buf && n->size?ext4_fread(&f,buf,n->size,&len):0;
+    ext4_fclose(&f);
+    if (!buf || rc || len!=n->size) { kfree(buf); return false; }
+    n->data=buf; return true;
+}
+int volume_link(const char *name,char *out) {
+    const char *path=disk_path(name);
+    size_t n=0;
+    if (!path || ext4_readlink(path,out,PATH_MAX-1,&n)) return -E_INVAL;
+    out[n]=0; return n;
+}
+int volume_item(const char *name,u64 *off,char *out,unsigned *ino,unsigned *type) {
+    const char *path=disk_path(name);
+    ext4_dir d;
+    if (!path || ext4_dir_open(&d,path)) return -E_NOTDIR;
+    d.next_off=*off;
+    const ext4_direntry *e=ext4_dir_entry_next(&d);
+    int rc=0;
+    if (e) {
+        static const unsigned types[]={0,8,4,2,6,1,12,10};
+        *ino=e->inode; *type=types[e->inode_type&7];
+        *off=d.next_off; rc=e->name_length;
+        memcpy(out,e->name,rc); out[rc]=0;
+    }
+    ext4_dir_close(&d); return rc;
+}
+static int extend(ext4_file *f,u64 end) {
+    static const char zero[4096];
+    if (end>128*1024*1024) return E_FBIG;
+    while (f->fsize<end) {
+        size_t done=0;
+        f->fpos=f->fsize;
+        int rc=ext4_fwrite(f,zero,MIN(sizeof(zero),end-f->fsize),&done);
+        if (rc || !done) return rc?rc:E_IO;
+    }
+    return 0;
+}
+i64 volume_write(Node *n,u64 offset,const void *src,size_t len) {
+    const char *path=disk_path(n->path);
+    ext4_file f;
+    if (!path || ext4_fopen(&f,path,"r+")) return -E_IO;
+    int rc=extend(&f,offset); size_t done=0;
+    f.fpos=offset;
+    if (!rc) rc=ext4_fwrite(&f,src,len,&done);
+    ext4_fclose(&f);
+    invalidate_node(n->path);
+    return rc?-(i64)rc:(i64)done;
+}
+int volume_change(enum Mutation op,const char *src,const char *dst,u64 a,u64 b) {
+    const char *path=disk_path(src),*other=dst && op!=SYM?disk_path(dst):dst;
+    if (!path || (dst && !other)) return -E_ROFS;
+    if (equal(path,"/")) return -16;
+    ext4_file f;
+    int rc=0;
+    switch (op) {
+    case CREATE_FILE:
+        rc=ext4_fopen2(&f,path,O_CREAT|O_WRONLY|O_EXCL);
+        if (!rc) { ext4_fclose(&f); rc=ext4_mode_set(path,a&07777); }
+        break;
+    case REMOVE_FILE: rc=ext4_fremove(path); break;
+    case MKDIR:
+        if (!ext4_inode_exist(path,EXT4_DE_DIR)) return -E_EXIST;
+        rc=ext4_dir_mk(path);
+        if (!rc) rc=ext4_mode_set(path,a&07777);
+        break;
+    case RMDIR: {
+        u64 off=0; char name[256]; unsigned ino,type;
+        while (volume_item(src,&off,name,&ino,&type)>0)
+            if (!equal(name,".") && !equal(name,"..")) return -39;
+        rc=ext4_dir_rm(path); break;
+    }
+    case RENAME: rc=ext4_frename(path,other); break;
+    case LINK: rc=ext4_flink(path,other); break;
+    case SYM: rc=ext4_fsymlink(other,path); break;
+    case TRUNCATE:
+        rc=ext4_fopen(&f,path,"r+");
+        if (!rc) { rc=a>f.fsize?extend(&f,a):ext4_ftruncate(&f,a); ext4_fclose(&f); }
+        break;
+    case CHMOD: rc=ext4_mode_set(path,a&07777); break;
+    case CHOWN: rc=ext4_owner_set(path,a,b); break;
+    case TIMES: rc=ext4_atime_set(path,a); if (!rc) rc=ext4_mtime_set(path,b); break;
+    }
+    if (!rc) {
+        invalidate_node(src);
+        if (dst && op!=SYM) invalidate_node(dst);
+    }
+    return -rc;
+}

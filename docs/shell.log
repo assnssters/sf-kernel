@@ -1,0 +1,59 @@
+SF kernel x86_64
+[cpu] long mode GDT/TSS IDT syscall PIT=100Hz
+[mm] E820 free pages=32224
+[pass] PMM heap page isolation fork copy reclaim
+[video] VBE 640x480x32
+[ext2] IDE partition mounted read-only at /disk, block size=4096
+[fat32] IDE partition mounted read-only at /fat
+[vfs] dev, proc, sys, tmp mounted
+[exec] ELF64 /init pid=1 ring=3 entry=0x401898
+sfsh pid=1
+sfsh$ cd /tmp; pwd
+/tmp
+sfsh$ export CARD=green; echo "$CARD test"
+green test
+sfsh$ echo first >file; echo second >>file; cat <file | cat
+first
+second
+sfsh$ false && echo bad || echo $?; true && echo done
+1
+done
+sfsh$ ls /bin
+check
+client.exe
+dynamic
+glibc
+hello.exe
+native.exe
+plugin.dll
+storage
+window.exe
+incomplete.elf
+incomplete.exe
+sfsh$ env
+PATH=/bin
+CARD=green
+sfsh$ ps
+1 /init
+14 /init
+sfsh$ mount -t tmpfs none /mnt; echo yes >/mnt/a; cat /mnt/a; umount /mnt
+yes
+sfsh$ glibc
+[elf] PT_INTERP /lib64/ld-linux-x86-64.so.2
+[exec] ELF64 /bin/glibc pid=19 ring=3 entry=0x7f00000232c0
+Hello from a Linux main() on SF
+sfsh$ hello.exe
+[pe] DLLs=3 IAT=59 DIR64=10 exe=0x140001420
+[exec] PE32+ /bin/hello.exe pid=20 ring=3 entry=0x180001297
+Hello from a MinGW main() on SF
+sfsh$ true &
+[21]
+sfsh$ uname -a
+Linux sf 6.1.0-sf SF kernel x86_64
+sfsh$ echo ABC D
+ABD
+sfsh$ cat
+^C
+sfsh$ echo $?
+130
+sfsh$ [init] status=0 ticks=72 timer switches=32

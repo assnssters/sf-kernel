@@ -1,0 +1,341 @@
+#include "kernel.h"
+
+#define MAX_PAGES (1024 * 1024 * 1024 / PAGE)
+#define ADDR 0x000ffffffffff000ull
+#define VALID 1
+#define USER 4
+static u64 available[MAX_PAGES / 64];
+static size_t pages, cursor,total_pages;
+static Spinlock pmm;
+static u64 active_root;
+extern u64 boot_pml4[];
+
+static bool is_free(size_t n) { return available[n / 64] & (1ull << (n % 64)); }
+static void mark(size_t n, bool free) {
+    u64 bit = 1ull << (n % 64);
+    if (free) { available[n / 64] |= bit; pages++; }
+    else { available[n / 64] &= ~bit; pages--; }
+}
+void memory_init(void) {
+    struct PACKED Entry { u64 start, length; u32 type; };
+    const struct Entry *map = phys(0x5004);
+    for (u32 i = 0; i < *(u32 *)phys(0x5000); ++i) {
+        if (map[i].type != 1) continue;
+        u64 end = MIN(MAX_PAGES, (map[i].start + map[i].length) / PAGE);
+        for (u64 n = ROUND(map[i].start, PAGE) / PAGE; n < end; ++n)
+            if (n >= USER_MIN / PAGE && !is_free(n)) mark(n, true);
+    }
+    logstr("[mm] E820 free pages="); number(pages); putc('\n');
+    CHECK(pages > 1024);
+    total_pages=pages;
+}
+size_t free_pages(void) { return pages; }
+static char *digits(char *p,u64 value,unsigned base,unsigned min) {
+    if (value>=base || min>1) p=digits(p,value/base,base,min?min-1:0);
+    *p++="0123456789abcdef"[value%base]; return p;
+}
+struct Range { u64 start,end,flags; char *out,*limit; };
+static void emit_range(struct Range *r) {
+    if (!r->end || r->out+96>=r->limit) return;
+    char *p=digits(r->out,r->start,16,8); *p++='-';
+    p=digits(p,r->end,16,8); *p++=' ';
+    *p++=r->flags&NOACCESS?'-':'r'; *p++=r->flags&RW?'w':'-'; *p++=r->flags&NX?'-':'x';
+    const char tail[]="p 00000000 00:00 0\n";
+    memcpy(p,tail,sizeof(tail)-1); r->out=p+sizeof(tail)-1;
+}
+static void list_ranges(struct Range *r,u64 page,unsigned level,u64 va) {
+    const u64 *pt=phys(page);
+    for (unsigned i=0;i<(level==4?256:512);i++) {
+        if (!(pt[i]&USER)) continue;
+        u64 start=va+((u64)i<<(12+9*(level-1)));
+        if (level>1) { list_ranges(r,pt[i]&ADDR,level-1,start); continue; }
+        u64 flags=pt[i]&(NOACCESS|RW|NX);
+        if (start!=r->end || flags!=r->flags) { emit_range(r); r->start=start; r->flags=flags; }
+        r->end=start+PAGE;
+    }
+}
+size_t memory_info(char *buf,size_t size,bool maps) {
+    if (maps) {
+        struct Range r={.out=buf,.limit=buf+size};
+        list_ranges(&r,current->vm->root,4,0); emit_range(&r);
+        return r.out-buf;
+    }
+    memcpy(buf,"MemTotal: ",10); char *p=digits(buf+10,total_pages*4,10,1);
+    memcpy(p," kB\nMemFree: ",13); p=digits(p+13,pages*4,10,1);
+    memcpy(p," kB\n",4); return p+4-buf;
+}
+static u64 allocate(size_t count) {
+    lock(&pmm);
+    if (!count || count > pages) { unlock(&pmm); return 0; }
+    for (size_t n = cursor, run = 0; n < MAX_PAGES; ++n) {
+        run = is_free(n) ? run + 1 : 0;
+        if (run != count) continue;
+        size_t start = n + 1 - count;
+        for (size_t i = start; i <= n; ++i) mark(i, false);
+        if (count == 1) cursor = n + 1;
+        unlock(&pmm);
+        memset(phys(start * PAGE), 0, count * PAGE);
+        return start * PAGE;
+    }
+    unlock(&pmm);
+    return 0;
+}
+u64 page_alloc(void) { return allocate(1); }
+void page_free(u64 addr) {
+    size_t n = addr / PAGE;
+    lock(&pmm);
+    CHECK(n >= USER_MIN / PAGE && n < MAX_PAGES && !is_free(n));
+    mark(n, true);
+    if (cursor > n) cursor = n;
+    unlock(&pmm);
+}
+
+/* Page-backed heap with splitting and coalescing within each extent. */
+typedef struct Block {
+    struct Block *next;
+    size_t bytes, extent;
+    bool used;
+} Block;
+static Block *blocks;
+static Spinlock heap;
+void *kmalloc(size_t size) {
+    if (size == 0 || size > MAX_PAGES * PAGE) return NULL;
+    size = ROUND(size, 16ull);
+    lock(&heap);
+    Block *b = blocks;
+    while (b && (b->used || b->bytes < size)) b = b->next;
+    if (!b) {
+        size_t count = ROUND(size + sizeof(*b), PAGE) / PAGE;
+        u64 addr = allocate(count);
+        if (!addr) { unlock(&heap); return NULL; }
+        b = phys(addr);
+        *b = (Block){blocks, count * PAGE - sizeof(*b), count, false};
+        blocks = b;
+    }
+    if (b->bytes >= size + sizeof(*b) + 16) {
+        Block *tail = (void *)((u8 *)(b + 1) + size);
+        *tail = (Block){b->next, b->bytes - size - sizeof(*b), 0, false};
+        b->next = tail;
+        b->bytes = size;
+    }
+    b->used = true;
+    unlock(&heap);
+    return memset(b + 1, 0, size);
+}
+void kfree(void *ptr) {
+    if (!ptr) return;
+    lock(&heap);
+    Block *b = (Block *)ptr - 1;
+    CHECK(b->used);
+    b->used = false;
+    for (Block **link = &blocks; *link;) {
+        Block *head = *link;
+        while (!head->used && head->next && !head->next->used && !head->next->extent) {
+            head->bytes += sizeof(*head) + head->next->bytes;
+            head->next = head->next->next;
+        }
+        if (!head->used && head->extent && head->bytes + sizeof(*head) == head->extent * PAGE) {
+            *link = head->next;
+            size_t count = head->extent;
+            for (size_t i = 0; i < count; ++i) page_free((u64)head - DIRECT + i * PAGE);
+        } else link = &head->next;
+    }
+    unlock(&heap);
+}
+
+void vm_switch(Vm *vm) {
+    active_root = vm ? vm->root : (u64)boot_pml4;
+    __asm__ volatile("mov %0,%%cr3" :: "r"(active_root) : "memory");
+}
+static void invalidate(Vm *vm, u64 va) {
+    if (active_root == vm->root) __asm__ volatile("invlpg (%0)" :: "r"(va) : "memory");
+}
+/* Drop empty branches bottom-up. A nonzero leaf also covers PROT_NONE. */
+static void prune(u64 **links, unsigned depth) {
+    while (depth) {
+        u64 *entry = links[--depth];
+        u64 addr = *entry & ADDR;
+        u64 *table = phys(addr);
+        for (unsigned i = 0; i < 512; ++i) if (table[i]) return;
+        *entry = 0;
+        page_free(addr);
+    }
+}
+static u64 *walk(Vm *vm, u64 va, bool create, u64 **links) {
+    if (va >= USER_TOP || va < USER_MIN) return NULL;
+    u64 *table = phys(vm->root);
+    unsigned depth = 0;
+    for (int s = 39; s >= 21; s -= 9) {
+        u64 *ent = &table[(va >> s) & 511];
+        if (!(*ent & VALID)) {
+            if (!create) return NULL;
+            u64 page = page_alloc();
+            if (!page) { prune(links,depth); return NULL; }
+            *ent = page | VALID | USER | RW;
+        }
+        links[depth++] = ent;
+        table = phys(*ent & ADDR);
+    }
+    return &table[(va >> 12) & 511];
+}
+static u64 *pte(Vm *vm, u64 va) {
+    u64 *links[3];
+    return walk(vm,va,false,links);
+}
+Vm *vm_create(void) {
+    Vm *vm = kmalloc(sizeof(*vm));
+    if (!vm) return NULL;
+    u64 root = page_alloc(), pdpt = page_alloc(), dir = page_alloc();
+    if (!root || !pdpt || !dir) {
+        if (root) page_free(root);
+        if (pdpt) page_free(pdpt);
+        if (dir) page_free(dir);
+        kfree(vm);
+        return NULL;
+    }
+    vm->root = root;
+    vm->refs = 1;
+    vm->next = 0x2000000000ull;
+    vm->thread_top = STACK_TOP - 2 * STACK_SIZE;
+    ((u64 *)phys(root))[256] = boot_pml4[256];
+    *(u64 *)phys(root) = pdpt | VALID | USER | RW;
+    *(u64 *)phys(pdpt) = dir | VALID | USER | RW;
+    *(u64 *)phys(dir) = 0x83; /* low 2 MiB, supervisor only */
+    return vm;
+}
+static void free_table(u64 page, int level) {
+    u64 *table = phys(page);
+    for (int i = 0; i < (level == 4 ? 256 : 512); ++i) {
+        if (!(table[i] & USER)) continue;
+        u64 addr = table[i] & ADDR;
+        if (level == 1) page_free(addr);
+        else free_table(addr, level - 1);
+    }
+    page_free(page);
+}
+void vm_release(Vm *vm) {
+    if (!vm || --vm->refs) return;
+    if (active_root == vm->root) vm_switch(NULL);
+    free_table(vm->root, 4);
+    kfree(vm);
+}
+static bool range(u64 va, size_t n) {
+    return va >= USER_MIN && va < USER_TOP && n <= USER_TOP - va;
+}
+void vm_unmap(Vm *vm, u64 va, size_t n) {
+    if (!n || !range(va, n)) return;
+    u64 end = ROUND(va+n,PAGE);
+    for (u64 a = FLOOR(va); a < end;) {
+        /* One walk and one emptiness check per 2 MiB leaf table. */
+        u64 limit = MIN(end, ROUND(a+1,512*PAGE));
+        u64 *links[3], *ent = walk(vm,a,false,links);
+        if (!ent) { a = limit; continue; }
+        for (; a < limit; a += PAGE, ++ent) {
+            if (!(*ent & USER)) continue;
+            u64 page = *ent & ADDR;
+            *ent = 0;
+            invalidate(vm,a);
+            page_free(page);
+        }
+        prune(links,COUNT(links));
+    }
+}
+bool vm_map(Vm *vm, u64 va, size_t n, u64 flags) {
+    if (!n || !range(va, n)) return false;
+    for (u64 a = FLOOR(va); a < va + n; a += PAGE) {
+        u64 *links[3], *ent = walk(vm,a,true,links);
+        u64 page = ent && !*ent ? page_alloc() : 0;
+        if (!page) {
+            if (ent && !*ent) prune(links,COUNT(links));
+            vm_unmap(vm, FLOOR(va), a - FLOOR(va));
+            return false;
+        }
+        *ent = page | USER | flags | (flags & NOACCESS ? 0 : VALID);
+        invalidate(vm, a);
+    }
+    return true;
+}
+bool vm_check(Vm *vm, u64 va, size_t n, u64 flags) {
+    if (!n) return true;
+    if (!range(va, n)) return false;
+    for (u64 a = FLOOR(va); a < va + n; a += PAGE) {
+        u64 *ent = pte(vm, a);
+        if (!ent || !(*ent & VALID) || (flags & RW && !(*ent & RW)) ||
+            (flags & REQUIRE_EXEC && (*ent & NX))) return false;
+    }
+    return true;
+}
+bool vm_flags(Vm *vm, u64 va, u64 *flags) {
+    u64 *ent = pte(vm, va);
+    if (!ent || !(*ent & USER)) return false;
+    *flags = *ent & (RW | NX | NOACCESS);
+    return true;
+}
+bool vm_protect(Vm *vm, u64 va, size_t n, u64 flags) {
+    if (!n || !range(va,n)) return false;
+    for (u64 a = FLOOR(va); a < va + n; a += PAGE) {
+        u64 *ent = pte(vm, a);
+        if (!ent || !(*ent & USER)) return false;
+    }
+    for (u64 a = FLOOR(va); a < va + n; a += PAGE) {
+        u64 *ent = pte(vm, a);
+        *ent = (*ent & ADDR) | USER | flags | (flags & NOACCESS ? 0 : VALID);
+        invalidate(vm, a);
+    }
+    return true;
+}
+static bool transfer(Vm *vm, u64 va, void *buf, size_t n, bool write) {
+    if (!vm_check(vm, va, n, 0)) return false;
+    while (n) {
+        u64 off = va % PAGE, chunk = MIN(n, PAGE - off);
+        void *p = phys((*pte(vm, va) & ADDR) + off);
+        if (write) memcpy(p, buf, chunk);
+        else memcpy(buf, p, chunk);
+        va += chunk;
+        buf = (u8 *)buf + chunk;
+        n -= chunk;
+    }
+    return true;
+}
+bool vm_put(Vm *vm, u64 va, const void *src, size_t n) {
+    return transfer(vm, va, (void *)src, n, true);
+}
+bool vm_get(Vm *vm, void *dst, u64 va, size_t n) { return transfer(vm, va, dst, n, false); }
+bool vm_string(Vm *vm, char *out, size_t max, u64 addr) {
+    for (size_t i = 0; i < max; ++i) {
+        if (!vm_get(vm, &out[i], addr + i, 1)) return false;
+        if (!out[i]) return true;
+    }
+    return false;
+}
+bool copyout(u64 dst, const void *src, size_t n) {
+    return vm_check(current->vm, dst, n, RW) && vm_put(current->vm, dst, src, n);
+}
+bool copyin(void *dst, u64 src, size_t n) { return vm_get(current->vm, dst, src, n); }
+bool userstr(char *dst, size_t n, u64 addr) { return vm_string(current->vm, dst, n, addr); }
+
+static bool copy_table(Vm *dst, u64 page, int level, u64 prefix) {
+    const u64 *table = phys(page);
+    for (int i = 0; i < (level == 4 ? 256 : 512); ++i) {
+        if (!(table[i] & USER)) continue;
+        u64 va = prefix | ((u64)i << (12 + 9 * (level - 1)));
+        if (level > 1) {
+            if (!copy_table(dst, table[i] & ADDR, level - 1, va)) return false;
+        } else {
+            if (!vm_map(dst,va,PAGE,table[i] & (RW | NX | NOACCESS))) return false;
+            u64 *entry = pte(dst,va);
+            memcpy(phys(*entry & ADDR),phys(table[i] & ADDR),PAGE);
+        }
+    }
+    return true;
+}
+Vm *vm_copy(Vm *src) {
+    Vm *dst = vm_create();
+    if (!dst) return NULL;
+    dst->brk = src->brk;
+    dst->brk_base = src->brk_base;
+    dst->next = src->next;
+    dst->thread_top = src->thread_top;
+    if (!copy_table(dst, src->root, 4, 0)) { vm_release(dst); return NULL; }
+    return dst;
+}

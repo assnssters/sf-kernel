@@ -1,0 +1,244 @@
+#pragma once
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+typedef uint8_t u8;
+typedef uint16_t u16;
+typedef uint32_t u32;
+typedef uint64_t u64;
+typedef int64_t i64;
+#define PACKED __attribute__((packed))
+#define COUNT(x) (sizeof(x) / sizeof((x)[0]))
+#define MIN(a,b) ((a) < (b) ? (a) : (b))
+#define ROUND(x,n) (((x) + (n) - 1) & ~((n) - 1))
+#define CHECK(x) do { if (!(x)) panic(#x); } while (0)
+
+void *memset(void *, int, size_t);
+void *memcpy(void *, const void *, size_t);
+int memcmp(const void *, const void *, size_t);
+size_t strlen(const char *);
+bool equal(const char *, const char *);
+bool iequal(const char *, const char *);
+bool starts(const char *, const char *);
+bool strcopy(char *, size_t, const char *);
+void serial_init(void);
+void putc(char);
+void logstr(const char *);
+void number(u64);
+void hex(u64);
+_Noreturn void panic(const char *);
+_Noreturn void halt(int);
+
+typedef struct { unsigned held; } Spinlock;
+void lock(Spinlock *);
+void unlock(Spinlock *);
+
+#define PAGE 4096ull
+#define FLOOR(x) ((x) & ~(PAGE - 1))
+#define USER_MIN 0x200000ull
+#define USER_TOP 0x800000000000ull
+#define STACK_TOP 0x7ffffff00000ull
+#define STACK_SIZE (512 * 1024ull)
+#define RW 2ull
+#define NOACCESS 0x200ull
+#define REQUIRE_EXEC 0x400ull
+#define NX (1ull << 63)
+#define DIRECT 0xffff800000000000ull
+static inline void *phys(u64 addr) { return (void *)(DIRECT + addr); }
+typedef struct {
+    u64 root, brk_base, brk, next, thread_top, thread_start;
+    struct { u64 base, size; } regions[128];
+    unsigned refs;
+} Vm;
+void memory_init(void);
+u64 page_alloc(void);
+void page_free(u64);
+size_t free_pages(void);
+size_t memory_info(char *,size_t,bool);
+void *kmalloc(size_t);
+void kfree(void *);
+Vm *vm_create(void);
+Vm *vm_copy(Vm *);
+void vm_release(Vm *);
+void vm_switch(Vm *);
+bool vm_map(Vm *, u64, size_t, u64);
+bool vm_protect(Vm *, u64, size_t, u64);
+void vm_unmap(Vm *, u64, size_t);
+bool vm_check(Vm *, u64, size_t, u64);
+bool vm_flags(Vm *, u64, u64 *);
+bool vm_get(Vm *, void *, u64, size_t);
+bool vm_put(Vm *, u64, const void *, size_t);
+bool vm_string(Vm *, char *, size_t, u64);
+bool copyout(u64, const void *, size_t);
+bool copyin(void *, u64, size_t);
+bool userstr(char *, size_t, u64);
+
+/* Layout shared with arch/x86_64/entry.S */
+typedef struct {
+    u64 r15,r14,r13,r12,r11,r10,r9,r8,rdi,rsi,rbp,rdx,rcx,rbx,rax;
+    u64 vector,error,rip,cs,flags,rsp,ss;
+} Frame;
+void arch_init(void);
+void arch_activate(Vm *, u64, u64);
+void arch_reset_fp(void *);
+_Noreturn void resume(Frame *);
+extern u64 ticks;
+extern u64 preemptions;
+#define HZ 100
+
+enum { E_PERM=1, E_NOENT=2, E_SRCH=3, E_INTR=4, E_IO=5, E_NOEXEC=8, E_BADF=9,
+       E_CHILD=10, E_AGAIN=11, E_NOMEM=12, E_ACCES=13, E_FAULT=14, E_BUSY=16, E_EXIST=17, E_XDEV=18,
+       E_NOTDIR=20, E_ISDIR=21, E_INVAL=22, E_MFILE=24, E_NOTTY=25, E_FBIG=27,
+       E_ROFS=30, E_NOSYS=38, E_NOTEMPTY=39, E_OPNOTSUPP=95, E_TIMEDOUT=110 };
+
+#define PATH_MAX 192
+#define MAX_FD 32
+enum NodeKind { REGULAR, DIRECTORY, CONSOLE, ZERO, NULLDEV, PROC, FREE_PAGES, TMPFILE, RANDOM, PROCS, MOUNTS, SYMLINK, CMDLINE, MAPS, MEMINFO };
+typedef struct Node {
+    char path[PATH_MAX];
+    enum NodeKind kind;
+    const u8 *data;
+    size_t size;
+    u32 mode;
+    u32 ino,uid,gid,links,atime,mtime,opens;
+    bool disk;
+    u8 tmpfs;
+} Node;
+extern bool external_root,volume_ready;
+typedef struct {
+    u64 type,bsize,blocks,bfree,bavail,files,ffree,fsid,namelen,frsize,flags,spare[4];
+} StatFs;
+int volume_stats(StatFs *);
+void volume_init(void);
+int volume_sync(bool close);
+const char *disk_path(const char *);
+bool volume_stat(Node *);
+bool node_load(Node *);
+int volume_link(const char *,char *);
+int volume_item(const char *,u64 *,char *,unsigned *,unsigned *);
+enum Mutation { CREATE_FILE, REMOVE_FILE, MKDIR, RMDIR, RENAME, LINK, SYM, TRUNCATE, CHMOD, CHOWN, TIMES };
+int volume_change(enum Mutation,const char *,const char *,u64,u64);
+i64 volume_write(Node *,u64,const void *,size_t);
+void invalidate_node(const char *);
+int resolve_path(const char *,const char *,char *,bool);
+int link_target(const char *,char *);
+typedef struct { Spinlock guard; int owner; unsigned depth; } Mutex;
+typedef struct {
+    unsigned x,y,w,h;
+    bool visible;
+    char title[96], message[256];
+} Window;
+typedef struct { unsigned ends, head, used; u8 data[8192]; } Pipe;
+enum ObjectKind { FILE_OBJ, THREAD_OBJ, KEY_OBJ, MUTEX_OBJ, WINDOW_OBJ, PIPE_OBJ, SOCK_OBJ, EPOLL_OBJ };
+typedef struct Object {
+    enum ObjectKind type;
+    unsigned refs;
+    u64 pos;
+    unsigned flags;
+    unsigned flock;
+    struct Object *lock_next;
+    union { Node *node; int id; Mutex mutex; Window *window; Pipe *pipe; void *private; };
+} Object;
+typedef struct {
+    Object *slot[MAX_FD];
+    unsigned refs;
+    u32 cloexec;
+} Files;
+void vfs_init(void);
+Node *lookup(const char *, bool);
+int vfs_change(enum Mutation,const char *,const char *,u64,u64);
+Node *vfs_child(const Node *, unsigned);
+bool read_sector(u32, void *);
+void ext2_init(void);
+bool ext2_read_file(const char *, void **, size_t *, bool);
+void fat32_init(void);
+bool fat32_read_file(const char *, void **, size_t *);
+Files *files_create(Files *);
+void files_release(Files *);
+Object *object(int, enum ObjectKind);
+void object_put(Object *);
+int install(enum ObjectKind, int);
+int open_file(const char *, unsigned, bool);
+int close_fd(int);
+i64 file_lock(int,unsigned);
+int pipe_create(u64,int);
+void net_init(void);
+void net_poll(void);
+void socket_free(void *);
+unsigned socket_events(Object *);
+i64 socket_io(Object *,u64,size_t,bool,int,u64,u64);
+i64 socket_call(Frame *);
+i64 poll_call(Frame *);
+void set_dns(const char *);
+int vfs_mount(const char *,const char *);
+int vfs_unmount(const char *);
+int tty_ioctl(int,unsigned,u64);
+void tty_poll(void);
+bool tty_ready(void);
+i64 tty_read(u64,size_t,unsigned);
+void tty_putc(char);
+void video_char(char);
+i64 random_bytes(u64,size_t);
+int process_list(char *,size_t);
+void signal_group(int,unsigned);
+i64 io_wait(unsigned);
+i64 file_read(int, u64, size_t, u64 *);
+i64 file_write(int, u64, size_t, u64 *);
+
+enum Abi { LINUX, WINDOWS };
+enum State { UNUSED, READY, ZOMBIE, WAIT_CHILD, WAIT_THREAD, FUTEX, SLEEPING, MUTEX_WAIT, IO_WAIT };
+typedef struct { u64 handler, flags, restorer, mask; } Action;
+typedef struct task_struct {
+    _Alignas(16) u8 fp[512];
+    Frame frame;
+    Vm *vm;
+    Object *waiting_on;
+    Files *files;
+    enum State state;
+    enum Abi abi;
+    int tid, pid, ppid, status;
+    u64 fs, gs, clear_tid, wake_at, wait_key, wait_out, thread_stack;
+    u64 pending, sigmask;
+    int sender[64];
+    Action actions[64];
+    char name[PATH_MAX];
+    char comm[16];
+    char cwd[PATH_MAX];
+    char cmdline[1024];
+    unsigned cmdlen,umask;
+    u64 robust,io_deadline,alarm;
+    int pgid, sid;
+} Task;
+extern Task *current;
+int mutex_acquire(Object *, u64);
+bool mutex_release(Object *);
+_Noreturn void run_init(void);
+Task *task_find(int);
+int task_clone(u64, u64, u64, u64, u64);
+int nt_thread(u64, u64, u64);
+void task_exit(int, bool);
+void task_fault(unsigned);
+int wait_child(int, u64, unsigned);
+int wait_thread(int, u64);
+int futex_wake(u64, int);
+int send_signal(int, unsigned);
+int signal_return(void);
+void yield(void);
+Frame *schedule(bool);
+void linux_call(Frame *);
+void nt_call(Frame *);
+
+#define MAX_ARGS 16
+#define ARG_SIZE 512
+typedef struct { char argv[MAX_ARGS][ARG_SIZE], env[MAX_ARGS][ARG_SIZE]; int argc, envc; } Args;
+extern bool strace_enabled;
+void strace_summary(void);
+typedef struct { Vm *vm; u64 entry, sp, gs; enum Abi abi; } Image;
+int exec_image(const char *, const Args *);
+bool load_elf(Node *, Image *, const Args *);
+bool load_pe(Node *, Image *, const Args *);
+bool setup_teb(Vm *, u64, u64, int);
+void video_init(void);
+int show_window(const char *, const char *);
+bool paint_window(Window *, bool);

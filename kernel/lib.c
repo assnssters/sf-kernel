@@ -1,0 +1,100 @@
+#include "kernel.h"
+#include "io.h"
+
+void *malloc(size_t n) { return kmalloc(n); }
+void free(void *p) { kfree(p); }
+void *calloc(size_t n,size_t len) { return n && len<=SIZE_MAX/n?kmalloc(n*len):NULL; }
+void *memmove(void *dst,const void *src,size_t len) {
+    if ((u64)dst<(u64)src) return memcpy(dst,src,len);
+    while (len) { len--; ((u8 *)dst)[len]=((const u8 *)src)[len]; }
+    return dst;
+}
+char *strcpy(char *dst,const char *src) { return memcpy(dst,src,strlen(src)+1); }
+int strncmp(const char *a,const char *b,size_t n) {
+    for (size_t i=0;i<n;i++) if (!a[i] || a[i]!=b[i]) return (u8)a[i]-(u8)b[i];
+    return 0;
+}
+int strcmp(const char *a,const char *b) { return strncmp(a,b,SIZE_MAX); }
+void qsort(void *ptr,size_t n,size_t sz,int (*cmp)(const void *,const void *)) {
+    u8 *arr=ptr;
+    for (size_t i=1;i<n;i++) {
+        for (size_t j=i;j && cmp(arr+(j-1)*sz,arr+j*sz)>0;j--) {
+            u8 *p=arr+(j-1)*sz;
+            for (size_t k=0;k<sz;k++) { u8 t=p[k]; p[k]=p[k+sz]; p[k+sz]=t; }
+        }
+    }
+}
+
+void *memset(void *buf, int c, size_t n) {
+    u8 *p = buf;
+    while (n--) *p++ = c;
+    return buf;
+}
+void *memcpy(void *dest, const void *src, size_t n) {
+    u8 *p = dest;
+    const u8 *q = src;
+    while (n--) *p++ = *q++;
+    return dest;
+}
+int memcmp(const void *a, const void *b, size_t n) {
+    const u8 *p = a, *q = b;
+    for (size_t i = 0; i < n; ++i) if (p[i] != q[i]) return p[i] - q[i];
+    return 0;
+}
+size_t strlen(const char *s) {
+    size_t i = 0;
+    while (s[i]) ++i;
+    return i;
+}
+static char lower(char c) { return c >= 'A' && c <= 'Z' ? c + 32 : c; }
+bool starts(const char *s, const char *prefix) {
+    while (*prefix) if (*s++ != *prefix++) return false;
+    return true;
+}
+bool equal(const char *a, const char *b) {
+    while (*a && *a == *b) { ++a; ++b; }
+    return *a == *b;
+}
+bool iequal(const char *a, const char *b) {
+    while (*a && lower(*a) == lower(*b)) { ++a; ++b; }
+    return lower(*a) == lower(*b);
+}
+bool strcopy(char *to, size_t size, const char *from) {
+    size_t n = strlen(from);
+    if (n >= size) return false;
+    memcpy(to, from, n + 1);
+    return true;
+}
+
+#define COM 0x3f8
+void serial_init(void) {
+    outb(COM+1, 0); outb(COM+3, 0x80);
+    outb(COM, 1); outb(COM+1, 0);
+    outb(COM+3, 3); outb(COM+2, 0xc7); outb(COM+4, 11);
+}
+void putc(char c) {
+    if (c == '\n') putc('\r');
+    while (!(inb(COM+5) & 32)) __asm__ volatile("pause");
+    outb(COM, c);
+}
+void logstr(const char *s) { while (*s) putc(*s++); }
+void number(u64 n) {
+    if (n >= 10) number(n / 10);
+    putc('0' + n % 10);
+}
+void hex(u64 n) {
+    if (n >= 16) hex(n >> 4);
+    else logstr("0x");
+    putc("0123456789abcdef"[n & 15]);
+}
+_Noreturn void halt(int status) {
+    outb(0xf4, status ? 1 : 0);
+    for (;;) __asm__ volatile("cli; hlt");
+}
+_Noreturn void panic(const char *why) {
+    logstr("PANIC "); logstr(why); putc('\n'); halt(1);
+}
+void lock(Spinlock *l) {
+    while (__atomic_exchange_n(&l->held, 1, __ATOMIC_ACQUIRE)) __asm__ volatile("pause");
+}
+void unlock(Spinlock *l) { __atomic_store_n(&l->held, 0, __ATOMIC_RELEASE); }

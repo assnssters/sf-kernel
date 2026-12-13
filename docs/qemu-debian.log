@@ -1,0 +1,42 @@
+SF kernel x86_64
+[cpu] long mode GDT/TSS IDT syscall PIT=100Hz
+[mm] E820 free pages=97757
+[pass] PMM heap page isolation fork copy reclaim
+[video] VBE 640x480x32
+[ext2] IDE partition mounted read-only at /disk, block size=4096
+[fat32] IDE partition mounted read-only at /fat
+[block] virtio-blk
+[volume] ext mounted rw
+[vfs] external root mounted on /
+[vfs] dev, proc, sys, tmp mounted
+[net] DHCP 10.0.2.15 gateway 10.0.2.2 DNS 10.0.2.3
+[elf] PT_INTERP /usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2
+[exec] ELF64 /usr/bin/dash pid=1 ring=3 entry=0x7f000001ab70
+[strace] pid=1 nr=334 ENOSYS
+[elf] PT_INTERP /usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2
+[exec] ELF64 /usr/bin/uname pid=2 ring=3 entry=0x7f000001ab70
+[strace] pid=2 nr=334 ENOSYS
+Linux sf 6.1.0-sf SF kernel x86_64 GNU/Linux
+[elf] PT_INTERP /usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2
+[exec] ELF64 /usr/bin/cat pid=3 ring=3 entry=0x7f000001ab70
+[strace] pid=3 nr=334 ENOSYS
+PRETTY_NAME="Debian GNU/Linux 12 (bookworm)"
+NAME="Debian GNU/Linux"
+VERSION_ID="12"
+VERSION="12 (bookworm)"
+VERSION_CODENAME=bookworm
+ID=debian
+HOME_URL="https://www.debian.org/"
+SUPPORT_URL="https://www.debian.org/support"
+BUG_REPORT_URL="https://bugs.debian.org/"
+[elf] PT_INTERP /usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2
+[exec] ELF64 /usr/bin/ls pid=4 ring=3 entry=0x7f000001ab70
+[strace] pid=4 nr=334 ENOSYS
+bin   dev  home  lib64	     media  opt   root	sbin  sys  usr
+boot  etc  lib	 lost+found  mnt    proc  run	srv   tmp  var
+[elf] PT_INTERP /usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2
+[exec] ELF64 /usr/bin/apt pid=5 ring=3 entry=0x7f000001ab70
+[strace] pid=5 nr=334 ENOSYS
+apt 2.6.2 (amd64)
+[strace] ENOSYS nr=334 count=5
+[init] status=0 ticks=96 timer switches=8

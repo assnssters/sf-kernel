@@ -1,0 +1,571 @@
+#include "kernel.h"
+#define TMP_MAX 65536
+static Node *nodes;
+#define NODE_COUNT 2048
+static unsigned count;
+static Node *add(const char *,enum NodeKind,const void *,size_t);
+void set_dns(const char *dns) {
+    Node *n=lookup("/etc/resolv.conf",false);
+    if (!n) n=add("/etc/resolv.conf",REGULAR,NULL,0);
+    if (n) *n=(Node){.path="/etc/resolv.conf",.kind=REGULAR,.data=(const u8 *)dns,.size=strlen(dns),.mode=0100444};
+}
+/* The mounted root shadows the previous node at the same path. Keep the
+ * original tree cached so that unmount exposes it again. */
+static Node *mounts[8];
+static bool below(const char *path,const char *dir) {
+    return starts(path,dir) && path[strlen(dir)]=='/';
+}
+static unsigned tmp_mount(const char *path) {
+    unsigned id=0;
+    for (unsigned i=0;i<COUNT(mounts);i++) if (mounts[i]) {
+        const char *base=mounts[i]->path;
+        if (equal(path,base) || below(path,base)) {
+            if (!id || strlen(base)>strlen(mounts[id-1]->path)) id=i+1;
+        }
+    }
+    return id;
+}
+static void unlink_tmp(Node *n) {
+    n->path[0]=0;
+    if (!n->opens) { kfree((void *)n->data); n->data=NULL; }
+}
+int vfs_mount(const char *path,const char *type) {
+    if (!equal(type,"tmpfs")) return -E_INVAL;
+    Node *dir=lookup(path,false);
+    if (!dir || dir->kind!=DIRECTORY) return -E_NOTDIR;
+    if (equal(path,"/")) return -E_BUSY;
+    for (unsigned i=0;i<COUNT(mounts);i++)
+        if (mounts[i] && (equal(path,mounts[i]->path) || below(mounts[i]->path,path))) return -E_BUSY;
+    for (unsigned i=1;i<COUNT(mounts);i++) if (!mounts[i]) {
+        Node *root=add(path,DIRECTORY,NULL,0);
+        if (!root) return -E_NOMEM;
+        root->tmpfs=i+1; root->mode=0041777; mounts[i]=root;
+        return 0;
+    }
+    return -E_NOMEM;
+}
+int vfs_unmount(const char *path) {
+    unsigned id=tmp_mount(path);
+    if (id<=1 || !equal(path,mounts[id-1]->path)) return -E_INVAL;
+    for (unsigned i=0;i<COUNT(mounts);i++) if (mounts[i] && below(mounts[i]->path,path)) return -E_BUSY;
+    for (unsigned i=0;i<count;i++) if (nodes[i].tmpfs==id && nodes[i].opens) return -E_BUSY;
+    mounts[id-1]=NULL;
+    for (unsigned i=0;i<count;i++) if (nodes[i].tmpfs==id) unlink_tmp(nodes+i);
+    return 0;
+}
+static int mount_list(char *buf) {
+    const char *list="rootfs / rootfs ro 0 0\n/dev/hda1 /disk ext2 ro 0 0\n/dev/hda2 /fat vfat ro 0 0\nproc /proc proc rw 0 0\nsysfs /sys sysfs ro 0 0\ndevtmpfs /dev devtmpfs rw 0 0\n";
+    if (external_root) list="proc /proc proc rw 0 0\nsysfs /sys sysfs ro 0 0\ndevtmpfs /dev devtmpfs rw 0 0\n";
+    size_t n=strlen(list); memcpy(buf,list,n);
+    if (volume_ready) {
+        const char *ext=external_root?"/dev/vda / ext4 rw 0 0\n":"/dev/vda /vol ext4 rw 0 0\n";
+        memcpy(buf+n,ext,strlen(ext)); n+=strlen(ext);
+    }
+    for (unsigned i=0;i<COUNT(mounts);i++) if (mounts[i]) {
+        memcpy(buf+n,"tmpfs ",6); n+=6;
+        size_t len=strlen(mounts[i]->path); memcpy(buf+n,mounts[i]->path,len); n+=len;
+        memcpy(buf+n," tmpfs rw 0 0\n",14); n+=14;
+    }
+    return n;
+}
+
+static Node *add(const char *path, enum NodeKind kind, const void *data, size_t size) {
+    unsigned slot=0;
+    while (slot<count && (nodes[slot].path[0] || nodes[slot].opens)) slot++;
+    if (slot == NODE_COUNT) return NULL;
+    Node *node = &nodes[slot];
+    *node=(Node){0};
+    if (!strcopy(node->path, sizeof(node->path), path)) return NULL;
+    node->kind = kind;
+    node->data = data;
+    node->size = size;
+    node->mode = kind == DIRECTORY ? 0040555 : kind == REGULAR || kind == PROC || kind == FREE_PAGES ? 0100555 :
+                 kind == TMPFILE ? 0100666 : 0020666;
+    if (slot==count) count++;
+    return node;
+}
+static u32 parse_hex(const u8 *p) {
+    u32 value = 0;
+    for (int i = 0; i < 8; i++) {
+        unsigned c = p[i];
+        CHECK((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'));
+        value = value * 16 + (c >= 'a' ? c - 'a' + 10 : c - '0');
+    }
+    return value;
+}
+static void unpack(const u8 *base, size_t size) {
+    size_t pos = 0;
+    for (;;) {
+        CHECK(pos + 110 <= size && !memcmp(base + pos, "070701", 6));
+        u32 mode = parse_hex(base + pos + 14), len = parse_hex(base + pos + 54);
+        u32 namesz = parse_hex(base + pos + 94);
+        pos += 110;
+        CHECK(namesz && namesz < PATH_MAX && pos + namesz <= size && !base[pos + namesz - 1]);
+        const char *name = (const char *)(base + pos);
+        if (equal(name, "TRAILER!!!")) break;
+        char path[PATH_MAX] = "/";
+        CHECK(strcopy(path + 1, sizeof(path) - 1, name));
+        pos = ROUND(pos + namesz, 4ull);
+        CHECK(pos + len <= size);
+        Node *n = add(path, (mode & 0170000) == 0040000 ? DIRECTORY : REGULAR, base + pos, len);
+        CHECK(n);
+        n->mode = mode;
+        pos = ROUND(pos + len, 4ull);
+    }
+}
+void vfs_init(void) {
+    nodes=kmalloc(NODE_COUNT*sizeof(Node));
+    CHECK(nodes);
+    ext2_init();
+    fat32_init();
+    volume_init();
+    void *archive;
+    size_t length;
+    CHECK(ext2_read_file("boot/initramfs.cpio", &archive, &length, false));
+    external_root=length>=110 && parse_hex((const u8 *)archive+94)==8 && !memcmp((u8 *)archive+110,".sfroot",8);
+    if (external_root) {
+        CHECK(volume_ready && lookup("/",false));
+        unpack(archive,length);
+        logstr("[vfs] external root mounted on /\n");
+    } else {
+        add("/", DIRECTORY, NULL, 0);
+        unpack(archive,length);
+        if (volume_ready) CHECK(lookup("/vol",false));
+    }
+    const char *dirs[] = {"/dev", "/proc", "/proc/self", "/sys", "/sys/kernel", "/tmp", "/disk", "/fat", "/mnt"};
+    for (size_t i = 0; i < COUNT(dirs); i++) add(dirs[i], DIRECTORY, NULL, 0);
+    mounts[0]=lookup("/tmp",false);
+    mounts[0]->tmpfs=1; mounts[0]->mode=0041777;
+    add("/dev/console", CONSOLE, NULL, 0);
+    add("/dev/tty",CONSOLE,NULL,0);
+    add("/dev/ttyS0",CONSOLE,NULL,0);
+    add("/dev/urandom",RANDOM,NULL,0);
+    add("/dev/random",RANDOM,NULL,0);
+    add("/proc/self/exe",SYMLINK,NULL,0)->mode=0120777;
+    add("/proc/self/cwd",SYMLINK,NULL,0)->mode=0120777;
+    add("/proc/self/cmdline",CMDLINE,NULL,0);
+    add("/proc/self/maps",MAPS,NULL,0);
+    add("/proc/self/mounts",MOUNTS,NULL,0);
+    add("/proc/self/fd",DIRECTORY,NULL,0);
+    static const char cpu[]="processor\t: 0\nmodel name\t: SF x86_64\n";
+    add("/proc/cpuinfo",REGULAR,cpu,sizeof(cpu)-1);
+    add("/proc/meminfo",MEMINFO,NULL,0);
+    add("/proc/mounts",MOUNTS,NULL,0);
+    add("/proc/tasks",PROCS,NULL,0);
+    add("/dev/null", NULLDEV, NULL, 0);
+    add("/dev/zero", ZERO, NULL, 0);
+    add("/proc/self/comm", PROC, NULL, 0);
+    static const char version[] = "Linux version 6.1.0-sf x86_64\n";
+    static const char arch[] = "x86_64\n";
+    add("/proc/version", REGULAR, version, sizeof(version) - 1);
+    add("/sys/kernel/arch", REGULAR, arch, sizeof(arch) - 1);
+    add("/sys/kernel/free_pages", FREE_PAGES, NULL, 0);
+    logstr("[vfs] dev, proc, sys, tmp mounted\n");
+}
+void invalidate_node(const char *path) {
+    Node *target=NULL;
+    for (unsigned i=0;i<count;i++) if (nodes[i].disk && equal(nodes[i].path,path)) target=nodes+i;
+    if (!target) return;
+    u32 ino=target->ino;
+    for (unsigned i=0;i<count;i++) {
+        Node *n=nodes+i;
+        if (!n->disk || n->ino!=ino || !*n->path) continue;
+        kfree((void *)n->data); n->data=NULL;
+        if (!volume_stat(n)) n->path[0]=0;
+    }
+}
+Node *lookup(const char *path, bool fold) {
+    unsigned mount=tmp_mount(path);
+    if (!mount && starts(path,"/proc/self/fd/")) {
+        const char *p=path+14; int fd=0;
+        if (!*p) return NULL;
+        while (*p) { if (*p<'0' || *p>'9') return NULL; fd=10*fd+*p++-'0'; if (fd>=MAX_FD) return NULL; }
+        if (!current || !current->files->slot[fd]) return NULL;
+        for (unsigned i=0;i<count;i++) if (equal(nodes[i].path,path)) return nodes+i;
+        Node *n=add(path,SYMLINK,NULL,0); if (n) n->mode=0120700;
+        return n;
+    }
+    for (unsigned i = 0; i < count; i++)
+        if (nodes[i].tmpfs==mount && (fold ? iequal(nodes[i].path, path) : equal(nodes[i].path, path))) return &nodes[i];
+    if (mount) return NULL;
+    if (disk_path(path)) {
+        Node temp={0};
+        if (!strcopy(temp.path,PATH_MAX,path) || !volume_stat(&temp)) return NULL;
+        Node *n=add(path,temp.kind,NULL,0);
+        if (n) *n=temp;
+        return n;
+    }
+    bool fat = starts(path,"/fat/");
+    if (fat || starts(path, "/disk/")) {
+        void *data;
+        size_t len;
+        if (fat ? fat32_read_file(path+5,&data,&len) : ext2_read_file(path+6,&data,&len,fold)) {
+            Node *n = add(path, REGULAR, data, len);
+            if (!n) kfree(data);
+            return n;
+        }
+    }
+    return NULL;
+}
+int link_target(const char *name,char *out) {
+    if (starts(name,"/proc/self/fd/")) {
+        if (!lookup(name,false)) return -E_NOENT;
+        unsigned fd=0; for (const char *p=name+14;*p;p++) fd=fd*10+*p-'0';
+        Object *o=object(fd,FILE_OBJ);
+        strcopy(out,PATH_MAX,o?o->node->path:"pipe:[0]"); return strlen(out);
+    }
+    if (equal(name,"/proc/self/exe") || equal(name,"/proc/self/cwd")) {
+        strcopy(out,PATH_MAX,equal(name,"/proc/self/exe")?current->name:current->cwd);
+        return strlen(out);
+    }
+    Node *n=lookup(name,false);
+    if (!n) return -E_NOENT;
+    if (n->kind!=SYMLINK) return -E_INVAL;
+    if (n->disk) return volume_link(name,out);
+    if (!strcopy(out,PATH_MAX,(const char *)n->data)) return -36;
+    return strlen(out);
+}
+/* Resolve each component before processing '..'. A symlink is relative to its parent. */
+int resolve_path(const char *base,const char *src,char *path,bool follow) {
+    char pending[PATH_MAX],target[PATH_MAX];
+    if (!*src) return -E_NOENT;
+    if (!strcopy(pending,sizeof(pending),src) || !strcopy(path,PATH_MAX,*src=='/'?"/":base)) return -36;
+    unsigned hops=0;
+    char *p=pending;
+    while (*p) {
+        while (*p=='/') p++;
+        char *start=p;
+        while (*p && *p!='/') p++;
+        size_t len=p-start,old=strlen(path),pos=old;
+        if (!len || (len==1 && *start=='.')) continue;
+        if (len==2 && !memcmp(start,"..",2)) {
+            while (pos>1 && path[--pos]!='/') {}
+            path[pos]=0; continue;
+        }
+        if (pos+len+(pos!=1)>=PATH_MAX) return -36;
+        if (pos!=1) path[pos++]='/';
+        memcpy(path+pos,start,len); path[pos+len]=0;
+        if (!follow && !*p) break;
+        Node *n=lookup(path,false);
+        if (n && n->kind==SYMLINK) {
+            if (++hops>40) return -40;
+            int size=link_target(path,target);
+            if (size<0) return size;
+            if (!strcopy(target+size,PATH_MAX-size,p)) return -36;
+            strcopy(pending,PATH_MAX,target); p=pending;
+            path[*p=='/'?1:old]=0;
+        } else if (n && *p && n->kind!=DIRECTORY) return -E_NOTDIR;
+        else if (!n && *p && (tmp_mount(path) || disk_path(path))) return -E_NOENT;
+    }
+    return 0;
+}
+static int tmp_parent(const char *path) {
+    char parent[PATH_MAX];
+    size_t len=strlen(path);
+    while (len && path[len-1]!='/') len--;
+    if (len<=1) return -E_INVAL;
+    memcpy(parent,path,len-1); parent[len-1]=0;
+    Node *dir=lookup(parent,false);
+    return !dir?-E_NOENT:dir->kind==DIRECTORY?0:-E_NOTDIR;
+}
+static int tmp_rename(Node *n,const char *dst) {
+    if (equal(n->path,dst)) return 0;
+    if (below(dst,n->path)) return -E_INVAL;
+    int rc=tmp_parent(dst); if (rc) return rc;
+    Node *old=lookup(dst,false);
+    if (old) {
+        if (old->kind==DIRECTORY && n->kind!=DIRECTORY) return -E_ISDIR;
+        if (old->kind!=DIRECTORY && n->kind==DIRECTORY) return -E_NOTDIR;
+        if (old->kind==DIRECTORY && vfs_child(old,0)) return -E_NOTEMPTY;
+    }
+    size_t from=strlen(n->path),to=strlen(dst);
+    for (unsigned i=0;i<count;i++) if (below(nodes[i].path,n->path)) {
+        if (nodes[i].tmpfs!=n->tmpfs) return -E_BUSY;
+        if (to+strlen(nodes[i].path+from)>=PATH_MAX) return -36;
+    }
+    if (old) unlink_tmp(old);
+    for (unsigned i=0;i<count;i++) if (below(nodes[i].path,n->path)) {
+        char suffix[PATH_MAX]; strcopy(suffix,PATH_MAX,nodes[i].path+from);
+        memcpy(nodes[i].path,dst,to); strcopy(nodes[i].path+to,PATH_MAX-to,suffix);
+    }
+    strcopy(n->path,PATH_MAX,dst); return 0;
+}
+int vfs_change(enum Mutation op,const char *path,const char *dst,u64 a,u64 b) {
+    unsigned id=tmp_mount(path);
+    if (dst && op!=SYM && tmp_mount(dst)!=id) return -E_XDEV;
+    if (!id) return volume_change(op,path,dst,a,b);
+    Node *n=lookup(path,false);
+    if (op==CREATE_FILE || op==MKDIR || op==SYM) {
+        if (n) return -E_EXIST;
+        int rc=tmp_parent(path); if (rc) return rc;
+        enum NodeKind kind=op==MKDIR?DIRECTORY:op==SYM?SYMLINK:TMPFILE;
+        size_t size=op==SYM?strlen(dst):0;
+        void *data=kind==DIRECTORY?NULL:kmalloc(op==SYM?size+1:TMP_MAX);
+        if (!data && kind!=DIRECTORY) return -E_NOMEM;
+        if (op==SYM) memcpy(data,dst,size+1);
+        n=add(path,kind,data,size);
+        if (!n) { kfree(data); return -E_NOMEM; }
+        n->tmpfs=id;
+        n->mode=op==SYM?0120777:(op==MKDIR?0040000:0100000)|(a&07777);
+        return 0;
+    }
+    if (!n) return -E_NOENT;
+    if (op==CHMOD) { n->mode=(n->mode&0170000)|(a&07777); return 0; }
+    if (op==CHOWN) { n->uid=a; n->gid=b; return 0; }
+    if (op==TIMES) { n->atime=a; n->mtime=b; return 0; }
+    if (n==mounts[id-1] || (dst && equal(dst,mounts[id-1]->path))) return -E_BUSY;
+    if (op==TRUNCATE) {
+        if (n->kind!=TMPFILE) return -E_ISDIR;
+        if (a>TMP_MAX) return -E_FBIG;
+        if (a>n->size) memset((void *)(n->data+n->size),0,a-n->size);
+        n->size=a; return 0;
+    }
+    if (op==RENAME) return tmp_rename(n,dst);
+    if (op==RMDIR || op==REMOVE_FILE) {
+        if (n->kind==DIRECTORY && vfs_child(n,0)) return -E_NOTEMPTY;
+        unlink_tmp(n); return 0;
+    }
+    return -E_OPNOTSUPP;
+}
+Node *vfs_child(const Node *dir, unsigned index) {
+    if (equal(dir->path,"/proc/self/fd")) {
+        for (unsigned fd=0;fd<MAX_FD;fd++) if (current->files->slot[fd] && index--==0) {
+            char name[32]="/proc/self/fd/"; unsigned i=14;
+            if (fd>=10) name[i++]='0'+fd/10;
+            name[i]='0'+fd%10; return lookup(name,false);
+        }
+        return NULL;
+    }
+    size_t n = strlen(dir->path);
+    for (unsigned i = 1; i < count; ++i) {
+        const char *p = nodes[i].path;
+        if (!starts(p, dir->path)) continue;
+        p += n;
+        if (n != 1 && *p++ != '/') continue;
+        if (!*p) continue;
+        while (*p && *p != '/') p++;
+        if (!*p && nodes[i].tmpfs==tmp_mount(nodes[i].path) && index-- == 0) return &nodes[i];
+    }
+    return NULL;
+}
+/* BSD locks belong to an open description, shared by fork and dup. */
+static Object *locks;
+static void release_lock(Object *o) {
+    if (!o->flock) return;
+    Object **p=&locks;
+    while (*p!=o) p=&(*p)->lock_next;
+    *p=o->lock_next; o->lock_next=NULL; o->flock=0;
+}
+i64 file_lock(int fd,unsigned op) {
+    Object *o=object(fd,FILE_OBJ);
+    if (!o) return -E_BADF;
+    unsigned mode=op&~4u;
+    if (mode!=1 && mode!=2 && mode!=8) return -E_INVAL;
+    if (o->flock==mode) return 0;
+    release_lock(o);
+    if (mode==8) return 0;
+    for (Object *p=locks;p;p=p->lock_next) {
+        bool same=p->node==o->node || (p->node->disk && o->node->disk && p->node->ino==o->node->ino);
+        if (same && (p->flock==2 || mode==2)) return op&4?-E_AGAIN:io_wait(0);
+    }
+    o->flock=mode; o->lock_next=locks; locks=o; return 0;
+}
+void object_put(Object *o) {
+    if (!o || --o->refs) return;
+    release_lock(o);
+    if (o->type==SOCK_OBJ) socket_free(o->private);
+    if (o->type==EPOLL_OBJ) kfree(o->private);
+    if (o->type==FILE_OBJ && o->node && !--o->node->opens && !*o->node->path) {
+        kfree((void *)o->node->data); o->node->data=NULL;
+    }
+    if (o->type==PIPE_OBJ && o->pipe && !--o->pipe->ends) kfree(o->pipe);
+    if (o->type == WINDOW_OBJ) {
+        if (o->window && o->window->visible) paint_window(o->window,false);
+        kfree(o->window);
+    }
+    kfree(o);
+}
+Files *files_create(Files *src) {
+    Files *f = kmalloc(sizeof(*f));
+    if (!f) return NULL;
+    if (src) {
+        *f = *src;
+        for (int i = 0; i < MAX_FD; ++i) if (f->slot[i]) f->slot[i]->refs++;
+    }
+    f->refs = 1;
+    return f;
+}
+void files_release(Files *f) {
+    if (!f || --f->refs) return;
+    for (int i = 0; i < MAX_FD; i++) object_put(f->slot[i]);
+    kfree(f);
+}
+Object *object(int fd, enum ObjectKind kind) {
+    if ((unsigned)fd >= MAX_FD) return NULL;
+    Object *o = current->files->slot[fd];
+    return o && o->type == kind ? o : NULL;
+}
+int install(enum ObjectKind kind, int id) {
+    Files *f = current->files;
+    for (int i = 0; i < MAX_FD; i++) {
+        if (f->slot[i]) continue;
+        Object *o = kmalloc(sizeof(*o));
+        if (!o) return -E_NOMEM;
+        *o = (Object){.type = kind, .id = id, .refs = 1};
+        f->slot[i] = o;
+        return i;
+    }
+    return -E_MFILE;
+}
+int open_file(const char *path, unsigned flags, bool fold) {
+    Node *node = lookup(path, fold);
+    if (node && (flags & 0xc0) == 0xc0) return -E_EXIST;
+    if (!node && (flags & 64)) {
+        int rc=vfs_change(CREATE_FILE,path,NULL,0644,0);
+        if (rc) return rc;
+        node=lookup(path,false);
+    }
+    if (!node) return -E_NOENT;
+    if ((flags & 65536) && node->kind != DIRECTORY) return -E_NOTDIR;
+    if ((flags & 3) && node->kind==DIRECTORY) return -E_ISDIR;
+    if ((flags & 3) && !(node->mode & 0222) && !node->disk) return -E_ROFS;
+    if ((flags&512) && node->disk) {
+        int rc=volume_change(TRUNCATE,path,NULL,0,0);
+        if (rc) return rc;
+    }
+    int fd = install(FILE_OBJ, 0);
+    if (fd < 0) return fd;
+    Object *o = object(fd, FILE_OBJ);
+    o->node = node;
+    node->opens++;
+    o->flags = flags;
+    if (flags & 0x80000) current->files->cloexec |= 1u << fd;
+    if ((flags & 512) && node->kind == TMPFILE) node->size = 0;
+    return fd;
+}
+int close_fd(int fd) {
+    Files *f = current->files;
+    if ((unsigned)fd >= MAX_FD || !f->slot[fd]) return -E_BADF;
+    object_put(f->slot[fd]);
+    f->slot[fd] = NULL;
+    f->cloexec &= ~(1u << fd);
+    return 0;
+}
+int pipe_create(u64 dst,int flags) {
+    if (!vm_check(current->vm,dst,8,RW)) return -E_FAULT;
+    Pipe *p=kmalloc(sizeof(*p));
+    if (!p) return -E_NOMEM;
+    int fd[2];
+    for (int i=0;i<2;i++) {
+        fd[i]=install(PIPE_OBJ,0);
+        if (fd[i]<0) { if (i) close_fd(fd[0]); else kfree(p); return fd[i]; }
+        Object *o=object(fd[i],PIPE_OBJ);
+        o->pipe=p; p->ends++; o->flags=i|(flags&2048);
+        if (flags&0x80000) current->files->cloexec|=1u<<fd[i];
+    }
+    copyout(dst,fd,8); return 0;
+}
+static i64 pipe_io(Object *o,u64 ptr,size_t n,bool write) {
+    if ((o->flags&1)!=write) return -E_BADF;
+    Pipe *p=o->pipe;
+    if (!n) return 0;
+    if (write && p->ends<2) { send_signal(current->tid,13); return -32; }
+    size_t count=MIN(n,write?sizeof(p->data)-p->used:p->used);
+    if (!count) return p->ends==1 ? 0 : io_wait(o->flags);
+    if (!vm_check(current->vm,ptr,count,write?0:RW)) return -E_FAULT;
+    for (size_t i=0;i<count;i++) {
+        if (write) p->data[(p->head+p->used++)%sizeof(p->data)]=((u8 *)ptr)[i];
+        else { ((u8 *)ptr)[i]=p->data[p->head++%sizeof(p->data)]; p->used--; }
+    }
+    return count;
+}
+i64 random_bytes(u64 dst,size_t n) {
+    static u64 seed=0x9e3779b97f4a7c15ull;
+    if (!vm_check(current->vm,dst,n,RW)) return -E_FAULT;
+    u32 lo,hi;
+    __asm__ volatile("rdtsc":"=a"(lo),"=d"(hi));
+    seed^=(u64)hi<<32|lo;
+    for (size_t i=0;i<n;i++) {
+        seed^=seed<<13; seed^=seed>>7; seed^=seed<<17;
+        ((u8 *)dst)[i]=seed;
+    }
+    return n;
+}
+i64 file_read(int fd, u64 dst, size_t n, u64 *offset) {
+    Object *sock=object(fd,SOCK_OBJ);
+    if (sock) return socket_io(sock,dst,n,false,0,0,0);
+    Object *pipe=object(fd,PIPE_OBJ);
+    if (pipe) return pipe_io(pipe,dst,n,false);
+    Object *o = object(fd, FILE_OBJ);
+    if (!o || (o->flags & 3) == 1) return -E_BADF;
+    Node *node = o->node;
+    if (node->kind==CONSOLE) return tty_read(dst,n,o->flags);
+    if (node->kind==RANDOM) return random_bytes(dst,n);
+    if (node->kind == DIRECTORY) return -E_ISDIR;
+    if (node->kind == ZERO) {
+        if (!vm_check(current->vm, dst, n, RW)) return -E_FAULT;
+        memset((void *)dst, 0, n);
+        return n;
+    }
+    if (node->disk && !node_load(node)) return -E_IO;
+    const u8 *data = node->kind == PROC ? (const u8 *)current->comm : node->data;
+    size_t size = node->kind == PROC ? strlen(current->comm) : node->size;
+    char generated[6144];
+    if (node->kind==CMDLINE) { data=(u8 *)current->cmdline; size=current->cmdlen; }
+    if (node->kind==MAPS || node->kind==MEMINFO) {
+        size=memory_info(generated,sizeof(generated),node->kind==MAPS); data=(u8 *)generated;
+    }
+    if (node->kind==PROCS || node->kind==MOUNTS) {
+        size=node->kind==PROCS ? process_list(generated,sizeof(generated)) : mount_list(generated);
+        data=(u8 *)generated;
+    }
+    u8 digits[24];
+    if (node->kind == FREE_PAGES) {
+        u64 free = free_pages();
+        unsigned p = sizeof(digits);
+        digits[--p] = '\n';
+        do { digits[--p] = '0' + free % 10; free /= 10; } while (free);
+        data = digits+p;
+        size = sizeof(digits)-p;
+    }
+    u64 *pos = offset ? offset : &o->pos;
+    if (*pos >= size) return 0;
+    n = MIN(n, size - *pos);
+    if (!copyout(dst, data + *pos, n)) return -E_FAULT;
+    *pos += n;
+    return n;
+}
+i64 file_write(int fd, u64 src, size_t n, u64 *offset) {
+    Object *sock=object(fd,SOCK_OBJ);
+    if (sock) return socket_io(sock,src,n,true,0,0,0);
+    Object *pipe=object(fd,PIPE_OBJ);
+    if (pipe) return pipe_io(pipe,src,n,true);
+    Object *o = object(fd, FILE_OBJ);
+    if (!o || !(o->flags & 3)) return -E_BADF;
+    Node *node = o->node;
+    if (!vm_check(current->vm, src, n, 0)) return -E_FAULT;
+    if (node->disk) {
+        u64 *pos=offset?offset:&o->pos;
+        if (o->flags&1024) *pos=node->size;
+        if (!n) return 0;
+        void *buf=kmalloc(MIN(n,65536));
+        if (!buf) return -E_NOMEM;
+        memcpy(buf,(void *)src,MIN(n,65536));
+        i64 done=volume_write(node,*pos,buf,MIN(n,65536));
+        kfree(buf);
+        if (done>0) *pos+=done;
+        return done;
+    } else if (node->kind == CONSOLE) {
+        const char *s = (const char *)src;
+        for (size_t i = 0; i < n; i++) tty_putc(s[i]);
+    } else if (node->kind == TMPFILE) {
+        u64 *pos = offset ? offset : &o->pos;
+        if (o->flags & 1024) *pos = node->size;
+        if (*pos > TMP_MAX || n > TMP_MAX - *pos) return -E_FBIG;
+        if (*pos > node->size) memset((u8 *)node->data + node->size, 0, *pos - node->size);
+        memcpy((u8 *)node->data + *pos, (void *)src, n);
+        *pos += n;
+        if (*pos > node->size) node->size = *pos;
+    } else if (node->kind != NULLDEV && node->kind != ZERO) return -E_ROFS;
+    return n;
+}

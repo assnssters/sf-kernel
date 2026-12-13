@@ -1,0 +1,3 @@
+LIBRARY plugin.dll
+EXPORTS
+    plugin_status @7 NONAME

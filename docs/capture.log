@@ -1,0 +1,51 @@
+SF kernel x86_64
+[cpu] long mode GDT/TSS IDT syscall PIT=100Hz
+[mm] E820 free pages=32224
+[pass] PMM heap page isolation fork copy reclaim
+[video] VBE 640x480x32
+[ext2] IDE partition mounted read-only at /disk, block size=4096
+[fat32] IDE partition mounted read-only at /fat
+[vfs] dev, proc, sys, tmp mounted
+[exec] ELF64 /init pid=1 ring=3 entry=0x401950
+[pass] PID 1 musl user space
+[pass] FAT32 fragmented cluster chain
+[pass] VFS ext2 dev proc sys tmp FD getdents64
+[exception] vector=14 rip=0x4014cd cr2=0x2000002000 error=0x7
+[pass] fork wait mmap mprotect fault containment
+[pass] munmap reclaims data and empty page tables before exit
+[pass] failed ELF and PE execve preserve process
+[pass] 32 fork exit wait cycles reclaim all pages
+[pass] Linux SA_SIGINFO ucontext signal mask
+[pass] signals rt_sigreturn clone futex wake timeout
+[pass] timer concurrent processes
+[exec] ELF64 /bin/check pid=38 ring=3 entry=0x40115f
+[pass] Linux ELF execve argv envp musl uname
+[elf] PT_INTERP /lib/ld-musl-x86_64.so.1
+[exec] ELF64 /bin/dynamic pid=39 ring=3 entry=0x7f000008226a
+[pass] dynamic PIE musl pid=39
+[pass] musl pthread mutex TLS join
+[elf] PT_INTERP /lib64/ld-linux-x86-64.so.2
+[exec] ELF64 /bin/glibc pid=41 ring=3 entry=0x7f00000232c0
+Hello from a Linux main() on SF
+[pe] DLLs=3 IAT=59 DIR64=10 exe=0x140001420
+[exec] PE32+ /bin/hello.exe pid=42 ring=3 entry=0x180001297
+Hello from a MinGW main() on SF
+[pe] DLLs=4 IAT=78 DIR64=11 exe=0x1400013f0
+[exec] PE32+ /bin/window.exe pid=43 ring=3 entry=0x180001297
+MinGW WinMain received 'exec' and displayed MessageBoxA
+[pe] DLLs=4 IAT=98 DIR64=10 exe=0x140001420
+[exec] PE32+ /bin/client.exe pid=44 ring=3 entry=0x180001297
+[pass] DLL ordinal import DllMain TLS main=3101 worker=2102
+[pass] DLL process detach
+[pe] DLLs=3 IAT=53 DIR64=1 exe=0x14000122a
+[exec] PE32+ /bin/native.exe pid=46 ring=3 entry=0x180001297
+[pass] Windows PE32+ ring=3 ntdll kernel32
+[pass] NT handles device paths CreateFile ReadFile WriteFile
+[pass] NT mutex timeout handoff VirtualProtect VirtualQuery
+[pass] NT virtual memory TEB thread wait
+[pass] NT Registry create set open query
+[pass] user32 HWND WM_CREATE WM_PAINT DrawTextA WM_DESTROY
+[pass] user32 MessageBoxA framebuffer
+[pass] Windows to Linux shared VFS
+ALL TESTS PASSED
+[init] status=0 ticks=88 timer switches=59

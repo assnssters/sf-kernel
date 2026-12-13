@@ -1,0 +1,135 @@
+ext2 write
+SF kernel x86_64
+[cpu] long mode GDT/TSS IDT syscall PIT=100Hz
+[mm] E820 free pages=32224
+[pass] PMM heap page isolation fork copy reclaim
+[video] VBE 640x480x32
+[ext2] IDE partition mounted read-only at /disk, block size=4096
+[fat32] IDE partition mounted read-only at /fat
+[block] ATA PIO
+[volume] ext mounted rw
+[vfs] dev, proc, sys, tmp mounted
+[exec] ELF64 /init pid=1 ring=3 entry=0x401898
+sfsh pid=1
+sfsh$ storage write
+[exec] ELF64 /bin/storage pid=2 ring=3 entry=0x401adf
+[pass] tmpfs nested directories, open unlink, unmount restores disk
+[pass] flock hardlink dup release, statfs and prctl
+[pass] persistent write and sync
+sfsh$ exit
+[init] status=0 ticks=16 timer switches=0
+ext2 read
+SF kernel x86_64
+[cpu] long mode GDT/TSS IDT syscall PIT=100Hz
+[mm] E820 free pages=32224
+[pass] PMM heap page isolation fork copy reclaim
+[video] VBE 640x480x32
+[ext2] IDE partition mounted read-only at /disk, block size=4096
+[fat32] IDE partition mounted read-only at /fat
+[block] ATA PIO
+[volume] ext mounted rw
+[vfs] dev, proc, sys, tmp mounted
+[exec] ELF64 /init pid=1 ring=3 entry=0x401898
+sfsh pid=1
+sfsh$ storage read
+[exec] ELF64 /bin/storage pid=2 ring=3 entry=0x401adf
+[pass] 65536 bytes metadata links after reboot
+sfsh$ exit
+[init] status=0 ticks=7 timer switches=0
+e2fsck 1.47.2 (1-Jan-2025)
+Pass 1: Checking inodes, blocks, and sizes
+Pass 2: Checking directory structure
+Pass 3: Checking directory connectivity
+Pass 4: Checking reference counts
+Pass 5: Checking group summary information
+build/data.ext2: 15/8192 files (6.7% non-contiguous), 542/8192 blocks
+ext3 write
+SF kernel x86_64
+[cpu] long mode GDT/TSS IDT syscall PIT=100Hz
+[mm] E820 free pages=32221
+[pass] PMM heap page isolation fork copy reclaim
+[video] VBE 640x480x32
+[ext2] IDE partition mounted read-only at /disk, block size=4096
+[fat32] IDE partition mounted read-only at /fat
+[block] virtio-blk
+[volume] ext mounted rw
+[vfs] dev, proc, sys, tmp mounted
+[exec] ELF64 /init pid=1 ring=3 entry=0x401898
+sfsh pid=1
+sfsh$ storage write
+[exec] ELF64 /bin/storage pid=2 ring=3 entry=0x401adf
+[pass] tmpfs nested directories, open unlink, unmount restores disk
+[pass] flock hardlink dup release, statfs and prctl
+[pass] persistent write and sync
+sfsh$ exit
+[init] status=0 ticks=10 timer switches=0
+ext3 read
+SF kernel x86_64
+[cpu] long mode GDT/TSS IDT syscall PIT=100Hz
+[mm] E820 free pages=32221
+[pass] PMM heap page isolation fork copy reclaim
+[video] VBE 640x480x32
+[ext2] IDE partition mounted read-only at /disk, block size=4096
+[fat32] IDE partition mounted read-only at /fat
+[block] virtio-blk
+[volume] ext mounted rw
+[vfs] dev, proc, sys, tmp mounted
+[exec] ELF64 /init pid=1 ring=3 entry=0x401898
+sfsh pid=1
+sfsh$ storage read
+[exec] ELF64 /bin/storage pid=2 ring=3 entry=0x401adf
+[pass] 65536 bytes metadata links after reboot
+sfsh$ exit
+[init] status=0 ticks=7 timer switches=0
+e2fsck 1.47.2 (1-Jan-2025)
+Pass 1: Checking inodes, blocks, and sizes
+Pass 2: Checking directory structure
+Pass 3: Checking directory connectivity
+Pass 4: Checking reference counts
+Pass 5: Checking group summary information
+build/data.ext3: 15/8192 files (6.7% non-contiguous), 1567/8192 blocks
+ext4 write
+SF kernel x86_64
+[cpu] long mode GDT/TSS IDT syscall PIT=100Hz
+[mm] E820 free pages=32221
+[pass] PMM heap page isolation fork copy reclaim
+[video] VBE 640x480x32
+[ext2] IDE partition mounted read-only at /disk, block size=4096
+[fat32] IDE partition mounted read-only at /fat
+[block] virtio-blk
+[volume] ext mounted rw
+[vfs] dev, proc, sys, tmp mounted
+[exec] ELF64 /init pid=1 ring=3 entry=0x401898
+sfsh pid=1
+sfsh$ storage write
+[exec] ELF64 /bin/storage pid=2 ring=3 entry=0x401adf
+[pass] tmpfs nested directories, open unlink, unmount restores disk
+[pass] flock hardlink dup release, statfs and prctl
+[pass] persistent write and sync
+sfsh$ exit
+[init] status=0 ticks=14 timer switches=2
+ext4 read
+SF kernel x86_64
+[cpu] long mode GDT/TSS IDT syscall PIT=100Hz
+[mm] E820 free pages=32221
+[pass] PMM heap page isolation fork copy reclaim
+[video] VBE 640x480x32
+[ext2] IDE partition mounted read-only at /disk, block size=4096
+[fat32] IDE partition mounted read-only at /fat
+[block] virtio-blk
+[volume] ext mounted rw
+[vfs] dev, proc, sys, tmp mounted
+[exec] ELF64 /init pid=1 ring=3 entry=0x401898
+sfsh pid=1
+sfsh$ storage read
+[exec] ELF64 /bin/storage pid=2 ring=3 entry=0x401adf
+[pass] 65536 bytes metadata links after reboot
+sfsh$ exit
+[init] status=0 ticks=7 timer switches=0
+e2fsck 1.47.2 (1-Jan-2025)
+Pass 1: Checking inodes, blocks, and sizes
+Pass 2: Checking directory structure
+Pass 3: Checking directory connectivity
+Pass 4: Checking reference counts
+Pass 5: Checking group summary information
+build/data.ext4: 15/8192 files (6.7% non-contiguous), 1567/8192 blocks

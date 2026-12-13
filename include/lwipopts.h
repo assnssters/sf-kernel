@@ -1,0 +1,23 @@
+#pragma once
+#define NO_SYS 1
+#define SYS_LIGHTWEIGHT_PROT 0
+#define LWIP_NETCONN 0
+#define LWIP_SOCKET 0
+#define LWIP_STATS 0
+#define MEM_ALIGNMENT 8
+#define MEM_LIBC_MALLOC 1
+#define MEMP_MEM_MALLOC 1
+#define IP_REASSEMBLY 0
+#define IP_FRAG 0
+#define LWIP_RAW 1
+#define LWIP_DHCP 1
+#define LWIP_DNS 1
+#define LWIP_DHCP_DOES_ACD_CHECK 0
+#define LWIP_NETIF_LOOPBACK 1
+#define LWIP_HAVE_LOOPIF 1
+#define LWIP_NETIF_STATUS_CALLBACK 1
+#define TCP_MSS 1460
+#define TCP_WND 32768
+#define TCP_SND_BUF 32768
+#define TCP_LISTEN_BACKLOG 1
+#define SO_REUSE 1
