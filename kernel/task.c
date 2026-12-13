@@ -1,7 +1,6 @@
 #include "kernel.h"
 
-#define MAX_TASK 24
-static Task tasks[MAX_TASK];
+static Task *tasks;
 static int next_id = 1;
 static bool rotate;
 Task *current;
@@ -44,7 +43,7 @@ Task *task_find(int tid) {
 /* A name exists only while a process holds a handle. Looking through the
  * small process tables keeps the namespace free of extra object references. */
 Object *named_object(const char *name,bool fold) {
-    for (unsigned i=0;i<COUNT(tasks);i++) {
+    for (unsigned i=0;i<MAX_TASK;i++) {
         Files *files=tasks[i].files;
         if (tasks[i].state==UNUSED || !files) continue;
         for (int j=0;j<MAX_FD;j++) {
@@ -117,6 +116,9 @@ bool mutex_release(Object *o) {
     return owner;
 }
 _Noreturn void run_init(void) {
+    /* Leave room for service dispatchers and workers outside the low mapping. */
+    tasks=kmalloc(MAX_TASK*sizeof(*tasks));
+    CHECK(tasks);
     current = new_task();
     current->pgid=current->sid=1;
     current->umask=022;
@@ -182,6 +184,10 @@ _Noreturn void run_init(void) {
         volume_sync(true);
         halt(1);
     }
+#ifndef __aarch64__
+    /* Only the external session manager starts persistent services. */
+    if (external_root && equal(path,"/.sfinit")) scm_boot();
+#endif
     arch_activate(current->vm, current->fs, current->gs);
     resume(&current->frame);
 }
@@ -293,7 +299,7 @@ int futex_wake(u64 addr, int n) {
     return woke;
 }
 static bool child_of(Task *p, Task *t, int id) {
-    return t->state != UNUSED && t->pid == t->tid && t->ppid == p->pid && (id == -1 || id == t->tid);
+    return t->state != UNUSED && !t->nt_child && t->pid == t->tid && t->ppid == p->pid && (id == -1 || id == t->tid);
 }
 static int reap(Task *parent, Task *child, u64 out) {
     if (out && (!vm_check(parent->vm, out, 4, RW) || !vm_put(parent->vm, out, &child->status, 4))) return -E_FAULT;
@@ -324,6 +330,14 @@ int wait_thread(int id, u64 deadline) {
 }
 static void finish_code(Task *t, int status,u32 code) {
     t->status = status;
+#ifndef __aarch64__
+    /* Park init inside the kernel until the last dispatcher releases its files. */
+    if (t->tid==1 && t->state!=WAIT_SHUTDOWN && scm_shutdown()) {
+        t->state=WAIT_SHUTDOWN;
+        t->wake_at=0;
+        return;
+    }
+#endif
     t->state = ZOMBIE;
     if (t->clear_tid && vm_check(t->vm, t->clear_tid, 4, RW)) {
         u32 zero = 0;
@@ -396,7 +410,7 @@ void task_exit(int code, bool group) {
 int send_signal(int tid, unsigned sig) {
     if (!tid) tid = current->pid;
     Task *t = task_find(tid);
-    if (!t || t->state == ZOMBIE) return -E_SRCH;
+    if (!t || t->state == ZOMBIE || t->state==WAIT_SHUTDOWN) return -E_SRCH;
     if (sig > 64) return -E_INVAL;
     if (!sig) return 0;
     if (t->actions[sig-1].handler == 1 || (sig==17 && !t->actions[sig-1].handler)) return 0;
@@ -524,6 +538,7 @@ Frame *schedule(bool timer) {
     for (;;) {
 #ifndef __aarch64__
         scm_tick();
+        if (tasks[0].state==WAIT_SHUTDOWN && !scm_shutdown()) finish(tasks,tasks[0].status);
 #endif
         for (int i = 0; i < MAX_TASK; ++i) {
             Task *t = &tasks[(start + i) % MAX_TASK];

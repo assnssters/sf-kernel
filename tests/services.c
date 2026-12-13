@@ -12,10 +12,12 @@
 static SERVICE_STATUS_HANDLE handle;
 static HANDLE done;
 static DWORD main_thread;
+static BOOL accept_shutdown;
 
 static void report(DWORD state) {
     SERVICE_STATUS s={.dwServiceType=SERVICE_WIN32_OWN_PROCESS,.dwCurrentState=state};
     if (state==SERVICE_RUNNING || state==SERVICE_PAUSED) s.dwControlsAccepted=SERVICE_ACCEPT_STOP|SERVICE_ACCEPT_PAUSE_CONTINUE;
+    if (accept_shutdown && state==SERVICE_RUNNING) s.dwControlsAccepted|=SERVICE_ACCEPT_SHUTDOWN;
     if (state==SERVICE_START_PENDING || state==SERVICE_STOP_PENDING) { s.dwCheckPoint=1; s.dwWaitHint=1000; }
     CHECK(SetServiceStatus(handle,&s));
 }
@@ -52,10 +54,20 @@ static void WINAPI service_main(DWORD argc,LPWSTR *argv) {
     report(SERVICE_STOPPED);
 }
 static void WINAPI simple(DWORD code) {
+    if (code==SERVICE_CONTROL_SHUTDOWN && accept_shutdown) {
+        report(SERVICE_STOP_PENDING);
+        Sleep(100);
+        HANDLE f=CreateFileA("Z:\\shutdown.txt",GENERIC_WRITE,0,NULL,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,NULL);
+        DWORD n;
+        CHECK(f!=INVALID_HANDLE_VALUE && WriteFile(f,"SHUTDOWN",8,&n,NULL) && n==8 && CloseHandle(f));
+        CHECK(SetEvent(done));
+    }
     if (code==SERVICE_CONTROL_STOP) CHECK(SetEvent(done));
 }
 static void WINAPI service_a(DWORD argc,LPSTR *argv) {
-    CHECK(argc==2 && !strcmp(argv[0],"Probe") && !strcmp(argv[1],"reboot"));
+    accept_shutdown=!strcmp(argv[0],"Probe") && argc==1;
+    if (!strncmp(argv[0],"StopOnly",8)) CHECK(argc==1);
+    else CHECK(!strcmp(argv[0],"Probe") && (accept_shutdown || (argc==2 && !strcmp(argv[1],"reboot"))));
     handle=RegisterServiceCtrlHandlerA(argv[0],simple);
     CHECK(handle);
     WSADATA data;
@@ -129,7 +141,7 @@ static void install(SC_HANDLE m) {
     SC_HANDLE view=OpenSCManagerW(L"localhost",NULL,SC_MANAGER_CONNECT);
     CHECK(view);
     ERROR_IS(create(view,"Probe",SERVICE_DEMAND_START,COMMAND),ERROR_ACCESS_DENIED);
-    ERROR_IS(create(m,"Probe",SERVICE_AUTO_START,COMMAND),ERROR_NOT_SUPPORTED);
+    ERROR_IS(create(m,"Probe",SERVICE_SYSTEM_START,COMMAND),ERROR_NOT_SUPPORTED);
     SC_HANDLE h=CreateServiceW(m,L"Probe",L"Dịch vụ 🌏",GENERIC_ALL,SERVICE_WIN32_OWN_PROCESS,
                                SERVICE_DISABLED,SERVICE_ERROR_NORMAL,L"C:\\Apps\\missing.exe",NULL,NULL,NULL,NULL,NULL);
     CHECK(h);
@@ -173,6 +185,7 @@ static void install(SC_HANDLE m) {
     CHECK(pid!=GetCurrentProcessId());
     ERROR_IS(StartServiceW(h,2,args),ERROR_SERVICE_ALREADY_RUNNING);
     SERVICE_STATUS reply;
+    ERROR_IS(ControlService(h,SERVICE_CONTROL_SHUTDOWN,&reply),ERROR_INVALID_SERVICE_CONTROL);
     CHECK(ControlService(h,SERVICE_CONTROL_PAUSE,&reply) && reply.dwCurrentState==SERVICE_PAUSED);
     CHECK(ControlService(h,SERVICE_CONTROL_INTERROGATE,&reply) && reply.dwCurrentState==SERVICE_PAUSED);
     CHECK(ControlService(h,SERVICE_CONTROL_CONTINUE,&reply) && reply.dwCurrentState==SERVICE_RUNNING);
@@ -186,8 +199,17 @@ static void install(SC_HANDLE m) {
     status(h,SERVICE_STOPPED,0);
     ERROR_IS(create(m,"Probe",SERVICE_DISABLED,COMMAND),ERROR_SERVICE_MARKED_FOR_DELETE);
     CHECK(CloseServiceHandle(h));
+    h=create(m,"Missing",SERVICE_AUTO_START,"C:\\Apps\\missing.exe");
+    CHECK(h && CloseServiceHandle(h));
     h=create(m,"Probe",SERVICE_DISABLED,HOST " --ansi");
     CHECK(h && CloseServiceHandle(h));
+    /* Fill the remaining slots except the one reserved for a stalled host. */
+    for (int i=0;i<13;i++) {
+        char name[24];
+        snprintf(name,sizeof(name),"StopOnly%d",i);
+        h=create(m,name,SERVICE_AUTO_START,HOST " --ansi");
+        CHECK(h && CloseServiceHandle(h));
+    }
     puts("[pass] service arguments, pause, continue, handler errors, unexpected exit, restart and deferred deletion");
 }
 int main(int argc,char **argv) {
@@ -198,7 +220,7 @@ int main(int argc,char **argv) {
         return !StartServiceCtrlDispatcherW(table);
     }
     if (!strcmp(argv[1],"--ansi")) {
-        SERVICE_TABLE_ENTRYA table[]={{"Probe",service_a},{NULL,NULL}};
+        SERVICE_TABLE_ENTRYA table[]={{"",service_a},{NULL,NULL}};
         return !StartServiceCtrlDispatcherA(table);
     }
     if (!strcmp(argv[1],"--exit")) return 1;

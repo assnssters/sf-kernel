@@ -77,9 +77,11 @@ sc.exe start WinMNG
 sc.exe query WinMNG
 ```
 
-`4 RUNNING` and a nonzero PID mean that WinMNG reported readiness. `sc.exe stop WinMNG` waits for `1 STOPPED` and PID 0. You can then restart it immediately. SFOS saves the registration on the volume. After a reboot, start the service again and supply `WIN_APPS` at boot if that is how you provided the EXE. Use `sc.exe qc WinMNG` to check the command line and `sc.exe delete WinMNG` to remove the registration.
+`4 RUNNING` and a nonzero PID mean that WinMNG reported readiness. `sc.exe stop WinMNG` waits for `1 STOPPED` and PID 0. You can then restart it immediately.
 
-The [local service manager](docs/winmng.md#run-winmng-as-a-windows-service) supports up to 16 separate-process services with demand or disabled startup. `make test-services` checks the Windows APIs, policy and recovery from timeouts over three boots. The [WinMNG regression](tools/winmng_test.py) uses your executable to verify console startup, service restarts, HTTP responses and profile persistence over two SFOS boots.
+Run `sc.exe config WinMNG start= auto` to start the service on subsequent SFOS boots. Use `exit` on tty1 to notify running services and flush the volume. Reuse the same volume and pass `WIN_APPS` on each boot if that is how you provided the EXE. Check `sc.exe qc WinMNG` for `START_TYPE: 2` and `sc.exe query WinMNG` for readiness. Use `start= demand` for manual startup (the default), `start= disabled` to block starts or `sc.exe delete WinMNG` to remove the registration.
+
+The [local service manager](docs/winmng.md#run-winmng-as-a-windows-service) supports 16 separate-process service definitions. `make test-services` checks the Windows APIs, automatic startup, policy, shutdown writes and timeouts over six boots. The [WinMNG regression](tools/winmng_test.py) uses your executable to verify the console, immediate restarts, automatic startup, HTTP responses and profile persistence over two SFOS boots.
 
 ## Run Windows programs
 
@@ -168,6 +170,6 @@ Run `./test-qemu.sh` for all three suites, or choose one. [GitHub Actions](.gith
 
 The [BIOS boot sector](arch/x86_64/boot.S) loads a freestanding C and assembly kernel. The [VFS](kernel/vfs.c) reads an ext2 boot archive and mounts optional persistent storage through lwext4. The [ELF loader](kernel/exec.c) handles static binaries, PIE and `PT_INTERP`. The [PE loader](kernel/pe.c) maps sections, relocates images, resolves imports and sets up the PEB, TEB and TLS. SF DLLs call the [NT subsystem](kernel/nt.c).
 
-Both QEMU targets use one CPU. The kernel has 24 task slots, 32 descriptors per table, a 512 KiB user stack and 191-byte paths. The Linux and Windows APIs are partial. Windows PE32+, the graphical desktop and the in-process software driver are x86-64 features. PE32, complete SEH, Windows hardware drivers, full X11 and Wayland toolkit compatibility and physical boards remain unsupported. Registry and tmpfs contents are volatile. The ext4 implementation runs without journaling.
+Both QEMU targets use one CPU. The kernel has 64 task slots, 32 descriptors per table, a 512 KiB user stack and 191-byte paths. The Linux and Windows APIs are partial. Windows PE32+, the graphical desktop and the in-process software driver are x86-64 features. PE32, complete SEH, Windows hardware drivers, full X11 and Wayland toolkit compatibility and physical boards remain unsupported. Registry and tmpfs contents are volatile. The ext4 implementation runs without journaling.
 
 The tree includes [lwIP](third_party/lwip/), [lwext4](third_party/lwext4/LICENSE), [musl math](third_party/musl-math/COPYRIGHT), [nanoprintf](third_party/nanoprintf.h), [Wine 11.0 argument parsing](third_party/wine/) and a [WinUI title bar reference](third_party/winui/). Desktop images include distribution notices in `/.sfgui/NOTICES`.

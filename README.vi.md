@@ -29,11 +29,15 @@ sc.exe start WinMNG
 sc.exe query WinMNG
 ```
 
-Khi WinMNG báo `4 RUNNING` và PID khác 0, mở lại địa chỉ trên máy chủ. `sc.exe stop WinMNG` chờ dịch vụ dừng hẳn. Khi thấy `1 STOPPED` và PID 0, bạn có thể chạy ngay `sc.exe start WinMNG`. SFOS lưu cấu hình dịch vụ tại `/Windows/System32/config/SFServices`. Sau khi khởi động lại, chạy lại lệnh `start`. Nếu dùng `WIN_APPS` để đưa tệp EXE vào máy ảo, truyền lại biến này mỗi lần khởi động.
+Khi WinMNG báo `4 RUNNING` và PID khác 0, mở lại địa chỉ trên máy chủ. `sc.exe stop WinMNG` chờ dịch vụ dừng hẳn. Khi thấy `1 STOPPED` và PID 0, bạn có thể chạy ngay `sc.exe start WinMNG`.
 
-`sc.exe query` liệt kê các dịch vụ. Dùng `sc.exe config WinMNG start= disabled` để chặn khởi động hoặc `start= demand` để cho phép khởi động thủ công. `sc.exe delete WinMNG` xoá đăng ký và giữ lại dữ liệu trong `/root/.winmng`. [Trình quản lý dịch vụ](docs/winmng.md#run-winmng-as-a-windows-service) hỗ trợ tối đa 16 dịch vụ cục bộ, mỗi dịch vụ chạy trong một tiến trình riêng. Hiện chưa hỗ trợ tự khởi động, quan hệ phụ thuộc hoặc tài khoản riêng cho dịch vụ.
+Để WinMNG tự chạy từ lần khởi động SFOS tiếp theo, dùng `sc.exe config WinMNG start= auto`. Kiểm tra `sc.exe qc WinMNG` để thấy `START_TYPE: 2`. SFOS lưu cấu hình tại `/Windows/System32/config/SFServices`. Nếu dùng `WIN_APPS` để đưa tệp EXE vào máy ảo, truyền lại biến này mỗi lần khởi động. Sau khi khởi động lại, dùng `sc.exe query WinMNG` để kiểm tra trạng thái trước khi mở trang web. Chạy trực tiếp bằng `./run.sh exe` hoặc đặt `CMD` sang chương trình khác sẽ bỏ qua bước tự khởi động dịch vụ.
 
-[Chính sách](docs/policy.md) `service-control` giới hạn quyền tạo, sửa, xoá, khởi động và gửi lệnh đến dịch vụ. Thay đổi cấu hình cần thêm quyền `registry-write` và `disk-write` trên volume ngoài. Dịch vụ kế thừa các giới hạn của tiến trình đăng ký, sửa cấu hình và khởi động, cùng quy tắc dành cho tệp EXE.
+Khi gõ `exit` trên tty1, SFOS gửi `SERVICE_CONTROL_SHUTDOWN` cho các dịch vụ nhận lệnh này và dùng `STOP` cho các dịch vụ chỉ nhận lệnh dừng. Tất cả dịch vụ có chung 5 giây để thoát. Sau đó SFOS kết thúc tiến trình dịch vụ còn lại rồi đồng bộ ổ đĩa.
+
+`sc.exe query` liệt kê các dịch vụ. Dùng `sc.exe config WinMNG start= disabled` để chặn khởi động hoặc `start= demand` để trở về chế độ thủ công mặc định. `sc.exe delete WinMNG` xoá đăng ký và giữ lại dữ liệu trong `/root/.winmng`. [Trình quản lý dịch vụ](docs/winmng.md#run-winmng-as-a-windows-service) hỗ trợ tối đa 16 dịch vụ cục bộ, mỗi dịch vụ chạy trong một tiến trình riêng. Hiện chưa hỗ trợ quan hệ phụ thuộc hoặc tài khoản riêng cho dịch vụ.
+
+[Chính sách](docs/policy.md) `service-control` giới hạn quyền tạo, sửa, xoá, khởi động và gửi lệnh đến dịch vụ. Thay đổi cấu hình cần thêm quyền `registry-write` và `disk-write` trên volume ngoài. Dịch vụ kế thừa các giới hạn của tiến trình đăng ký, sửa cấu hình và khởi động, cùng quy tắc dành cho tệp EXE. Khi tự khởi động, tiến trình khởi chạy là `/.sfinit` (PID 1).
 
 ## Bản phát hành
 
@@ -139,8 +143,8 @@ hello.exe
 | `make test-apt` | Thử cài gói qua Internet trên volume tạm và kiểm tra lại sau khi boot |
 | `make winapi` | Đếm hàm, dữ liệu và chuyển tiếp xuất từ các module thực trong `System32` |
 | `make test-windows` | Kiểm tra ứng dụng Windows x64, runtime và launcher trên volume tạm |
-| `make test-services` | Chạy dịch vụ MinGW qua ba lần boot, kiểm tra phân quyền, lưu cấu hình, xử lý quá hạn và xoá dịch vụ |
-| `make test-winmng WINMNG=./winmng.exe` | Kiểm tra WinMNG trong Bash và dưới dạng dịch vụ, khởi động lại ngay, HTTP và dữ liệu qua hai lần boot SFOS |
+| `make test-services` | Kiểm tra 16 mục đăng ký qua sáu lần boot, gồm phân quyền, tự khởi động, ghi dữ liệu khi tắt máy, quá hạn và xoá dịch vụ |
+| `make test-winmng WINMNG=./winmng.exe` | Kiểm tra WinMNG trong Bash và dưới dạng dịch vụ, khởi động lại ngay, tự chạy khi boot, HTTP và dữ liệu qua hai lần boot SFOS |
 | `make shell-screenshot` | Gõ lệnh bằng PS/2 qua QMP, lưu `build/bash.png` và `build/shell-capture.log` |
 | `make test-screen` / `make test-screen-sfos` | Chạy và chụp desktop qua QMP trên ảnh Bash hoặc bản sao SFOS |
 | `make sfrun` | Biên dịch trình chạy native tĩnh với musl |
@@ -365,7 +369,7 @@ Trong 37 điểm kiểm tra gốc, PID 1 dùng musl tĩnh gọi `fork` và `exec
 
 ## Giới hạn hiện tại
 
-- Đã kiểm chứng trên QEMU PC x86-64 với BIOS, IDE, virtio PCI kiểu legacy, console 640×480 và desktop 1024×768, cùng QEMU `virt` ARM64 với console serial. Cả hai dùng một CPU. Kernel có 24 vị trí cho tiến trình và luồng, 32 descriptor hoặc handle mỗi bảng, stack người dùng 512 KiB và 2.048 nút VFS. Đường dẫn tối đa 191 byte. ELF và PE nhận tối đa 64 đối số cùng 64 biến môi trường, mỗi chuỗi tối đa 511 byte chưa tính NUL.
+- Đã kiểm chứng trên QEMU PC x86-64 với BIOS, IDE, virtio PCI kiểu legacy, console 640×480 và desktop 1024×768, cùng QEMU `virt` ARM64 với console serial. Cả hai dùng một CPU. Kernel có 64 vị trí cho tiến trình và luồng, 32 descriptor hoặc handle mỗi bảng, stack người dùng 512 KiB và 2.048 nút VFS. Đường dẫn tối đa 191 byte. ELF và PE nhận tối đa 64 đối số cùng 64 biến môi trường, mỗi chuỗi tối đa 511 byte chưa tính NUL.
 - Các syscall Linux, dịch vụ NT và hàm xuất từ DLL mới bao phủ một phần API. Tệp ELF cần đủ thư viện trong rootfs. Ứng dụng PE cần các DLL và hàm import tương thích. Chưa hỗ trợ PE 32-bit, SEH đầy đủ hoặc số syscall trực tiếp của từng bản Windows. Tối đa 32 module PE.
 - SFOS dùng `main` của `noble`, `noble-updates` và `noble-security`. Trong hệ thống một người dùng này, APT tải bằng quyền root, xác minh chữ ký kho và mã băm gói. APT tắt PTY và mặc định bỏ qua `Recommends`. Chưa kiểm chứng nâng cấp toàn hệ thống, `systemd` hoặc các gói đòi hỏi dịch vụ chạy nền. Ma trận sáu rootfs vẫn chỉ truy vấn phiên bản trình quản lý gói.
 - SF hỗ trợ khóa `fcntl` toàn tệp và `mmap` riêng tư tối đa 128 MiB mỗi lần. Linux chia sẻ trang `memfd` qua `MAP_SHARED` và truyền descriptor qua `SCM_RIGHTS` trên socket Unix stream. Win32 có file mapping `PAGE_READONLY`/`PAGE_READWRITE` tối đa 128 MiB, chia sẻ view qua section handle và ghi về tệp bằng `FlushViewOfFile`. Tên mapping và security descriptor chưa được hỗ trợ. `sync_file_range` đồng bộ cả volume. Mạng dùng IPv4. UDP nhận tùy chọn `IP_RECVERR` nhưng chưa xếp hàng lỗi ICMP.

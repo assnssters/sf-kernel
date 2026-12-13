@@ -51,9 +51,12 @@ EXPORT SC_HANDLE WINAPI OpenServiceW(SC_HANDLE m,LPCWSTR name,DWORD access) {
     char text[SF_SCM_NAME];
     return utf8(text,sizeof(text),name,TRUE)?OpenServiceA(m,text,access):NULL;
 }
+static BOOL valid_start(DWORD start) {
+    return start==SERVICE_AUTO_START || start==SERVICE_DEMAND_START || start==SERVICE_DISABLED;
+}
 static SC_HANDLE create_service(SC_HANDLE m,const void *name,const void *display,DWORD access,DWORD type,
         DWORD start,DWORD error,const void *command,BOOL unsupported,BOOL wide) {
-    if (type!=SERVICE_WIN32_OWN_PROCESS || (start!=SERVICE_DEMAND_START && start!=SERVICE_DISABLED) || unsupported) {
+    if (type!=SERVICE_WIN32_OWN_PROCESS || !valid_start(start) || unsupported) {
         SetLastError(ERROR_NOT_SUPPORTED); return NULL;
     }
     SfServiceConfig c={.start=start,.error=error};
@@ -74,7 +77,7 @@ EXPORT SC_HANDLE WINAPI CreateServiceA(SC_HANDLE m,LPCSTR name,LPCSTR display,DW
 static BOOL change_service(SC_HANDLE h,DWORD type,DWORD start,DWORD error,const void *command,const void *display,
                            BOOL unsupported,BOOL wide) {
     if ((type!=SERVICE_NO_CHANGE && type!=SERVICE_WIN32_OWN_PROCESS) || unsupported ||
-        (start!=SERVICE_NO_CHANGE && start!=SERVICE_DEMAND_START && start!=SERVICE_DISABLED))
+        (start!=SERVICE_NO_CHANGE && !valid_start(start)))
         return result(ERROR_NOT_SUPPORTED);
     SfServiceConfig c={.start=start,.error=error};
     if (command && !utf8(c.command,sizeof(c.command),command,wide)) return FALSE;

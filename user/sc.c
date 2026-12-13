@@ -9,8 +9,8 @@ static int failed(const char *action) {
     return error?error:1;
 }
 static int usage(void) {
-    puts("sc.exe create NAME binPath= 'C:\\Apps\\app.exe [options]' [DisplayName= TEXT] [start= demand|disabled]\n"
-         "sc.exe config NAME [binPath= COMMAND] [DisplayName= TEXT] [start= demand|disabled]\n"
+    puts("sc.exe create NAME binPath= 'C:\\Apps\\app.exe [options]' [DisplayName= TEXT] [start= auto|demand|disabled]\n"
+         "sc.exe config NAME [binPath= COMMAND] [DisplayName= TEXT] [start= auto|demand|disabled]\n"
          "sc.exe query [NAME] | qc NAME | start NAME [args...] | interrogate NAME\n"
          "sc.exe stop NAME | pause NAME | continue NAME | delete NAME");
     return 2;
@@ -57,6 +57,7 @@ static int configure(SC_HANDLE m,int argc,char **argv,BOOL create) {
         else if (!_stricmp(argv[i],"DisplayName=")) display=argv[i+1];
         else if (!_stricmp(argv[i],"start=")) {
             if (!_stricmp(argv[i+1],"disabled")) start=SERVICE_DISABLED;
+            else if (!_stricmp(argv[i+1],"auto")) start=SERVICE_AUTO_START;
             else if (!_stricmp(argv[i+1],"demand")) start=SERVICE_DEMAND_START;
             else return usage();
         } else return usage();

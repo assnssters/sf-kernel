@@ -723,7 +723,7 @@ i64 file_read(int fd, u64 dst, size_t n, u64 *offset) {
     if (node->disk && !node_load(node)) return -E_IO;
     const u8 *data = node->kind == PROC ? (const u8 *)current->comm : node->data;
     size_t size = node->kind == PROC ? strlen(current->comm) : node->size;
-    char generated[6144];
+    char generated[MAX_TASK*(PATH_MAX+16)];
     if (node->kind==CMDLINE) { data=(u8 *)current->cmdline; size=current->cmdlen; }
     if (node->kind==MAPS || node->kind==MEMINFO) {
         size=memory_info(generated,sizeof(generated),node->kind==MAPS); data=(u8 *)generated;

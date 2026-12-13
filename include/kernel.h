@@ -130,6 +130,7 @@ enum { E_PERM=1, E_NOENT=2, E_SRCH=3, E_INTR=4, E_IO=5, E_2BIG=7, E_NOEXEC=8, E_
 
 #define PATH_MAX 192
 #define MAX_FD 32
+#define MAX_TASK 64
 enum Permission { DISK_WRITE, NETWORK, RAW_SOCKET, WRITE_EXEC, MOUNT_FS, REGISTRY_WRITE, SERVICE_CONTROL, PERMISSION_COUNT };
 void policy_init(void);
 bool permitted(enum Permission);
@@ -226,6 +227,8 @@ u32 scm_call(u32,int,u64,u64);
 void scm_release(int);
 void scm_detach(int,int);
 void scm_tick(void);
+void scm_boot(void);
+bool scm_shutdown(void);
 int install(enum ObjectKind, int);
 int open_file(const char *, unsigned, bool);
 int close_fd(int);
@@ -272,7 +275,7 @@ i64 write_regular(Node *,u64,const void *,size_t);
 i64 file_copy(int,u64,int,u64,size_t,unsigned);
 
 enum Abi { LINUX, WINDOWS };
-enum State { UNUSED, READY, ZOMBIE, WAIT_CHILD, WAIT_THREAD, FUTEX, SLEEPING, MUTEX_WAIT, IO_WAIT, WAIT_SERVICE };
+enum State { UNUSED, READY, ZOMBIE, WAIT_CHILD, WAIT_THREAD, FUTEX, SLEEPING, MUTEX_WAIT, IO_WAIT, WAIT_SERVICE, WAIT_SHUTDOWN };
 typedef struct { u64 handler, flags, restorer, mask; } Action;
 #ifdef __aarch64__
 void arm_deliver(unsigned,Action *);

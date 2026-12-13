@@ -8,11 +8,13 @@
 enum { CONNECT=1, CREATE=2, ENUMERATE=4, QUERY_CONFIG=1, CHANGE_CONFIG=2, QUERY_STATUS=4,
        START=16, STOP=32, PAUSE=64, INTERROGATE=128, CUSTOM=256, DELETE=65536 };
 enum { STOPPED=1, START_PENDING=2, STOP_PENDING=3, RUNNING=4, PAUSED=7, OWN_PROCESS=16 };
+enum { AUTO_START=2, DEMAND_START=3, DISABLED_START=4, CONTROL_STOP=1, CONTROL_SHUTDOWN=5,
+       ACCEPT_STOP=1, ACCEPT_SHUTDOWN=4 };
 enum { NOT_FOUND=2, ACCESS_DENIED=5, INVALID_HANDLE=6, NO_MEMORY=8, INVALID_DATA=13,
        WRITE_ERROR=29, INVALID_PARAMETER=87, BAD_IMAGE=193, BAD_CONTROL=1052, TIMEOUT=1053,
        ALREADY_RUNNING=1056, DISABLED=1058, NO_SERVICE=1060, BUSY=1061, INACTIVE=1062,
        NOT_CONNECTED=1063, ABORTED=1067, DELETED=1072, EXISTS=1073, NEVER_STARTED=1077,
-       DUPLICATE_NAME=1078, INVALID_NAME=1213 };
+       DUPLICATE_NAME=1078, SHUTTING_DOWN=1115, INVALID_NAME=1213 };
 typedef struct {
     SfServiceConfig config;
     SfServiceStatus status;
@@ -20,17 +22,18 @@ typedef struct {
     int pid;
     Task *starter,*controller;
     unsigned refs,denied;
-    bool deleted,attached,delivered,stopping;
+    bool deleted,attached,delivered,stopping,shutdown;
     u32 control,sequence;
     u64 transition,deadline;
 } Service;
 static Service *services[SF_SCM_LIMIT];
 static bool loaded;
+static u64 shutdown_at;
 
 static bool valid_config(const SfServiceConfig *c) {
     if (!c->name[0] || !c->command[0] || !c->display[0] || c->name[sizeof(c->name)-1] ||
         c->command[sizeof(c->command)-1] || c->display[sizeof(c->display)-1] ||
-        (c->start!=3 && c->start!=4) || c->error>3) return false;
+        (c->start!=AUTO_START && c->start!=DEMAND_START && c->start!=DISABLED_START) || c->error>3) return false;
     for (const char *p=c->name;*p;p++) if (*p=='/' || *p=='\\') return false;
     return true;
 }
@@ -145,7 +148,10 @@ void scm_detach(int tid,int pid) {
             if (s->stopping) { s->status.state=STOPPED; s->status.pid=0; }
             else if (s->status.state!=STOPPED)
                 s->status=(SfServiceStatus){.type=OWN_PROCESS,.state=STOPPED,.error=ABORTED};
-            complete(s,s->stopping && s->control==1?0:ABORTED);
+            if (s->shutdown) {
+                logstr("[scm] shutdown "); logstr(s->config.name); logstr(" exit="); number(s->status.error); putc('\n');
+            }
+            complete(s,s->stopping && s->control==CONTROL_STOP?0:ABORTED);
             collect(i);
         }
     }
@@ -227,12 +233,14 @@ static u32 change(Service *s,Object *o,u64 input) {
     if (rc) { s->config=old.config; s->denied=old.denied; }
     return rc;
 }
-static u32 launch(Service *s,u64 input) {
+static u32 launch(Service *s,u64 input,bool automatic) {
+    if (shutdown_at) return SHUTTING_DOWN;
     if (!permitted(SERVICE_CONTROL)) return ACCESS_DENIED;
     if (s->deleted) return DELETED;
-    if (s->config.start==4) return DISABLED;
+    if (s->config.start==DISABLED_START) return DISABLED;
     if (s->pid) return ALREADY_RUNNING;
-    if (!copyin(&s->args,input,sizeof(s->args)) || s->args.count>SF_SCM_ARGS) return INVALID_PARAMETER;
+    if (automatic) s->args=(SfServiceArgs){0};
+    else if (!copyin(&s->args,input,sizeof(s->args)) || s->args.count>SF_SCM_ARGS) return INVALID_PARAMETER;
     for (unsigned i=1;i<=s->args.count;i++) if (s->args.argv[i][SF_SCM_NAME-1]) return INVALID_PARAMETER;
     strcopy(s->args.argv[0],SF_SCM_NAME,s->config.name);
     char line[sizeof(s->config.command)],*argv[MAX_ARGS+1],path[PATH_MAX];
@@ -258,22 +266,64 @@ static u32 launch(Service *s,u64 input) {
     if (pid<0) return pid==-E_NOEXEC?BAD_IMAGE:pid==-E_ACCES?ACCESS_DENIED:NO_MEMORY;
     Task *child=task_find(pid);
     child->pgid=child->sid=pid;
-    s->pid=pid; s->attached=s->stopping=false; s->starter=current;
+    s->pid=pid; s->attached=s->stopping=false;
     s->status=(SfServiceStatus){.type=OWN_PROCESS,.state=START_PENDING,.hint=30000,.pid=pid};
     s->transition=ticks+30*HZ;
-    current->state=WAIT_SERVICE;
+    if (!automatic) { s->starter=current; current->state=WAIT_SERVICE; }
     return 0;
+}
+
+/* Start all eligible services without blocking the login terminals on a
+ * dispatcher. Each child inherits PID 1's policy and its saved restrictions. */
+void scm_boot(void) {
+    u32 rc=restore();
+    if (rc) { logstr("[scm] restore failed error="); number(rc); putc('\n'); return; }
+    for (unsigned i=0;i<COUNT(services);i++) {
+        Service *s=services[i];
+        if (!s || s->config.start!=AUTO_START) continue;
+        rc=launch(s,0,true);
+        if (rc) {
+            s->status.error=rc;
+            logstr("[scm] auto-start failed "); logstr(s->config.name); logstr(" error="); number(rc); putc('\n');
+        }
+    }
+}
+
+/* All services share one grace period. Allow an outstanding user control
+ * to finish first, and never send a second notification to a slow handler. */
+bool scm_shutdown(void) {
+    if (!loaded) return false;
+    if (!shutdown_at) shutdown_at=ticks+5*HZ;
+    bool pending=false;
+    for (unsigned i=0;i<COUNT(services);i++) {
+        Service *s=services[i];
+        if (!s || !s->pid) continue;
+        if (ticks>=shutdown_at) {
+            logstr("[scm] shutdown timeout "); logstr(s->config.name); putc('\n');
+            s->status=(SfServiceStatus){.type=OWN_PROCESS,.state=STOPPED,.error=TIMEOUT};
+            nt_abort(s->pid,9);
+            continue;
+        }
+        pending=true;
+        if (s->shutdown || s->controller || !s->attached || s->status.state==STOP_PENDING) continue;
+        if (s->status.accepted&ACCEPT_SHUTDOWN) s->control=CONTROL_SHUTDOWN;
+        else if (s->status.accepted&ACCEPT_STOP) s->control=CONTROL_STOP;
+        else continue;
+        s->shutdown=true; s->sequence++; s->delivered=false; s->deadline=shutdown_at;
+    }
+    return pending;
 }
 
 /* One outstanding control per service. The sequence prevents a late reply
  * after a timeout from completing a newer request. */
 static u32 control(Service *s,Object *o,u32 code,u64 out) {
-    unsigned right=code==1?STOP:code==2 || code==3?PAUSE:code==4?INTERROGATE:code>=128 && code<=255?CUSTOM:0;
+    if (shutdown_at) return SHUTTING_DOWN;
+    unsigned right=code==CONTROL_STOP?STOP:code==2 || code==3?PAUSE:code==4?INTERROGATE:code>=128 && code<=255?CUSTOM:0;
     if (!right) return BAD_CONTROL;
     if (!(o->flags&right) || !permitted(SERVICE_CONTROL)) return ACCESS_DENIED;
     if (!s->pid || s->status.state==STOPPED) return INACTIVE;
     if (!s->attached || s->status.state==STOP_PENDING || (s->status.state==START_PENDING && code!=4)) return BUSY;
-    if ((code==1 && !(s->status.accepted&1)) || (right==PAUSE && !(s->status.accepted&2))) return BAD_CONTROL;
+    if ((code==CONTROL_STOP && !(s->status.accepted&ACCEPT_STOP)) || (right==PAUSE && !(s->status.accepted&2))) return BAD_CONTROL;
     if (s->controller) return BUSY;
     if (!vm_check(current->vm,out,7*sizeof(u32),RW)) return INVALID_PARAMETER;
     s->controller=current; s->deadline=ticks+30*HZ;
@@ -304,12 +354,12 @@ static u32 dispatch(Service *s,u32 op,u64 input,u64 out) {
         s->status=next; return 0;
     }
     if (op==SF_SCM_RECEIVE) {
-        if (!s->controller || s->delivered || ticks>=s->deadline) return INACTIVE;
+        if ((!s->controller && !s->shutdown) || s->delivered || ticks>=s->deadline) return INACTIVE;
         u32 pair[]={s->control,s->sequence};
         if (!copyout(out,pair,sizeof(pair))) return INVALID_PARAMETER;
         s->delivered=true; return 0;
     }
-    if (op!=SF_SCM_REPLY || !s->controller || !s->delivered || input!=s->sequence) return INVALID_PARAMETER;
+    if (op!=SF_SCM_REPLY || (!s->controller && !s->shutdown) || !s->delivered || input!=s->sequence) return INVALID_PARAMETER;
     complete(s,out); return 0;
 }
 u32 scm_call(u32 op,int fd,u64 input,u64 out) {
@@ -356,7 +406,7 @@ u32 scm_call(u32 op,int fd,u64 input,u64 out) {
         if (rc) s->deleted=false;
         return rc;
     }
-    case SF_SCM_START: return (o->flags&START)?launch(s,input):ACCESS_DENIED;
+    case SF_SCM_START: return (o->flags&START)?launch(s,input,false):ACCESS_DENIED;
     case SF_SCM_CONTROL: return control(s,o,input,out);
     default: return INVALID_PARAMETER;
     }
