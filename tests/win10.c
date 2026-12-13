@@ -57,6 +57,25 @@ static void threads(void) {
     CHECK(CloseHandle(port));
     puts("[pass] LoadLibrary, TLS, thread context, WaitOnAddress, events, IOCP");
 }
+static void folders(void) {
+    char path[MAX_PATH];
+    CHECK(GetWindowsDirectoryA(path,sizeof(path)) && !strcmp(path,"C:\\Windows"));
+    CHECK(GetSystemDirectoryA(path,sizeof(path)) && !strcmp(path,"C:\\Windows\\System32"));
+    CHECK(GetModuleFileNameA(GetModuleHandleA("kernel32"),path,sizeof(path)) &&
+          !_stricmp(path,"C:\\Windows\\System32\\kernel32.dll"));
+    CHECK(GetEnvironmentVariableA("SystemRoot",path,sizeof(path)) && !strcmp(path,"C:\\Windows"));
+    CHECK(GetEnvironmentVariableA("ProgramFiles",path,sizeof(path)) && !strcmp(path,"C:\\Program Files"));
+    CHECK(GetFileAttributesA(path)!=INVALID_FILE_ATTRIBUTES);
+    CHECK(GetFileAttributesA("C:/Windows/System32/drivers")!=INVALID_FILE_ATTRIBUTES);
+    CHECK(GetFileAttributesA("C:/Users/root/AppData/Roaming")!=INVALID_FILE_ATTRIBUTES);
+    CHECK(GetFullPathNameA("C:/Users/root/../Public",sizeof(path),path,NULL) && !strcmp(path,"C:\\Users\\Public"));
+    CHECK(GetFullPathNameA("C:/../../Windows/System32",sizeof(path),path,NULL) && !strcmp(path,"C:\\Windows\\System32"));
+    CHECK(GetTempPathA(sizeof(path),path) && !strcmp(path,"C:\\Users\\root\\AppData\\Local\\Temp\\"));
+    CHECK(SetEnvironmentVariableA("TMP","Z:/tmp") && GetTempPathA(sizeof(path),path) && !strcmp(path,"Z:\\tmp\\"));
+    CHECK(CopyFileA("C:/Windows/System32/kernel32.dll","C:/Users/root/Documents/kernel32.copy",FALSE));
+    CHECK(DeleteFileA("Z:/root/Documents/kernel32.copy"));
+    puts("[pass] Windows directories, System32, profile junction and TEMP override");
+}
 static void files(void) {
     const char text[]="Việt Nam 🌏\n";
     const WCHAR path[]=L"C:/Thử 🌏.txt";
@@ -142,6 +161,7 @@ int main(int argc,char **argv) {
     }
     puts("[pass] Windows 10 x64 MSVCRT, IsWow64Process2, process time");
     threads();
+    folders();
     files();
     return 0;
 }

@@ -53,7 +53,7 @@ EXPORT HMODULE WINAPI LoadLibraryExA(LPCSTR name,HANDLE file,DWORD flags) {
         SetLastError(ERROR_NOT_SUPPORTED); return NULL;
     }
     if (flags&LOAD_LIBRARY_SEARCH_SYSTEM32) {
-        char full[PATH_CAP]="C:\\System32\\";
+        char full[PATH_CAP]="C:\\Windows\\System32\\";
         DWORD n=length(full);
         if (!name || length(name)>=sizeof(full)-n) return NULL;
         for (const char *p=name;*p;p++) if (*p=='/' || *p=='\\' || *p==':') return NULL;

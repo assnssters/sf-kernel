@@ -98,7 +98,7 @@ def shell(tty, line, *expected):
 def first_boot(tty):
     args = shlex.join(['Việt Nam 🌏', '', 'a"b\\'])
     shell(tty, f"SF_TEST='hello guest' win10.exe {args}", '[pass] UTF-8 argv', '[pass] Windows 10',
-          '[pass] LoadLibrary', '[pass] UTF-16 file')
+          '[pass] LoadLibrary', '[pass] Windows directories', '[pass] UTF-16 file')
     shell(tty, 'win11.exe', '[pass] Windows 11', '[pass] Win32 heap', '[pass] inherited handle number',
           '[pass] shared file mapping',
           'exit=0x12340025', 'IOCTL=42, CPL=3, unload')

@@ -135,6 +135,7 @@ i64 volume_write(Node *,u64,const void *,size_t);
 void invalidate_node(const char *);
 int resolve_path(const char *,const char *,char *,bool);
 int win_path(const char *,char *);
+int win_full_path(const char *,char *);
 bool dos_path(const char *,char *);
 u64 pe_module(u64,u64,u64,u64);
 bool nt_unicode(u64,char *,size_t);

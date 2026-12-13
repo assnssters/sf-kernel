@@ -110,12 +110,18 @@ static void unpack(const u8 *base, size_t size) {
         CHECK(pos + len <= size);
         /* Back writable drive directories with the mounted volume. Runtime
          * files themselves come from the kernel disk on every boot. */
-        if (external_root && (mode & 0170000)==0040000 && starts(path,"/Windows")) {
-            Node *dir=lookup(path,false);
-            if (!dir && !volume_change(MKDIR,path,NULL,0755,0)) dir=lookup(path,false);
-            if (dir && dir->kind==DIRECTORY) { pos=ROUND(pos+len,4ull); continue; }
-        }
         enum NodeKind kind=(mode&0170000)==0040000?DIRECTORY:(mode&0170000)==0120000?SYMLINK:REGULAR;
+        if (external_root && kind!=REGULAR && (equal(path,"/Windows") || below(path,"/Windows") ||
+                equal(path,"/root") || below(path,"/root"))) {
+            Node *entry=lookup(path,false);
+            if (!entry && kind==DIRECTORY) volume_change(MKDIR,path,NULL,(mode&0777)|0200,0);
+            if (!entry && kind==SYMLINK && len<PATH_MAX) {
+                char target[PATH_MAX];
+                memcpy(target,base+pos,len); target[len]=0;
+                volume_change(SYM,path,target,0,0);
+            }
+            if (entry || lookup(path,false)) { pos=ROUND(pos+len,4ull); continue; }
+        }
         Node *n = add(path,kind,base+pos,len);
         CHECK(n);
         n->mode = mode;
@@ -156,6 +162,7 @@ void vfs_init(void) {
     for (size_t i = 0; i < COUNT(dirs); i++) add(dirs[i], DIRECTORY, NULL, 0);
     mounts[0]=lookup("/tmp",false);
     mounts[0]->tmpfs=1; mounts[0]->mode=0041777;
+    if (!external_root) vfs_mount("/root/AppData/Local/Temp","tmpfs");
     add("/dev/console", CONSOLE, NULL, 0);
     add("/dev/tty",CONSOLE,NULL,0);
     add("/dev/ttyS0",CONSOLE,NULL,0);

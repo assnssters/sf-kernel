@@ -293,6 +293,7 @@ static bool parameters(Vm *vm, const Args *args) {
     for (int env = 0; env < 2; ++env) {
         for (int i = 0; i < (env ? args->envc : args->argc); ++i) {
             const char *s = env ? args->env[i] : args->argv[i];
+            if (env && starts(s,"PATH=/")) s="PATH=C:\\Windows\\System32;C:\\Windows;C:\\Apps";
             if (str+strlen(s)+1>command) return false;
             vectors[env][i] = str;
             if (!vm_put(vm,str,s,strlen(s)+1)) return false;
@@ -384,7 +385,9 @@ bool load_pe(Node *file, Image *img, const Args *args) {
     if (!vm_map(l->vm,TEB,2*PAGE+PE_PARAMS_SIZE,RW | NX) || !parameters(l->vm,args)) return false;
     /* KUSER_SHARED_DATA: version and native architecture read directly by CRTs. */
     u32 shared=0x7ffe0000,version[]={10,0},build=22621,arch=9u<<16|1;
+    static const u16 system_root[]=u"C:\\Windows";
     if (!vm_map(l->vm,shared,PAGE,NX) || !vm_put(l->vm,shared+0x26c,version,8) ||
+        !vm_put(l->vm,shared+0x30,system_root,sizeof(system_root)) ||
         !vm_put(l->vm,shared+0x260,&build,4) || !vm_put(l->vm,shared+0x268,&arch,4)) return false;
     /* Reserve ntdll's preferred base before any library that can be rebased. */
     Module *ntdll = library(l,"ntdll.dll",true);

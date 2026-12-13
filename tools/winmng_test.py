@@ -41,11 +41,19 @@ def run(work, seed, program):
     if result.returncode or result.stderr or b'WinMNG' not in result.stdout or b'--host' not in result.stdout:
         raise RuntimeError((result.returncode, result.stdout[:256], result.stderr[:1024]))
     print('winmng.exe --help exited 0')
+    first = boot(app, False)
+    second = boot(app, True)
+    if first != second:
+        raise RuntimeError('WinMNG configuration changed after reboot')
+
+
+def boot(app, reboot):
     with socket.socket() as sock:
         sock.bind(('127.0.0.1', 0))
         port = sock.getsockname()[1]
     os.environ.update(WIN_APPS=shlex.quote(str(app)), SF_FORWARD=f'{port}:8765')
-    tty = Serial(['timeout', '-k', '4', '100', './run.sh', 'sfos'], 'build/winmng.log', terminal=True)
+    log = 'build/winmng-reboot.log' if reboot else 'build/winmng.log'
+    tty = Serial(['timeout', '-k', '4', '100', './run.sh', 'sfos'], log, terminal=True)
     password = secrets.token_hex(12)
     try:
         tty.expect('sfos# ', 40)
@@ -55,6 +63,8 @@ def run(work, seed, program):
         prompt = r'Create WinMNG password .*: |WinMNG listening on http://0\.0\.0\.0:8765'
         tty.expect(prompt)
         if b'Create WinMNG password' in tty.log:
+            if reboot:
+                raise RuntimeError('WinMNG repeated first-run setup on reboot')
             tty.send(password+'\n')
             tty.expect('Confirm password: ')
             tty.send(password+'\n')
@@ -64,6 +74,11 @@ def run(work, seed, program):
             fetch(port, '/login')
         tty.send('\x03')
         tty.expect('sfos# ')
+        tty.send('sha256sum /root/.winmng/config.json\n')
+        text = re.sub(r'\x1b\[[?0-9;]*[a-zA-Z]', '', tty.expect('sfos# '))
+        checksum = re.search(r'^([0-9a-f]{64})  /root/\.winmng/config.json$', text, re.M)
+        if not checksum:
+            raise RuntimeError('Missing WinMNG configuration in the shared profile')
         tty.send('exit 0\n')
         tty.expect(r'\[init\] status=0 .*\n')
         if tty.guest.wait(timeout=8) or re.search(rb'PANIC|\[exception\]|panicked at|\[pe\] unresolved', tty.log):
@@ -74,10 +89,11 @@ def run(work, seed, program):
             tty.guest.wait(timeout=8)
         tty.log = tty.log.replace(password.encode(), b'[test input]')
         tty.close()
-    subprocess.run(['e2fsck', '-fn', work/'rootfs.ext4'], check=True)
+    subprocess.run(['e2fsck', '-fn', app.parent/'rootfs.ext4'], check=True)
+    return checksum[1]
 
 
 if __name__ == '__main__':
     with tempfile.TemporaryDirectory(dir='build') as temp:
         run(Path(temp).resolve(), Path(sys.argv[1]).resolve(strict=True), Path(sys.argv[2]).resolve(strict=True))
-    print('WinMNG startup, redirect, login HTML, repeat connections and shutdown verified')
+    print('WinMNG startup, redirect, login HTML, repeat connections, shutdown and configuration across reboot verified')

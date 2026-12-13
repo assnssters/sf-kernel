@@ -43,7 +43,17 @@ static void lock_environment(void) {
     char *peb;
     __asm__("movq %%gs:0x60,%0":"=r"(peb));
     char **vars=(char **)(*(char **)(peb+0x20)+PE_ENVP);
-    static char *defaults[]={"SystemRoot=C:\\","windir=C:\\","SystemDrive=C:","TEMP=Z:\\tmp","TMP=Z:\\tmp","USERPROFILE=Z:\\root","OS=Windows_NT",NULL};
+    static char *defaults[]={
+        "SystemRoot=C:\\Windows", "windir=C:\\Windows", "SystemDrive=C:", "OS=Windows_NT",
+        "ProgramFiles=C:\\Program Files", "ProgramW6432=C:\\Program Files",
+        "ProgramFiles(x86)=C:\\Program Files (x86)", "CommonProgramFiles=C:\\Program Files\\Common Files",
+        "ProgramData=C:\\ProgramData", "ALLUSERSPROFILE=C:\\ProgramData", "PUBLIC=C:\\Users\\Public",
+        "USERNAME=root", "USERDOMAIN=SF", "USERPROFILE=C:\\Users\\root", "HOMEDRIVE=C:", "HOMEPATH=\\Users\\root",
+        "APPDATA=C:\\Users\\root\\AppData\\Roaming", "LOCALAPPDATA=C:\\Users\\root\\AppData\\Local",
+        "TEMP=C:\\Users\\root\\AppData\\Local\\Temp", "TMP=C:\\Users\\root\\AppData\\Local\\Temp",
+        "PROCESSOR_ARCHITECTURE=AMD64", "NUMBER_OF_PROCESSORS=1", "PATHEXT=.COM;.EXE;.BAT;.CMD",
+        "PATH=C:\\Windows\\System32;C:\\Windows;C:\\Apps", NULL
+    };
     for (char **p=defaults;p;p=p==defaults?vars:NULL) for (unsigned i=0;p[i];i++) {
         unsigned n=keylen(p[i]);
         if (n && p[i][n]) set_variable(p[i],p[i]+n+1);

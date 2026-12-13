@@ -116,11 +116,12 @@ EXPORT BOOL WINAPI GetVolumePathNamesForVolumeNameW(LPCWSTR name,LPWSTR out,DWOR
     lstrcpyW(out,L"C:\\"); out[4]=0; return TRUE;
 }
 EXPORT DWORD WINAPI QueryDosDeviceW(LPCWSTR name,LPWSTR out,DWORD cap) {
-    static const WCHAR drives[]=L"C:\0Z:\0",path[]=L"\\Device\\HarddiskVolume1\0";
+    static const WCHAR drives[]=L"C:\0Z:\0",path[]=L"\\Device\\HarddiskVolume2\0",linux_root[]=L"\\Device\\HarddiskVolume1\0";
     if (name && GetDriveTypeW(name)!=DRIVE_FIXED) { SetLastError(ERROR_FILE_NOT_FOUND); return 0; }
     DWORD n=(name?sizeof(path):sizeof(drives))/2;
     if (!out || cap<n) { SetLastError(ERROR_INSUFFICIENT_BUFFER); return 0; }
-    for (DWORD i=0;i<n;i++) out[i]=(name?path:drives)[i];
+    const WCHAR *src=!name?drives:(name[0]|32)=='z'?linux_root:path;
+    for (DWORD i=0;i<n;i++) out[i]=src[i];
     return n;
 }
 EXPORT BOOL WINAPI MoveFileExW(LPCWSTR from,LPCWSTR to,DWORD flags) {

@@ -136,6 +136,10 @@ static u32 file_info(u64 *a,bool set) {
 static u32 path_service(u64 *a) {
     char path[PATH_MAX],buf[PATH_MAX],dst[PATH_MAX];
     if (a[0]==SF_CWD) strcopy(path,PATH_MAX,current->cwd);
+    else if (a[0]==SF_FULL) {
+        if (!userstr(buf,sizeof(buf),a[1]) || win_full_path(buf,path)) return INVALID_PARAMETER;
+        return copyout(a[2],path,strlen(path)+1)?SUCCESS:FAULT;
+    }
     else if (a[0]==SF_REALPATH) {
         Object *o=object(slot(a[1]),FILE_OBJ);
         if (!o || !dos_path(o->node->path,buf)) return INVALID_HANDLE;
@@ -143,10 +147,10 @@ static u32 path_service(u64 *a) {
     }
     else if (!userstr(buf,sizeof(buf),a[1]) || win_path(buf,path)) return NOT_FOUND;
     Node *node=lookup(path,false);
-    if (!node && a[0]!=SF_FULL && a[0]!=SF_MKDIR) return NOT_FOUND;
+    if (!node && a[0]!=SF_MKDIR) return NOT_FOUND;
     int rc;
     switch (a[0]) {
-    case SF_CWD: case SF_FULL:
+    case SF_CWD:
         if (!dos_path(path,buf)) return INVALID_PARAMETER;
         return copyout(a[2],buf,strlen(buf)+1)?SUCCESS:FAULT;
     case SF_CHDIR:

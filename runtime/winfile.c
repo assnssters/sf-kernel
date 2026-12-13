@@ -233,11 +233,24 @@ EXPORT DWORD WINAPI GetFullPathNameW(LPCWSTR file,DWORD n,LPWSTR s,LPWSTR *part)
 #define SYS_DIR(fn,path) \
 EXPORT UINT WINAPI fn##A(LPSTR out,UINT n) { return copy_text(path,out,n,FALSE); } \
 EXPORT UINT WINAPI fn##W(LPWSTR out,UINT n) { return copy_text(path,out,n,TRUE); }
-SYS_DIR(GetWindowsDirectory,"C:\\")
-SYS_DIR(GetSystemWindowsDirectory,"C:\\")
-SYS_DIR(GetSystemDirectory,"C:\\System32")
-EXPORT DWORD WINAPI GetTempPathA(DWORD n,LPSTR out) { return copy_text("Z:\\tmp\\",out,n,FALSE); }
-EXPORT DWORD WINAPI GetTempPathW(DWORD n,LPWSTR out) { return copy_text("Z:\\tmp\\",out,n,TRUE); }
+SYS_DIR(GetWindowsDirectory,"C:\\Windows")
+SYS_DIR(GetSystemWindowsDirectory,"C:\\Windows")
+SYS_DIR(GetSystemDirectory,"C:\\Windows\\System32")
+static DWORD temp_path(DWORD n,void *out,BOOL wide) {
+    static const char *keys[]={"TMP","TEMP","USERPROFILE"};
+    char path[PATH_CAP+1];
+    for (unsigned i=0;i<sizeof(keys)/sizeof(*keys);i++) {
+        DWORD len=GetEnvironmentVariableA(keys[i],path,PATH_CAP);
+        if (!len) continue;
+        if (len>=PATH_CAP) { SetLastError(ERROR_FILENAME_EXCED_RANGE); return 0; }
+        for (DWORD j=0;j<len;j++) if (path[j]=='/') path[j]='\\';
+        if (path[len-1]!='\\') { path[len++]='\\'; path[len]=0; }
+        return copy_text(path,out,n,wide);
+    }
+    return copy_text("C:\\Windows\\",out,n,wide);
+}
+EXPORT DWORD WINAPI GetTempPathA(DWORD n,LPSTR out) { return temp_path(n,out,FALSE); }
+EXPORT DWORD WINAPI GetTempPathW(DWORD n,LPWSTR out) { return temp_path(n,out,TRUE); }
 EXPORT DWORD WINAPI GetTempPath2A(DWORD n,LPSTR out) { return GetTempPathA(n,out); }
 EXPORT DWORD WINAPI GetTempPath2W(DWORD n,LPWSTR out) { return GetTempPathW(n,out); }
 EXPORT DWORD WINAPI GetLogicalDrives(void) { return (1u<<2)|(1u<<25); }

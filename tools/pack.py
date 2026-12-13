@@ -53,6 +53,22 @@ def ca_bundle():
     add(501,'.sfca',0o100444,data)
 
 
+def windows_dirs():
+    # /Windows is also the backing store for C: on existing SFOS volumes.
+    # Both junctions keep the original System32 and Linux home accessible.
+    folders = ['Windows/Windows', 'Windows/Windows/Temp', 'Windows/Windows/Fonts',
+               'Windows/System32/drivers', 'Windows/System32/config',
+               'Windows/Program Files', 'Windows/Program Files/Common Files',
+               'Windows/Program Files (x86)', 'Windows/Program Files (x86)/Common Files',
+               'Windows/ProgramData', 'Windows/Users', 'Windows/Users/Public', 'root',
+               'root/Desktop', 'root/Documents', 'root/Downloads', 'root/AppData',
+               'root/AppData/Roaming', 'root/AppData/Local', 'root/AppData/Local/Temp']
+    for i, name in enumerate(folders, 600):
+        add(i, name, 0o40700 if name.startswith('root') else 0o40755, b'')
+    add(700, 'Windows/Windows/System32', 0o120777, b'/Windows/System32')
+    add(701, 'Windows/Users/root', 0o120777, b'/root')
+
+
 if args.external:
     try:
         words=shlex.split(args.cmd)
@@ -80,6 +96,7 @@ if args.external:
     add(2,'Windows',0o40555,b'')
     add(3,'Windows/System32',0o40555,b'')
     add(4,'Windows/Apps',0o40555,b'')
+    windows_dirs()
     system=root/'Windows/System32'
     files=[*sorted(system.glob('*.dll')),system/'ntoskrnl.exe']
     if len(apps)>256:
@@ -116,6 +133,7 @@ for ino, path in enumerate(sorted(root.rglob('*')), 1):
         elif name.startswith('bin/'):
             continue
     add(ino, name, 0o40555 if directory else 0o100555, b'' if directory else path.read_bytes())
+windows_dirs()
 if args.app:
     libraries = set()
     for index, dll in enumerate(args.dll, 1):
