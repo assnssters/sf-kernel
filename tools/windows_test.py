@@ -1,19 +1,17 @@
 """Run unmodified Windows AMD64 releases and the SF ABI tests from Linux sh."""
 import hashlib
-import json
 import os
 from pathlib import Path
 import re
 import shlex
 import shutil
-import socket
 import subprocess
 import sys
 import tempfile
 import zipfile
 
-from PIL import Image
 from distros import CACHE
+from qmp import connect, framebuffer
 from serial import Serial
 
 
@@ -64,20 +62,8 @@ def tools(work):
 
 def capture(work):
     # Read the live SFOS framebuffer before exiting the second shell.
-    with socket.socket(socket.AF_UNIX) as sock:
-        sock.settimeout(5)
-        sock.connect(str(work/'qmp'))
-        with sock.makefile('rb') as replies:
-            if 'QMP' not in json.loads(replies.readline()):
-                raise RuntimeError('Missing QMP greeting')
-            for cmd in [{'execute': 'qmp_capabilities'},
-                        {'execute': 'screendump', 'arguments': {'filename': str((work/'screen.ppm').resolve())}}]:
-                sock.sendall((json.dumps(cmd)+'\n').encode())
-                while 'event' in (reply := json.loads(replies.readline())):
-                    pass
-                if 'return' not in reply:
-                    raise RuntimeError(reply)
-    with Image.open(work/'screen.ppm') as img:
+    with connect(work/'qmp') as qemu:
+        img = framebuffer(qemu, work)
         if img.size != (640, 480) or len(img.getcolors() or []) < 2:
             raise RuntimeError('Missing SFOS console')
         img.save('build/windows.png')
@@ -103,7 +89,7 @@ def first_boot(tty):
           '[pass] shared file mapping', '[pass] ELF and PE image paths', '[pass] PDH interval',
           '[pass] NT sections', '[pass] copy-on-write', '[pass] named mappings across processes', '[pass] independent file sections',
           '[pass] CopyFileEx', '[pass] NT directory', '[pass] NT share modes', '[pass] delete dispositions',
-          '[pass] redirected stdin', '[pass] final DOS',
+          '[pass] redirected stdin', '[pass] final DOS', '[pass] GDI screen capture',
           'exit=0x12340025', 'IOCTL=42, CPL=3, unload')
     shell(tty, 'win10.exe --exit; test "$?" = 37')
     shell(tty, 'cat /root/Win10.txt', 'Việt Nam 🌏')

@@ -31,6 +31,9 @@ Use `audit` for serial log entries without blocking operations. Use `enforce` fo
 | `mount` | Mounting and unmounting tmpfs. |
 | `registry-write` | Creating registry keys, setting values and changing service definitions. |
 | `service-control` | Creating, reconfiguring, deleting, starting or sending controls to Windows services. Listing and querying services remain available with the corresponding handle rights. |
+| `screen-capture` | Copying pixels from the x86 display through `SF_DISPLAY_CAPTURE` or the NT display service behind GDI. Display dimensions and memory-to-memory copies remain available. |
+
+The caller's controlling terminal must be visible for every capture, even in audit mode. `make test-policy` checks this permission on Linux and in a Windows child that inherits the rule. To restrict WinMNG, include `"/Windows/Apps/winmng.exe": ["screen-capture"]` in `deny`.
 
 For a Windows section backed by persistent storage, the kernel checks `disk-write` when creating or opening it for shared writes, mapping a writable view and writing changes back. A child that inherits a writable handle still needs permission to map shared writes. `VirtualProtect` cannot upgrade a read-only view to shared write access. `FILE_MAP_COPY` keeps changes private. Pagefile-backed RAM and tmpfs mappings remain writable.
 

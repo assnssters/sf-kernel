@@ -7,6 +7,8 @@
 #include <sys/socket.h>
 #include <sys/mman.h>
 #include <sys/mount.h>
+#include <sys/ioctl.h>
+#include "screen.h"
 #include <sys/wait.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -120,8 +122,29 @@ int main(int argc,char **argv) {
     CHECK(enforce?!service && GetLastError()==ERROR_ACCESS_DENIED:service && DeleteService(service));
     CHECK(!service || CloseServiceHandle(service));
     CHECK(CloseServiceHandle(manager));
+    HDC screen=GetDC(NULL),memory=CreateCompatibleDC(screen);
+    CHECK(screen && memory && GetDeviceCaps(screen,HORZRES)==640);
+    BOOL copied=BitBlt(memory,0,0,1,1,screen,0,0,SRCCOPY|CAPTUREBLT);
+    CHECK(enforce?!copied && GetLastError()==ERROR_ACCESS_DENIED:copied);
+    CHECK(DeleteDC(memory) && ReleaseDC(NULL,screen));
+    puts("[pass] PE inherited screen capture policy");
     puts("[pass] PE inherited disk, raw, WX and service-control policy plus registry rule");
 #else
+    SfDisplayInfo info;
+    CHECK(!ioctl(0,SF_DISPLAY_INFO,&info) && info.width==640 && info.height==480);
+    unsigned pixel=0xffffffff;
+    SfCapture r={639,479,1,1,(uintptr_t)&pixel};
+    int copied=ioctl(0,SF_DISPLAY_CAPTURE,&r);
+    CHECK(enforce?copied==-1 && errno==EACCES && pixel==0xffffffff:!copied && pixel==0x16253b);
+    if (!enforce) {
+        r.w=2;
+        CHECK(ioctl(0,SF_DISPLAY_CAPTURE,&r)==-1 && errno==EINVAL);
+        r.w=1; r.x=UINT32_MAX;
+        CHECK(ioctl(0,SF_DISPLAY_CAPTURE,&r)==-1 && errno==EINVAL);
+        r.x=0; r.pixels=0;
+        CHECK(ioctl(0,SF_DISPLAY_CAPTURE,&r)==-1 && errno==EFAULT);
+    }
+    puts("[pass] ELF screen capture policy");
     int raw=socket(AF_INET,SOCK_RAW,1);
     CHECK(enforce?raw==-1 && errno==EACCES:raw>=0);
     int udp=socket(AF_INET,SOCK_DGRAM,0);

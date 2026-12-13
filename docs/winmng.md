@@ -83,6 +83,20 @@ The [File Manager check](../tools/winmng_files.py) uses the running application'
 
 The [NT file tests](../tests/winfiles.c) also exercise `CopyFileEx` callbacks, sharing conflicts, delete-on-close and directory handles. `NtQueryDirectoryFile` supports synchronous, unfiltered scans with classes 1, 2, 3 and 37. Relative `NtOpenFile` calls can reopen the parent using an empty name. `OBJ_DONT_REPARSE` rejects traversal through links and `FILE_OPEN_REPARSE_POINT` opens the final link itself. This lets recursive deletion remove a link while preserving its target. SF paths are limited to 191 UTF-8 bytes internally. Case folding applies to ASCII letters.
 
+## Monitor
+
+After login, open `/monitor`. The local display in `/api/monitor/list` follows the guest terminal. With the automatic service running on tty1, start `xstart` on tty1 to capture the desktop. `/api/rdp/screenshot` returns a JPEG at the application's default 70% scale.
+
+| Visible screen | VGA | JPEG |
+| --- | --- | --- |
+| Bash or console instance | 640×480 | 448×336 |
+| `xstart` | 1024×768 | 717×538 |
+| tty2 while WinMNG belongs to tty1 | 640×480 | HTTP 503, Win32 access denied |
+
+The [monitor check](../tools/winmng_display.py) decodes each image and compares it with an independent QEMU `screendump` over a temporary Unix socket. It checks bright text separately from the background, changes terminals, returns to the desktop and exits back to Bash. `build/winmng-desktop.png` contains the decoded desktop image. `SF_QMP` selects the optional local QMP socket in `run.sh`.
+
+GDI reads a rectangle of the visible framebuffer into a 32-bit `BI_RGB` DIB using `SRCCOPY` with optional `CAPTUREBLT`. `COLORONCOLOR` scaling uses nearest-neighbor samples. The [MinGW fixture](../tests/wingdi.c) also checks clipped monitor enumeration, bitmap selection, both row orders, overlap and invalid bounds. [Process policy](policy.md) can deny screen reads independently of terminal visibility. Remote input and audio capture are unsupported.
+
 ## Reproducing the check
 
 ```sh
@@ -103,4 +117,4 @@ Both boots exercise the console listener, Ctrl+C, service restarts, HTTP respons
 
 SFOS maps `C:\Users\root` to `/root`, so WinMNG can reuse `/root/.winmng` on existing volumes. The system DLLs are available at `C:\Windows\System32` and the legacy `C:\System32`. Both paths resolve to `/Windows/System32`. `C:\Program Files`, `C:\ProgramData` and the profile's `AppData` directories are writable on the guest volume.
 
-The WinMNG 2 release with SHA-256 `20fa0afd3e33a04e25c29b0e46a9f999cccbfe59cf6a610ca3ce301da09eca25` resolved 288 of 288 distinct imports. Requests to `/` before login returned 303 to `/login`. The login page returned 1,816 bytes. The authenticated dashboard returned 58,097 bytes and File Manager returned 105,099 bytes, both with HTTP 200. Both boots showed six processes, including `winmng.exe` at PID 6 in Bash and PID 2 after automatic startup. PIDs and rates can vary. Remote desktop, sound capture and other dashboard actions remain unverified.
+The WinMNG 2 release with SHA-256 `20fa0afd3e33a04e25c29b0e46a9f999cccbfe59cf6a610ca3ce301da09eca25` resolved 288 of 288 distinct imports. Requests to `/` before login returned 303 to `/login`. The login page returned 1,816 bytes. The authenticated dashboard returned 58,097 bytes, File Manager returned 105,099 bytes and Monitor returned 147,422 bytes, each with HTTP 200. Both boots showed six processes, including `winmng.exe` at PID 6 in Bash and PID 2 after automatic startup. PIDs and rates can vary. The live WebSocket stream remains unverified.

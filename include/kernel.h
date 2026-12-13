@@ -154,7 +154,8 @@ enum { E_PERM=1, E_NOENT=2, E_SRCH=3, E_INTR=4, E_IO=5, E_2BIG=7, E_NOEXEC=8, E_
 #define PATH_MAX 192
 #define MAX_FD 32
 #define MAX_TASK 64
-enum Permission { DISK_WRITE, NETWORK, RAW_SOCKET, WRITE_EXEC, MOUNT_FS, REGISTRY_WRITE, SERVICE_CONTROL, PERMISSION_COUNT };
+enum Permission { DISK_WRITE, NETWORK, RAW_SOCKET, WRITE_EXEC, MOUNT_FS, REGISTRY_WRITE, SERVICE_CONTROL,
+                  SCREEN_CAPTURE, PERMISSION_COUNT };
 void policy_init(void);
 bool permitted(enum Permission);
 unsigned policy_exec(const char *);
@@ -315,6 +316,7 @@ void tty_putc(unsigned,char);
 void video_char(unsigned,char);
 void video_switch(unsigned);
 int display_ioctl(unsigned,unsigned,u64);
+int display_read(unsigned,u64);
 void display_detach(int);
 bool display_input(unsigned,SfInput);
 bool display_active(unsigned);

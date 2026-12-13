@@ -19,6 +19,7 @@ from urllib.request import build_opener, HTTPCookieProcessor, ProxyHandler
 
 from serial import Serial
 from winmng_files import files
+from winmng_display import monitor
 
 
 def fetch(port, path):
@@ -37,7 +38,7 @@ def fetch(port, path):
         connection.close()
 
 
-def dashboard(port, password, service_pid=None):
+def dashboard(tty, port, password, service_pid=None):
     # Use the first-run password for this disposable volume. Each check gets
     # its own browser session, including after the automatic service start.
     base = f'http://127.0.0.1:{port}'
@@ -93,6 +94,7 @@ def dashboard(port, password, service_pid=None):
           f"C:\\ ext4 {metrics['disk']['total_gb']} GiB, "
           f"sf0 RX {nic['recv_kbps']} TX {nic['sent_kbps']} kbps", flush=True)
     files(browser, base, service_pid is not None)
+    monitor(tty, browser, base, Path(os.environ['SFOS_DIR']), service_pid is not None)
     with browser.open(base+'/logout', timeout=10) as response:
         if response.url != base+'/login':
             raise RuntimeError('WinMNG logout did not return to the login page')
@@ -141,7 +143,7 @@ def automatic(tty, port, password):
         time.sleep(.1)
     fetch(port, '/')
     fetch(port, '/login')
-    dashboard(port, password, int(pid[1]))
+    dashboard(tty, port, password, int(pid[1]))
     command(tty, 'sc.exe stop WinMNG', '1 STOPPED', 'PID: 0', 'WIN32_EXIT_CODE: 0')
 
 
@@ -173,9 +175,9 @@ def boot(app, reboot, password):
     with socket.socket() as sock:
         sock.bind(('127.0.0.1', 0))
         port = sock.getsockname()[1]
-    os.environ.update(WIN_APPS=shlex.quote(str(app)), SF_FORWARD=f'{port}:8765')
+    os.environ.update(WIN_APPS=shlex.quote(str(app)), SF_FORWARD=f'{port}:8765', SF_QMP=str(app.parent/'qmp'))
     log = 'build/winmng-reboot.log' if reboot else 'build/winmng.log'
-    tty = Serial(['timeout', '-k', '4', '160', './run.sh', 'sfos'], log, terminal=True)
+    tty = Serial(['timeout', '-k', '4', '210', './run.sh', 'sfos'], log, terminal=True)
     try:
         tty.expect('sfos# ', 40)
         if reboot:
@@ -196,7 +198,7 @@ def boot(app, reboot, password):
         for _ in range(3):
             fetch(port, '/login')
         if not reboot:
-            dashboard(port, password)
+            dashboard(tty, port, password)
         tty.send('\x03')
         tty.expect('sfos# ')
         service(tty, port, reboot)
@@ -224,4 +226,4 @@ def boot(app, reboot, password):
 if __name__ == '__main__':
     with tempfile.TemporaryDirectory(dir='build') as temp:
         run(Path(temp).resolve(), Path(sys.argv[1]).resolve(strict=True), Path(sys.argv[2]).resolve(strict=True))
-    print('WinMNG console, SCM restart, auto-start, login, resources, processes, files, logout, shutdown, persistence and deletion verified')
+    print('WinMNG console, SCM restart, auto-start, login, resources, processes, files, display, logout, shutdown, persistence and deletion verified')

@@ -115,7 +115,7 @@ def policy():
     path=os.environ.get('SF_POLICY')
     if not path:
         return
-    permissions=('disk-write','network','raw','wx','mount','registry-write','service-control')
+    permissions=('disk-write','network','raw','wx','mount','registry-write','service-control','screen-capture')
     try:
         config=json.loads((args.win_base/path).read_text())
         if set(config)!={'mode','deny'} or config['mode'] not in ('enforce','audit'):

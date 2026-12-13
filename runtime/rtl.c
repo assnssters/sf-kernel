@@ -19,6 +19,7 @@ ULONG NTAPI RtlNtStatusToDosError(NTSTATUS rc) {
     case 0x103: return ERROR_IO_PENDING;
     case 0x102: return ERROR_TIMEOUT;
     case 0x80000006: return ERROR_NO_MORE_FILES;
+    case 0xc0000005: return ERROR_NOACCESS;
     case 0xc0000008: case 0xc0000024: return ERROR_INVALID_HANDLE;
     case 0xc000000d: case 0xc000001f: case 0xc0000040: return ERROR_INVALID_PARAMETER;
     case 0xc0000011: return ERROR_HANDLE_EOF;

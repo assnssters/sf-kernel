@@ -1,6 +1,6 @@
 #define _USER32_
 #include <windows.h>
-#include "screen.h"
+#include "display.h"
 
 #define EXPORT __declspec(dllexport)
 __declspec(dllimport) int NtUserMessageBox(const char *, const char *);
@@ -218,25 +218,56 @@ EXPORT HWND WINAPI CreateWindowExW(DWORD ex,LPCWSTR cls,LPCWSTR title,DWORD styl
 }
 EXPORT LRESULT WINAPI DefWindowProcW(HWND h,UINT msg,WPARAM w,LPARAM l) { return DefWindowProcA(h,msg,w,l); }
 EXPORT BOOL WINAPI SetProcessDPIAware(void) { return TRUE; }
-EXPORT HDC WINAPI GetDC(HWND h) { return !h?(HDC)1:find_window(h)?(HDC)h:NULL; }
+EXPORT HDC WINAPI GetDC(HWND h) { return !h?SCREEN_DC:find_window(h)?(HDC)h:NULL; }
 EXPORT int WINAPI ReleaseDC(HWND h,HDC dc) { return dc && dc==GetDC(h); }
+EXPORT int WINAPI GetSystemMetrics(int index) {
+    SfDisplayInfo info;
+    switch (index) {
+    case SM_CXSCREEN: case SM_CXVIRTUALSCREEN:
+        return display_call(SF_DISPLAY_INFO,&info)?info.width:0;
+    case SM_CYSCREEN: case SM_CYVIRTUALSCREEN:
+        return display_call(SF_DISPLAY_INFO,&info)?info.height:0;
+    case SM_CMONITORS: return display_call(SF_DISPLAY_INFO,&info);
+    case SM_XVIRTUALSCREEN: case SM_YVIRTUALSCREEN: return 0;
+    default: SetLastError(ERROR_NOT_SUPPORTED); return 0;
+    }
+}
+static BOOL display_bounds(RECT *rect) {
+    SfDisplayInfo info;
+    if (!display_call(SF_DISPLAY_INFO,&info)) return FALSE;
+    *rect=(RECT){0,0,info.width,info.height};
+    return TRUE;
+}
 EXPORT BOOL WINAPI EnumDisplayMonitors(HDC dc,LPCRECT clip,MONITORENUMPROC fn,LPARAM arg) {
-    RECT bounds={0,0,640,480};
+    RECT bounds;
+    if (!fn) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    if (dc && dc!=SCREEN_DC) { SetLastError(ERROR_NOT_SUPPORTED); return FALSE; }
+    if (!display_bounds(&bounds)) return FALSE;
     if (clip) {
         if (clip->left>0) bounds.left=clip->left;
         if (clip->top>0) bounds.top=clip->top;
-        if (clip->right<640) bounds.right=clip->right;
-        if (clip->bottom<480) bounds.bottom=clip->bottom;
+        if (clip->right<bounds.right) bounds.right=clip->right;
+        if (clip->bottom<bounds.bottom) bounds.bottom=clip->bottom;
         if (bounds.bottom<=bounds.top || bounds.right<=bounds.left) return TRUE;
     }
-    return fn && fn((HMONITOR)1,dc,&bounds,arg);
+    return fn((HMONITOR)1,dc,&bounds,arg);
 }
-EXPORT BOOL WINAPI GetMonitorInfoW(HMONITOR h,LPMONITORINFO info) {
-    if (h!=(HMONITOR)1 || !info || info->cbSize<sizeof(*info)) return FALSE;
-    info->rcMonitor=info->rcWork=(RECT){0,0,640,480}; info->dwFlags=MONITORINFOF_PRIMARY;
-    if (info->cbSize>=sizeof(MONITORINFOEXW)) lstrcpyW(((MONITORINFOEXW *)info)->szDevice,L"\\\\.\\DISPLAY1");
+static BOOL monitor_info(HMONITOR h,LPMONITORINFO info,BOOL wide) {
+    if (h!=(HMONITOR)1) { SetLastError(ERROR_INVALID_MONITOR_HANDLE); return FALSE; }
+    if (!info || info->cbSize<sizeof(*info)) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    if (!display_bounds(&info->rcMonitor)) return FALSE;
+    info->rcWork=info->rcMonitor;
+    info->dwFlags=MONITORINFOF_PRIMARY;
+    static const char device[]="\\\\.\\DISPLAY1";
+    if (wide && info->cbSize>=sizeof(MONITORINFOEXW)) {
+        for (unsigned i=0;i<sizeof(device);i++) ((MONITORINFOEXW *)info)->szDevice[i]=device[i];
+    } else if (!wide && info->cbSize>=sizeof(MONITORINFOEXA)) {
+        for (unsigned i=0;i<sizeof(device);i++) ((MONITORINFOEXA *)info)->szDevice[i]=device[i];
+    }
     return TRUE;
 }
+EXPORT BOOL WINAPI GetMonitorInfoW(HMONITOR h,LPMONITORINFO info) { return monitor_info(h,info,TRUE); }
+EXPORT BOOL WINAPI GetMonitorInfoA(HMONITOR h,LPMONITORINFO info) { return monitor_info(h,info,FALSE); }
 static DWORD clipboard_owner;
 static UINT format;
 static HANDLE contents;

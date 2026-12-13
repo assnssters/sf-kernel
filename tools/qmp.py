@@ -1,6 +1,33 @@
-"""QMP stdio helpers shared by the console and desktop checks."""
+"""QMP helpers shared by the console and desktop checks."""
+from contextlib import contextmanager
 import json
+import socket
 import time
+from types import SimpleNamespace
+
+
+@contextmanager
+def connect(path):
+    with socket.socket(socket.AF_UNIX) as sock:
+        sock.settimeout(10)
+        sock.connect(str(path))
+        with sock.makefile('rw',encoding='utf-8') as stream:
+            qemu=SimpleNamespace(stdin=stream,stdout=stream)
+            if 'QMP' not in receive(qemu):
+                raise RuntimeError('Missing QMP greeting')
+            command(qemu,'qmp_capabilities')
+            yield qemu
+
+
+def framebuffer(qemu,work):
+    from PIL import Image
+    path=(work/'screen.ppm').resolve()
+    try:
+        command(qemu,'screendump',filename=str(path))
+        with Image.open(path) as image:
+            return image.convert('RGB')
+    finally:
+        path.unlink(missing_ok=True)
 
 
 def receive(qemu):

@@ -150,6 +150,8 @@ int tty_ioctl(int fd,unsigned request,u64 ptr) {
     if (!o || o->node->kind!=CONSOLE) return -E_NOTTY;
     Terminal *t=terminal(o->tty);
 #ifndef __aarch64__
+    if (request==SF_DISPLAY_INFO || request==SF_DISPLAY_CAPTURE)
+        return current->tty==o->tty?display_read(request,ptr):-E_ACCES;
     if (request>=SF_DISPLAY_OPEN && request<=SF_DISPLAY_CLOSE) {
         if (current->tty!=o->tty || (request==SF_DISPLAY_OPEN && t->foreground!=current->pgid)) return -E_ACCES;
         return display_ioctl(o->tty,request,ptr);

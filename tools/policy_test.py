@@ -26,11 +26,13 @@ with tempfile.TemporaryDirectory(dir='build') as tmp:
             raise SystemExit(f'Policy test failed during {name}')
 
     for mode in ('audit','enforce','offline'):
-        rules={'/policy':['disk-write','raw','wx','mount','service-control'], '/Windows/Apps/policy.exe':['registry-write']}
+        rules={'/policy':['disk-write','raw','wx','mount','service-control','screen-capture'],
+               '/Windows/Apps/policy.exe':['registry-write']}
         if mode=='offline':
             rules['/policy'].remove('raw')
             rules['*']=['network']
-        boot(mode,f'/policy {mode}','audit' if mode=='audit' else 'enforce',rules,['[pass] ELF','[pass] PE'])
+        boot(mode,f'/policy {mode}','audit' if mode=='audit' else 'enforce',rules,
+             ['[pass] ELF disk','[pass] PE inherited disk','[pass] ELF screen capture','[pass] PE inherited screen capture'])
     for mode,expected in [('audit',b'A'),('enforce',b'P')]:
         boot(f'mapping-{mode}',f'/producer.exe produce-{mode}',mode,{'/Windows/Apps/policy.exe':['disk-write']},
              ['[pass] disk policy on inherited and named sections', '[pass] inherited DELETE handle'])

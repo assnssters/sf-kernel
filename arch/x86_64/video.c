@@ -58,6 +58,30 @@ typedef struct {
     unsigned x,y,escape,param[2],arg;
 } Console;
 static Console screens[TTY_COUNT],*shown=screens;
+int display_read(unsigned op,u64 arg) {
+    if (!pixels) return -E_NODEV;
+    if (op==SF_DISPLAY_INFO) {
+        SfDisplayInfo info={width,height};
+        if (shown!=screens+current->tty) {
+            info=display_active(current->tty)?(SfDisplayInfo){SF_WIDTH,SF_HEIGHT}:(SfDisplayInfo){COLS*8,ROWS*16};
+        }
+        return copyout(arg,&info,sizeof(info))?0:-E_FAULT;
+    }
+    if (op!=SF_DISPLAY_CAPTURE) return -E_INVAL;
+    /* A saved screen DC must never start reading a different VT after a switch. */
+    if (shown!=screens+current->tty || !permitted(SCREEN_CAPTURE)) return -E_ACCES;
+    SfCapture r;
+    if (!copyin(&r,arg,sizeof(r))) return -E_FAULT;
+    if (!r.w || !r.h || r.w>width || r.h>height || r.x>width-r.w || r.y>height-r.h || (r.pixels&3))
+        return -E_INVAL;
+    if (!vm_check(current->vm,r.pixels,(size_t)r.w*r.h*4,RW)) return -E_FAULT;
+    u32 *out=(u32 *)r.pixels;
+    for (unsigned y=0;y<r.h;y++) {
+        const volatile u32 *row=pixels+(r.y+y)*stride+r.x;
+        for (unsigned x=0;x<r.w;x++) *out++=row[x]&0xffffff;
+    }
+    return 0;
+}
 static void cell(Console *s,unsigned x,unsigned y) {
     if (s!=shown || display_active(s-screens)) return;
     rect(x*8,y*16,8,16,0x16253b);

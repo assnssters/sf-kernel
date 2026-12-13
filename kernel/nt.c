@@ -1452,6 +1452,10 @@ static u32 dispatch(u32 nr, u64 *a) {
         task_exit(a[1],nr == NtTerminateProcess); return SUCCESS;
     case NtOpenKey: case NtCreateKey: return key_open(a,nr == NtCreateKey);
     case NtSetValueKey: case NtQueryValueKey: return key_value(a,nr == NtSetValueKey);
+    case SfDisplay: {
+        int rc=display_read(a[0],a[1]);
+        return !rc?SUCCESS:rc==-E_ACCES?DENIED:rc==-E_FAULT?FAULT:rc==-E_NODEV?UNSUPPORTED:INVALID_PARAMETER;
+    }
     case NtUserCreateWindowEx: case NtUserShowWindow: case NtUserDrawText: case NtUserDestroyWindow: case SfWindowMessage:
         return window_service(nr,a);
     case NtUserMessageBox: {

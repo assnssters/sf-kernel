@@ -75,6 +75,9 @@ if [ ! -r "$image" ]; then
     echo "Missing $image. Run: make $image" >&2
     exit 1
 fi
+if [ -n "${SF_QMP:-}" ]; then
+    set -- "$@" -qmp "unix:$SF_QMP,server=on,wait=off"
+fi
 if [ -n "$root" ]; then
     if [ ! -f "$root" ]; then
         case "$seed" in /*) ;; *) seed=$start/$seed ;; esac

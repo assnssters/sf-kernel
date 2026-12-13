@@ -14,6 +14,7 @@ NTSYSAPI NTSTATUS NTAPI NtQuerySection(HANDLE,ULONG,PVOID,SIZE_T,PSIZE_T);
 NTSYSAPI NTSTATUS NTAPI NtMapViewOfSection(HANDLE,HANDLE,PVOID *,ULONG_PTR,SIZE_T,PLARGE_INTEGER,PSIZE_T,ULONG,ULONG,ULONG);
 NTSYSAPI NTSTATUS NTAPI NtFlushVirtualMemory(HANDLE,PVOID *,PSIZE_T,PIO_STATUS_BLOCK);
 void file_operations(void);
+void display_operations(void);
 typedef struct { void *base; ULONG attributes; LARGE_INTEGER size; } SectionInfo;
 #define CHECK(x) do { if (!(x)) { puts("FAIL win11 " #x); ExitProcess(1); } } while (0)
 
@@ -428,6 +429,7 @@ int main(void) {
     sections();
     file_views();
     file_operations();
+    display_operations();
     child();
     device();
     return 0;

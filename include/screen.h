@@ -8,6 +8,12 @@
 #define SF_DISPLAY_LIST  0x53a3
 #define SF_DISPLAY_SEND  0x53a4
 #define SF_DISPLAY_CLOSE 0x53a5
+/* Read-only queries on the caller's tty, shared with the NT display service.
+ * Capture writes a packed, top-down XRGB8888 rectangle to user memory. */
+#define SF_DISPLAY_INFO    0x53a6
+#define SF_DISPLAY_CAPTURE 0x53a7
+typedef struct { uint32_t width,height; } SfDisplayInfo;
+typedef struct { uint32_t x,y,w,h; uint64_t pixels; } SfCapture;
 #define SF_WIDTH 1024
 #define SF_HEIGHT 768
 #define SF_WIN_COUNT 16

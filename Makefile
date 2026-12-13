@@ -181,9 +181,9 @@ test-services: build/win/services.exe build/busybox $(DISK_INPUTS) $(WINLIBS) bu
 	python3 tools/services_test.py
 test-policy: build/policy build/win/policy.exe $(DISK_INPUTS) $(WINLIBS) build/sfinit
 	python3 tools/policy_test.py
-build/policy: tests/policy.c
+build/policy: tests/policy.c include/screen.h
 	@mkdir -p $(@D)
-	musl-gcc $(ELFFLAGS) $< -o $@
+	musl-gcc $(ELFFLAGS) -Iinclude $< -o $@
 test-winsock: build/win/winsock.exe $(DISK_INPUTS) $(WINLIBS) build/sfinit
 	python3 tools/nettest.py --winsock
 test-tls: build/busybox $(DISK_INPUTS) $(WINLIBS) build/sfinit
@@ -293,16 +293,16 @@ build/win/winsock.exe: tests/winsock.c
 	$(WINCC) $(WIN_TARGET) $< -o $@ -lws2_32 -liphlpapi
 build/win/policy.exe: tests/policy.c
 	@mkdir -p $(@D)
-	$(WINCC) $(WIN_TARGET) $< -o $@ -lws2_32 -ladvapi32
+	$(WINCC) $(WIN_TARGET) $< -o $@ -lws2_32 -ladvapi32 -luser32 -lgdi32
 build/win/services.exe: tests/services.c
 	@mkdir -p $(@D)
 	$(WINCC) $(WIN_TARGET) $< -o $@ -ladvapi32 -lws2_32
 build/win/win10.exe: tests/win10.c
 	@mkdir -p $(@D)
 	$(WINCC) $(WIN_TARGET) -DNTDDI_VERSION=0x0A000008 $< -o $@ -lsynchronization
-build/win/win11.exe: tests/win11.c tests/winfiles.c
+build/win/win11.exe: tests/win11.c tests/winfiles.c tests/wingdi.c
 	@mkdir -p $(@D)
-	$(WINCC) $(WIN_TARGET) -DNTDDI_VERSION=0x0A000010 -D_UCRT $^ -o $@ -lucrt -lntdll -ladvapi32 -lpsapi -lpdh
+	$(WINCC) $(WIN_TARGET) -DNTDDI_VERSION=0x0A000010 -D_UCRT $^ -o $@ -lucrt -lntdll -ladvapi32 -lpsapi -lpdh -luser32 -lgdi32
 build/win/sfdevice.sys: tests/sfdevice.c
 	@mkdir -p $(@D)
 	$(WINCC) $(WINFLAGS) -Wl,-e,DriverEntry,--subsystem,native,--image-base,0x1e0000000 $< -o $@ -lntoskrnl
@@ -320,7 +320,8 @@ $(SYS)/ntdll.dll build/libntdll.a &: runtime/ntdll.S runtime/loader.c runtime/un
 WIN_TIME := $(addprefix build/win/math/,__secs_to_tm.o __tm_to_secs.o __year_to_secs.o __month_to_secs.o)
 $(SYS)/kernel32.dll: runtime/kernel32.c runtime/kernel32.def runtime/winbase.c runtime/winfile.c runtime/winsys.c runtime/winsync.c runtime/winheap.c runtime/winprocess.c runtime/winlocale.c runtime/winextra.c runtime/win.h include/nt_files.h include/pe_start.h include/win_command.h build/libntdll.a $(WIN_TIME)
 	$(WINCC) $(WINFLAGS) -shared -Wl,-e,0,--image-base,0x190000000 $(filter %.c %.def %.o %.a,$^) -o $@
-$(SYS)/user32.dll: runtime/user32.c build/libntdll.a include/screen.h
+$(SYS)/user32.dll $(SYS)/gdi32.dll: runtime/display.h include/screen.h
+$(SYS)/user32.dll: runtime/user32.c build/libntdll.a
 	$(WINCC) $(WINFLAGS) -shared -Wl,-e,0,--image-base,0x1a0000000 $(filter %.c %.a,$^) -o $@ -lkernel32
 $(SYS)/advapi32.dll: runtime/advapi32.c runtime/services.c runtime/scm.c include/nt_scm.h build/libntdll.a
 	$(WINCC) $(WINFLAGS) -shared -Wl,-e,0,--image-base,0x1d0000000 $(filter %.c %.a,$^) -o $@ -lkernel32 -lgcc

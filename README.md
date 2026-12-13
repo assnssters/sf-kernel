@@ -85,7 +85,9 @@ The [local service manager](docs/winmng.md#run-winmng-as-a-windows-service) supp
 
 After login, the [WinMNG dashboard](docs/winmng.md#dashboard) shows Linux and Windows processes, CPU usage, RAM, the ext4 volume at `C:\` and traffic on `sf0`. Allow one refresh interval for rates. Open [File Manager](docs/winmng.md#file-manager) to browse `C:\`, edit UTF-8 text, transfer files, inspect folder sizes and work with ZIP, TAR and TAR.GZ archives.
 
-`make test-winmng WINMNG=./winmng.exe` signs in with a temporary first-run password in console mode and again after automatic service startup. The test uses a disposable volume. It checks resource counters, file contents across reboots, partial downloads, archive contents, recursive deletion, logout, immediate restarts and profile persistence.
+Open [Monitor](docs/winmng.md#monitor) to take a screenshot. The automatic service on tty1 can capture the console or the `xstart` desktop while tty1 is visible. The kernel rejects reads when another terminal is visible or the process lacks `screen-capture` permission.
+
+`make test-winmng WINMNG=./winmng.exe` signs in with a temporary first-run password in console mode and again after automatic service startup. The test uses a disposable volume. It compares JPEGs with QEMU's VGA output and checks resource counters, file contents across reboots, partial downloads, archive contents, recursive deletion, logout, immediate restarts and profile persistence.
 
 ## Run Windows programs
 
