@@ -61,6 +61,10 @@
     X(NtCancelIoFileEx, 0x2012) \
     X(SfEnumKey, 0x2013) \
     X(SfService, 0x2014) \
+    X(SfSnapshot, 0x2015) \
+    X(NtOpenProcess, 0x26) \
+    X(NtOpenProcessToken, 0x2016) \
+    X(NtQueryInformationToken, 0x21) \
     X(NtQueryInformationProcess, 0x19) \
     X(NtUserMessageBox, 0x1001) \
     X(NtUserCreateWindowEx, 0x1002) \

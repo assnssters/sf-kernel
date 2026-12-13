@@ -13,6 +13,36 @@ extern u64 gdt[], vectors[];
 extern char stack_end[], syscall_entry[];
 static u8 initial_fp[512] __attribute__((aligned(16)));
 u64 ticks,boot_time;
+u64 user_time,idle_time;
+static u64 tsc_start,tsc_mhz,last_user,idle_start;
+
+static u64 timestamp(void) {
+    u32 lo,hi;
+    __asm__ volatile("rdtsc":"=a"(lo),"=d"(hi)::"memory");
+    return ((u64)hi<<32)|lo;
+}
+/* The periodic PIT interrupt is masked throughout a syscall. Calibrate the
+ * TSC once with channel 2 to measure time spent inside synchronous I/O. */
+static void calibrate_clock(void) {
+    u8 saved=inb(0x61);
+    outb(0x61,saved&~3);
+    outb(0x43,0xb0);
+    u16 count=1193182/HZ;
+    outb(0x42,count); outb(0x42,count>>8);
+    tsc_start=timestamp();
+    outb(0x61,(saved&~2)|1);
+    for (unsigned i=0;i<1000000;i++) if (inb(0x61)&32) {
+        tsc_mhz=((timestamp()-tsc_start)*HZ+500000)/1000000;
+        break;
+    }
+    outb(0x61,saved);
+}
+u32 arch_reference_mhz(void) { return tsc_mhz; }
+u64 arch_time(void) {
+    if (!tsc_mhz) return ticks*(10000000/HZ);
+    u64 elapsed=timestamp()-tsc_start;
+    return elapsed/tsc_mhz*10+(elapsed%tsc_mhz)*10/tsc_mhz;
+}
 
 static u8 cmos(u8 reg) {
     outb(0x70,reg);
@@ -43,6 +73,7 @@ static u64 rtc_time(void) {
 
 void arch_init(void) {
     boot_time=rtc_time();
+    calibrate_clock();
     tss.rsp[0] = (u64)stack_end;
     tss.ist[0] = (u64)(emergency + sizeof(emergency));
     tss.map = sizeof(tss);
@@ -70,15 +101,26 @@ void arch_init(void) {
     __asm__ volatile("fxsave64 %0" : "=m"(initial_fp));
     logstr("[cpu] long mode GDT/TSS IDT syscall PIT=100Hz\n");
 }
-void arch_idle(void) { __asm__ volatile("sti; hlt; cli" ::: "memory"); }
+void arch_idle(void) {
+    idle_start=arch_time();
+    __asm__ volatile("sti; hlt; cli" ::: "memory");
+}
 void arch_reset_fp(void *dest) { memcpy(dest, initial_fp, sizeof(initial_fp)); }
 void arch_activate(Vm *vm, u64 fs, u64 gs) {
     vm_switch(vm);
     wrmsr(0xc0000100, fs);
     wrmsr(0xc0000101, gs);
     __asm__ volatile("fxrstor64 %0" :: "m"(current->fp));
+    last_user=arch_time();
 }
 Frame *trap(Frame *f) {
+    u64 entered=arch_time();
+    Vm *caller=NULL;
+    if (f->cs&3) {
+        caller=current->vm;
+        user_time+=entered-last_user;
+        caller->user_time+=entered-last_user;
+    } else if (f->vector==32) idle_time+=entered-idle_start;
     bool timer = f->vector == 32;
     if (timer) {
         ticks++; outb(0x20, 0x20);
@@ -102,5 +144,6 @@ Frame *trap(Frame *f) {
     } else if (!timer) {
         task_fault(f->vector == 6 ? 4 : f->vector == 0 ? 8 : 11);
     }
+    if (caller && caller==current->vm) caller->kernel_time+=arch_time()-entered;
     return schedule(timer);
 }

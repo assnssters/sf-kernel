@@ -60,6 +60,12 @@ int main(int argc,char **argv) {
     CHECK(!GetIfTable2(&table) && table && table->NumEntries==1);
     MIB_IF_ROW2 *row=table->Table;
     CHECK(!wcscmp(row->Alias,L"sf0") && !wcscmp(row->Description,nic->Description));
+    CHECK(row->MediaConnectState==MediaConnectStateConnected && row->OperStatus==IfOperStatusUp);
+    CHECK(row->AdminStatus==NET_IF_ADMIN_STATUS_UP && row->InterfaceAndOperStatusFlags.HardwareInterface);
+    ULONGLONG speed=!wcscmp(row->Description,L"Intel 82540EM")?1000000000:
+                    !wcscmp(row->Description,L"Realtek RTL8139")?100000000:~0ull;
+    CHECK(row->TransmitLinkSpeed==speed && row->ReceiveLinkSpeed==speed);
+    CHECK(nic->TransmitLinkSpeed==speed && nic->ReceiveLinkSpeed==speed);
     CHECK(row->PhysicalAddressLength==6 && nic->PhysicalAddressLength==6 && !memcmp(row->PhysicalAddress,nic->PhysicalAddress,6));
     CHECK(!memcmp(row->PhysicalAddress,"\x52\x54\x00\x12\x34\x56",6));
     CHECK(row->InOctets && row->OutOctets && row->Mtu==1500 && row->InterfaceIndex==nic->IfIndex && nic->IfIndex==2);

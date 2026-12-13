@@ -65,11 +65,6 @@ EXPORT BOOL WINAPI UnlockFile(HANDLE h,DWORD lo,DWORD hi,DWORD len,DWORD high) {
     OVERLAPPED ov={.Offset=lo,.OffsetHigh=hi}; return lock_range(h,0,len,high,&ov,0,TRUE);
 }
 EXPORT BOOL WINAPI AreFileApisANSI(void) { return TRUE; }
-EXPORT UINT WINAPI GetDriveTypeW(LPCWSTR root) {
-    if (!root || !*root) return DRIVE_FIXED;
-    if ((root[0]|32)!='c' && (root[0]|32)!='z') return DRIVE_NO_ROOT_DIR;
-    return root[1]==':'?DRIVE_FIXED:DRIVE_NO_ROOT_DIR;
-}
 static ULONGLONG seconds(const FILETIME *time,DWORD fallback) {
     if (!time) return fallback;
     ULONGLONG t=((ULONGLONG)time->dwHighDateTime<<32)|time->dwLowDateTime;

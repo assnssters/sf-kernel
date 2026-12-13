@@ -30,25 +30,19 @@ EXPORT BOOL WINAPI IsWellKnownSid(PSID sid,WELL_KNOWN_SID_TYPE type) {
     if (s->IdentifierAuthority.Value[5]!=5 || s->SubAuthorityCount!=1) return FALSE;
     return (type==WinLocalSystemSid && s->SubAuthority[0]==18) || (type==WinAuthenticatedUserSid && s->SubAuthority[0]==11);
 }
-/* Only query handles for the current identity. No impersonation. */
-static SID account={SID_REVISION,1,{SECURITY_NT_AUTHORITY},{1000}};
+__declspec(dllimport) LONG NtOpenProcessToken(HANDLE,DWORD,PHANDLE);
+__declspec(dllimport) LONG NtQueryInformationToken(HANDLE,TOKEN_INFORMATION_CLASS,void *,DWORD,DWORD *);
+__declspec(dllimport) ULONG RtlNtStatusToDosError(LONG);
+static BOOL token_result(LONG rc) {
+    if (!rc) return TRUE;
+    SetLastError(rc==(LONG)0xc0000002?ERROR_NOT_SUPPORTED:RtlNtStatusToDosError(rc));
+    return FALSE;
+}
 EXPORT BOOL WINAPI OpenProcessToken(HANDLE process,DWORD access,PHANDLE token) {
-    if (!token || GetProcessId(process)!=GetCurrentProcessId() || (access&~TOKEN_QUERY)) return denied();
-    *token=CreateEventW(NULL,FALSE,FALSE,NULL); return !!*token;
+    return token_result(NtOpenProcessToken(process,access,token));
 }
 EXPORT BOOL WINAPI GetTokenInformation(HANDLE h,TOKEN_INFORMATION_CLASS cls,LPVOID data,DWORD n,PDWORD need) {
-    DWORD flags;
-    if (!need || !GetHandleInformation(h,&flags)) return FALSE;
-    if (cls==TokenUser) *need=sizeof(TOKEN_USER)+sizeof(account);
-    else if (cls==TokenElevation || cls==TokenType || cls==TokenSessionId) *need=4;
-    else { SetLastError(ERROR_NOT_SUPPORTED); return FALSE; }
-    if (!data || n<*need) { SetLastError(ERROR_INSUFFICIENT_BUFFER); return FALSE; }
-    if (cls==TokenUser) {
-        TOKEN_USER *user=data; user->User.Sid=user+1; user->User.Attributes=0;
-        return CopySid(sizeof(account),user+1,&account);
-    }
-    if (cls==TokenSessionId) return ProcessIdToSessionId(GetCurrentProcessId(),data);
-    *(DWORD *)data=cls==TokenType?TokenPrimary:0; return TRUE;
+    return token_result(NtQueryInformationToken(h,cls,data,n,need));
 }
 EXPORT BOOL WINAPI LookupAccountSidW(LPCWSTR system,PSID sid,LPWSTR user,LPDWORD nu,LPWSTR domain,LPDWORD nd,PSID_NAME_USE use) {
     if (system || !nu || !nd || !use || !IsValidSid(sid) || ((SID *)sid)->SubAuthorityCount!=1 || ((SID *)sid)->SubAuthority[0]!=1000) {

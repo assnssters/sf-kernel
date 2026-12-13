@@ -1,4 +1,5 @@
 #include "kernel.h"
+#include "nt_files.h"
 
 /* DOS drive roots in the shared VFS. Keep the original spelling for new files. */
 bool dos_path(const char *path,char *out) {
@@ -42,14 +43,17 @@ static int translate(const char *name,char *out,bool follow) {
     if (!name || !*name || !strcopy(buf,PATH_MAX,name)) return -E_INVAL;
     for (char *q=buf;*q;q++) if (*q=='\\') *q='/';
     char *p=buf;
-    if (starts(p,"/?" "?/") || starts(p,"//?/") || starts(p,"//./")) p+=4;
+    bool extended=starts(p,"/?" "?/") || starts(p,"//?/") || starts(p,"//./");
+    if (extended) p+=4;
     if (iequal(p,"/Device/Null") || iequal(p,"NUL")) { strcopy(out,PATH_MAX,"/dev/null"); return 0; }
     if (iequal(p,"/Device/Console") || iequal(p,"CONIN$") || iequal(p,"CONOUT$") || iequal(p,"CON")) {
         strcopy(out,PATH_MAX,"/dev/console"); return 0;
     }
     if (!*p) return -E_INVAL;
     const char *root="/", *base=current->cwd;
-    if (device(p,"/Device/HarddiskVolume1")) {
+    if (extended && device(p,SF_VOLUME)) {
+        p+=strlen(SF_VOLUME); root=base="/Windows";
+    } else if (device(p,"/Device/HarddiskVolume1")) {
         p+=strlen("/Device/HarddiskVolume1"); base="/";
     } else if (device(p,"/Device/HarddiskVolume2")) {
         p+=strlen("/Device/HarddiskVolume2"); root=base="/Windows";

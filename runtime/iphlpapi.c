@@ -11,6 +11,10 @@ static LPCWSTR description(const SfNic *nic) {
     default: return L"VirtIO Ethernet";
     }
 }
+/* Legacy VirtIO does not negotiate a rate. NDIS uses UINT64_MAX for unknown. */
+static ULONG64 link_speed(const SfNic *nic) {
+    return nic->driver==SF_NIC_E1000?1000000000:nic->driver==SF_NIC_RTL8139?100000000:UINT64_MAX;
+}
 EXPORT void WINAPI FreeMibTable(PVOID p) { LocalFree(p); }
 EXPORT DWORD WINAPI GetIfTable2(PMIB_IF_TABLE2 *out) {
     SfNic nic;
@@ -21,6 +25,9 @@ EXPORT DWORD WINAPI GetIfTable2(PMIB_IF_TABLE2 *out) {
     MIB_IF_ROW2 *row=t->Table;
     row->InterfaceIndex=nic.index; row->Type=IF_TYPE_ETHERNET_CSMACD; row->Mtu=nic.mtu;
     row->OperStatus=IfOperStatusUp; row->PhysicalAddressLength=6;
+    row->MediaConnectState=MediaConnectStateConnected; row->AdminStatus=NET_IF_ADMIN_STATUS_UP;
+    row->InterfaceAndOperStatusFlags.HardwareInterface=TRUE;
+    row->TransmitLinkSpeed=row->ReceiveLinkSpeed=link_speed(&nic);
     for (int i=0;i<6;i++) row->PermanentPhysicalAddress[i]=row->PhysicalAddress[i]=nic.mac[i];
     row->InOctets=nic.rx; row->OutOctets=nic.tx;
     row->InUcastPkts=nic.rx_packets-nic.rx_group; row->InNUcastPkts=nic.rx_group;
@@ -57,6 +64,7 @@ EXPORT ULONG WINAPI GetAdaptersAddresses(ULONG family,ULONG flags,PVOID reserved
     data->Description=lstrcpyW(p->description,description(&nic));
     data->Flags=IP_ADAPTER_DHCP_ENABLED|IP_ADAPTER_IPV4_ENABLED;
     data->Mtu=nic.mtu; data->OperStatus=IfOperStatusUp; data->PhysicalAddressLength=6;
+    data->TransmitLinkSpeed=data->ReceiveLinkSpeed=link_speed(&nic);
     for (int i=0;i<6;i++) data->PhysicalAddress[i]=nic.mac[i];
     if (nic.address && !(flags&GAA_FLAG_SKIP_UNICAST)) {
         data->FirstUnicastAddress=&p->u; p->u.Length=sizeof(p->u);

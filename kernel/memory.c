@@ -233,6 +233,7 @@ Vm *vm_create(void) {
         return NULL;
     }
     vm->root = root;
+    vm->created = ticks;
     vm->refs = 1;
     vm->next = 0x2000000000ull;
     vm->thread_top = STACK_TOP - 2 * STACK_SIZE;
@@ -267,6 +268,12 @@ void vm_release(Vm *vm) {
 static bool range(u64 va, size_t n) {
     return va >= USER_MIN && va < USER_TOP && n <= USER_TOP - va;
 }
+/* All SF mappings are eagerly backed. Count user PTEs, excluding shared
+ * sections and memfd views from the private commit charge. */
+static void mapped_page(Vm *vm,u64 flags) {
+    if (++vm->mapped>vm->peak_mapped) vm->peak_mapped=vm->mapped;
+    if (!(flags&SHARED) && ++vm->private_pages>vm->peak_private) vm->peak_private=vm->private_pages;
+}
 void vm_unmap(Vm *vm, u64 va, size_t n) {
     if (!n || !range(va, n)) return;
     u64 end = ROUND(va+n,PAGE);
@@ -278,6 +285,8 @@ void vm_unmap(Vm *vm, u64 va, size_t n) {
         for (; a < limit; a += PAGE, ++ent) {
             if (!(*ent & USER)) continue;
             u64 page = *ent & ADDR;
+            vm->mapped--;
+            if (!(access_flags(*ent)&SHARED)) vm->private_pages--;
             *ent = 0;
             invalidate(vm,a);
             page_free(page);
@@ -296,6 +305,7 @@ bool vm_map(Vm *vm, u64 va, size_t n, u64 flags) {
             return false;
         }
         *ent = leaf(page,flags);
+        mapped_page(vm,flags);
         invalidate(vm, a);
     }
     return true;
@@ -310,6 +320,7 @@ bool vm_map_pages(Vm *vm,u64 va,const u64 *pages,size_t count,u64 flags) {
             return false;
         }
         *ent=leaf(pages[i],flags);
+        mapped_page(vm,flags);
         invalidate(vm,va+i*PAGE);
     }
     return true;

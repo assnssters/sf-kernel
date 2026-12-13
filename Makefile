@@ -146,7 +146,7 @@ build/%.o: %.c include/kernel.h include/screen.h arch/x86_64/io.h include/nt_ser
 	@mkdir -p $(@D)
 	$(KCC) $(KFLAGS) -c $< -o $@
 build/kernel/pe.o: include/pe_start.h
-build/kernel/nt.o: include/nt_files.h
+build/kernel/nt.o build/kernel/winpath.o: include/nt_files.h
 build/kernel/scm.o: include/nt_scm.h include/win_command.h
 build/entry.o: arch/x86_64/entry.S
 	@mkdir -p $(@D)
@@ -302,7 +302,7 @@ build/win/win10.exe: tests/win10.c
 	$(WINCC) $(WIN_TARGET) -DNTDDI_VERSION=0x0A000008 $< -o $@ -lsynchronization
 build/win/win11.exe: tests/win11.c
 	@mkdir -p $(@D)
-	$(WINCC) $(WIN_TARGET) -DNTDDI_VERSION=0x0A000010 -D_UCRT $< -o $@ -lucrt -lntdll -ladvapi32
+	$(WINCC) $(WIN_TARGET) -DNTDDI_VERSION=0x0A000010 -D_UCRT $< -o $@ -lucrt -lntdll -ladvapi32 -lpsapi -lpdh
 build/win/sfdevice.sys: tests/sfdevice.c
 	@mkdir -p $(@D)
 	$(WINCC) $(WINFLAGS) -Wl,-e,DriverEntry,--subsystem,native,--image-base,0x1e0000000 $< -o $@ -lntoskrnl

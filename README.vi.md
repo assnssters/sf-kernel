@@ -31,6 +31,8 @@ sc.exe query WinMNG
 
 Khi WinMNG báo `4 RUNNING` và PID khác 0, mở lại địa chỉ trên máy chủ. `sc.exe stop WinMNG` chờ dịch vụ dừng hẳn. Khi thấy `1 STOPPED` và PID 0, bạn có thể chạy ngay `sc.exe start WinMNG`.
 
+Sau khi đăng nhập, [bảng tài nguyên](docs/winmng.md#dashboard) hiển thị tiến trình Linux và Windows, tải CPU, RAM, ổ `C:\` dùng ext4 và lưu lượng trên `sf0`. Chờ một lần cập nhật để xem tốc độ đọc ghi và truyền nhận. Xung nhịp hiển thị là tần số tham chiếu của CPU ảo do SF đo khi khởi động.
+
 Để WinMNG tự chạy từ lần khởi động SFOS tiếp theo, dùng `sc.exe config WinMNG start= auto`. Kiểm tra `sc.exe qc WinMNG` để thấy `START_TYPE: 2`. SFOS lưu cấu hình tại `/Windows/System32/config/SFServices`. Nếu dùng `WIN_APPS` để đưa tệp EXE vào máy ảo, truyền lại biến này mỗi lần khởi động. Sau khi khởi động lại, dùng `sc.exe query WinMNG` để kiểm tra trạng thái trước khi mở trang web. Chạy trực tiếp bằng `./run.sh exe` hoặc đặt `CMD` sang chương trình khác sẽ bỏ qua bước tự khởi động dịch vụ.
 
 Khi gõ `exit` trên tty1, SFOS gửi `SERVICE_CONTROL_SHUTDOWN` cho các dịch vụ nhận lệnh này và dùng `STOP` cho các dịch vụ chỉ nhận lệnh dừng. Tất cả dịch vụ có chung 5 giây để thoát. Sau đó SFOS kết thúc tiến trình dịch vụ còn lại rồi đồng bộ ổ đĩa.
@@ -144,7 +146,7 @@ hello.exe
 | `make winapi` | Đếm hàm, dữ liệu và chuyển tiếp xuất từ các module thực trong `System32` |
 | `make test-windows` | Kiểm tra ứng dụng Windows x64, runtime và launcher trên volume tạm |
 | `make test-services` | Kiểm tra 16 mục đăng ký qua sáu lần boot, gồm phân quyền, tự khởi động, ghi dữ liệu khi tắt máy, quá hạn và xoá dịch vụ |
-| `make test-winmng WINMNG=./winmng.exe` | Kiểm tra WinMNG trong Bash và dưới dạng dịch vụ, khởi động lại ngay, tự chạy khi boot, HTTP và dữ liệu qua hai lần boot SFOS |
+| `make test-winmng WINMNG=./winmng.exe` | Kiểm tra đăng nhập, tài nguyên, danh sách tiến trình, đăng xuất, khởi động lại dịch vụ và lưu cấu hình qua hai lần khởi động SFOS trên volume tạm |
 | `make shell-screenshot` | Gõ lệnh bằng PS/2 qua QMP, lưu `build/bash.png` và `build/shell-capture.log` |
 | `make test-screen` / `make test-screen-sfos` | Chạy và chụp desktop qua QMP trên ảnh Bash hoặc bản sao SFOS |
 | `make sfrun` | Biên dịch trình chạy native tĩnh với musl |
@@ -275,6 +277,8 @@ Launcher phân biệt stdout và stderr, giữ cả byte NUL và trả 8 bit th�
 `WIN_APPS` nhận danh sách EXE, DLL hoặc SYS để đưa vào đĩa khởi động của `./run.sh exe`, `./run.sh sfos` hoặc `make sfos`. Shell SFOS có `/Windows/Apps` trong `PATH`. Có thể chạy `jq.exe`, `C:/Apps/jq.exe` hoặc chép tệp vào `/root` rồi gọi `Z:/root/jq.exe`. Dữ liệu ghi trên volume SFOS nằm trong `state/sfos/rootfs.ext4`. Khi chưa có volume này, launcher dùng `SFOS_FS` hoặc `../sfos/build/sfos.ext4` nếu có. Nếu cả hai đều vắng mặt, `./run.sh exe` tự tạo `state/sfos/exe.ext4` riêng. Dùng `SFOS_DIR` để chọn thư mục lưu volume.
 
 ### Thử runtime Windows
+
+`CreateToolhelp32Snapshot` ghi lại danh sách tiến trình và luồng tại thời điểm gọi. Mỗi danh sách có vị trí duyệt riêng. Với tiến trình khác, `OpenProcess` hỗ trợ quyền truy vấn và chờ kết thúc. Chương trình có thể đọc đường dẫn tệp thực thi, thời gian CPU, bộ nhớ, số handle, thống kê I/O và thông tin tài khoản `SF\root`. Thao tác chờ cần quyền `SYNCHRONIZE`. [Bài thử MinGW](tests/win11.c) kiểm tra cả ELF lẫn PE và xác nhận `DuplicateHandle` không cấp thêm quyền cho handle truy vấn.
 
 Gói v0.5.0 có sẵn hai chương trình kiểm tra ABI cùng DLL và driver mẫu. Các lệnh sau dùng thư mục riêng để lưu tệp thử. Khi dựng từ mã nguồn, cần chạy thêm `make -j8 build/win/win10.exe build/win/win11.exe build/win/sfdevice.sys build/root/bin/plugin.dll`.
 

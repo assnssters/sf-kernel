@@ -3,7 +3,20 @@
 
 /* Private interface shared by kernel32 and the SF NT subsystem. */
 enum SfPathOp { SF_CWD, SF_CHDIR, SF_FULL, SF_INFO, SF_MKDIR, SF_RMDIR, SF_DELETE, SF_MODE, SF_TIMES, SF_MOVE, SF_LINK, SF_REALPATH };
-typedef struct { uint64_t pages,free,ticks,disk,available; uint32_t session,pid; } SfStatsInfo;
+typedef struct {
+    uint64_t pages,free,ticks,disk,available;
+    uint32_t session,pid,processes,threads,handles;
+} SfStatsInfo;
+#define SF_VOLUME "Volume{00000000-0000-0000-0000-000000000001}"
+enum { SF_SNAP_CREATE, SF_PROCESS_FIRST, SF_PROCESS_NEXT, SF_THREAD_FIRST, SF_THREAD_NEXT };
+typedef struct { uint32_t pid,parent,threads; char name[192]; } SfProcessEntry;
+typedef struct { uint32_t tid,pid; } SfThreadEntry;
+/* Native x64 VM_COUNTERS_EX. The base structure ends before private_bytes. */
+typedef struct {
+    uint64_t peak_virtual,virtual_size;
+    uint32_t faults,pad;
+    uint64_t peak_working,working,peak_paged,paged,peak_nonpaged,nonpaged,commit,peak_commit,private_bytes;
+} SfVmCounters;
 enum { SF_NIC_VIRTIO, SF_NIC_E1000, SF_NIC_RTL8139 };
 typedef struct {
     uint64_t rx,tx;

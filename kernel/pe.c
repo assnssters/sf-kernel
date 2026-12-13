@@ -377,7 +377,6 @@ bool load_pe(Node *file, Image *img, const Args *args) {
     Loader *l=kmalloc(sizeof(*l));
     if (!l) return false;
     img->vm->loader=l;
-    img->vm->created=ticks;
     l->vm=img->vm; l->next_tls=PE_TLS_DATA;
     size_t n = strlen(file->path);
     while (n && file->path[n-1] != '/') --n;

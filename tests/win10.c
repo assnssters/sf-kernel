@@ -1,4 +1,5 @@
 #include <windows.h>
+#include <tlhelp32.h>
 #include <stdio.h>
 
 #define CHECK(x) do { if (!(x)) { puts("FAIL win10 " #x); ExitProcess(1); } } while (0)
@@ -32,6 +33,8 @@ static void threads(void) {
     DWORD tid,code;
     HANDLE thread=CreateThread(NULL,0,worker,&tid,CREATE_SUSPENDED,&tid);
     CHECK(thread && ready && tid==GetThreadId(thread) && GetExitCodeThread(thread,&code) && code==STILL_ACTIVE);
+    HANDLE snapshot=CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS|TH32CS_SNAPTHREAD,0);
+    CHECK(snapshot!=INVALID_HANDLE_VALUE);
     CONTEXT c={.ContextFlags=CONTEXT_FULL};
     CHECK(GetThreadContext(thread,&c) && c.Rip && c.Rsp && SetThreadContext(thread,&c));
     CHECK(SuspendThread(thread)==1 && ResumeThread(thread)==2 && WaitForSingleObject(thread,0)==WAIT_TIMEOUT);
@@ -41,6 +44,27 @@ static void threads(void) {
     HANDLE both[]={ready,thread};
     CHECK(WaitForMultipleObjects(2,both,TRUE,3000)==WAIT_OBJECT_0);
     CHECK(GetExitCodeThread(thread,&code) && code==0x12345678 && WaitForSingleObject(ready,0)==WAIT_TIMEOUT);
+    /* The worker exited before either cursor was read. */
+    PROCESSENTRY32W p={.dwSize=sizeof(p)};
+    THREADENTRY32 t={.dwSize=sizeof(t)};
+    CHECK(Process32FirstW(snapshot,&p) && Thread32First(snapshot,&t));
+    unsigned matches=0,threads=0;
+    do {
+        if (p.th32ProcessID==GetCurrentProcessId()) {
+            CHECK(p.cntThreads==2 && !wcscmp(p.szExeFile,L"win10.exe"));
+            matches++;
+        }
+    } while (Process32NextW(snapshot,&p));
+    CHECK(matches==1 && GetLastError()==ERROR_NO_MORE_FILES);
+    do {
+        if (t.th32OwnerProcessID==GetCurrentProcessId()) {
+            CHECK(t.th32ThreadID==tid || t.th32ThreadID==GetCurrentThreadId());
+            threads++;
+        }
+    } while (Thread32Next(snapshot,&t));
+    CHECK(threads==2 && GetLastError()==ERROR_NO_MORE_FILES);
+    CHECK(Process32FirstW(snapshot,&p) && CloseHandle(snapshot));
+    puts("[pass] stable Toolhelp process and thread snapshots");
     CHECK(plugin()==3101 && TlsGetValue(tls)==module && TlsFree(tls));
     CHECK(cleanups==1 && FlsGetValue(fls)==module && FlsFree(fls));
     CHECK(CloseHandle(thread) && CloseHandle(ready) && FreeLibrary(module));

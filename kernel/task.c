@@ -40,6 +40,32 @@ Task *task_find(int tid) {
         if (tasks[i].state != UNUSED && tasks[i].tid == tid) return &tasks[i];
     return NULL;
 }
+Task *task_at(unsigned i) {
+    if (i>=MAX_TASK) return NULL;
+    Task *t=tasks+i;
+    return t->state!=UNUSED && t->state!=ZOMBIE?t:NULL;
+}
+/* The main thread can exit while other threads still own the image. */
+Task *process_find(int pid) {
+    for (unsigned i=0;i<MAX_TASK;i++) {
+        Task *t=task_at(i);
+        if (t && t->pid==pid) return t;
+    }
+    return NULL;
+}
+void process_times(Vm *vm,u64 *times,bool exited) {
+    const u64 epoch=(boot_time+11644473600ull)*10000000;
+    times[0]=epoch+vm->created*(10000000/HZ);
+    times[1]=exited?epoch+ticks*(10000000/HZ):0;
+    times[2]=vm->kernel_time;
+    times[3]=vm->user_time;
+}
+void account_io(bool write,i64 bytes) {
+    if (bytes<0 || current->state==IO_WAIT) return;
+    IoCounters *io=&current->vm->io;
+    if (write) { io->writes++; io->write_bytes+=bytes; }
+    else { io->reads++; io->read_bytes+=bytes; }
+}
 /* A name exists only while a process holds a handle. Looking through the
  * small process tables keeps the namespace free of extra object references. */
 Object *named_object(const char *name,bool fold) {
@@ -278,6 +304,7 @@ int nt_spawn(const char *path,const char *cwd,const Args *args,Object **stdio,bo
         Object *o=parent->files->slot[i];
         t->files->slot[i]=o; o->refs++;
         t->files->handle_flags[i]=parent->files->handle_flags[i];
+        t->files->access[i]=parent->files->access[i];
     }
     current=t;
     int rc=exec_image(path,args);
@@ -362,19 +389,24 @@ static void finish_code(Task *t, int status,u32 code) {
     if (t->abi==WINDOWS) scm_detach(t->tid,last?t->pid:0);
 #endif
     files_release(t->files); t->files = NULL;
-    vm_release(t->vm); t->vm = NULL;
     for (int i = 0; i < MAX_TASK; ++i) {
         Task *p = &tasks[i];
         if (p->state!=UNUSED && p->files && p->abi==WINDOWS) {
             for (int j=0;j<MAX_FD;j++) {
                 Object *o=p->files->slot[j];
-                if (o && (o->type==PROCESS_OBJ || o->type==THREAD_OBJ) && o->id==t->tid) o->flags=code;
+                if (!o) continue;
+                if (o->type==THREAD_OBJ && o->id==t->tid) o->flags=code;
+                if (last && o->type==PROCESS_OBJ && o->id==t->pid) {
+                    o->flags=code; o->parent=t->ppid; o->session=t->tty+1;
+                    process_times(t->vm,o->times,true);
+                }
             }
         }
         if (p->state == WAIT_THREAD && (int)p->wait_key == t->tid) task_wake(p, 0);
         if (p->state == WAIT_CHILD && child_of(p, t, (int)p->wait_key)) task_wake(p, reap(p, t, p->wait_out));
         if (p->ppid == t->tid) p->ppid = 1;
     }
+    vm_release(t->vm); t->vm = NULL;
     if (t->tid != t->pid || t->nt_child) t->state = UNUSED;
     if (t->tid == 1) {
         strace_summary();
@@ -531,7 +563,6 @@ int signal_return(void) {
 #endif
 Frame *schedule(bool timer) {
     Task *previous = current;
-    if (timer && current->vm) current->vm->cpu_ticks++;
     int start = current - tasks;
     if (rotate || timer || current->state != READY) ++start;
     rotate = false;

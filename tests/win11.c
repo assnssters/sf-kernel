@@ -1,11 +1,101 @@
 #include <windows.h>
 #include <winternl.h>
+#include <tlhelp32.h>
+#include <psapi.h>
+#include <pdh.h>
+#include <pdhmsg.h>
 #include <stdio.h>
 
 NTSYSAPI NTSTATUS NTAPI NtLoadDriver(PUNICODE_STRING);
 NTSYSAPI NTSTATUS NTAPI NtUnloadDriver(PUNICODE_STRING);
 #define CHECK(x) do { if (!(x)) { puts("FAIL win11 " #x); ExitProcess(1); } } while (0)
 
+static void inspect_child(DWORD pid) {
+    HANDLE snapshot=CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS,0);
+    PROCESSENTRY32 p={.dwSize=sizeof(p)};
+    CHECK(snapshot!=INVALID_HANDLE_VALUE && Process32First(snapshot,&p));
+    while (p.th32ProcessID!=pid) CHECK(Process32Next(snapshot,&p));
+    CHECK(p.th32ParentProcessID==GetCurrentProcessId() && p.cntThreads==1 && !strcmp(p.szExeFile,"win10.exe"));
+    CHECK(CloseHandle(snapshot));
+    CHECK(!OpenProcess(PROCESS_VM_READ,FALSE,pid) && GetLastError()==ERROR_ACCESS_DENIED);
+    CHECK(!OpenProcess(PROCESS_TERMINATE,FALSE,pid) && GetLastError()==ERROR_ACCESS_DENIED);
+    HANDLE h=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,TRUE,pid),token,dup,me=GetCurrentProcess();
+    DWORD n,session;
+    CHECK(h && GetProcessId(h)==pid && GetHandleInformation(h,&n) && n==HANDLE_FLAG_INHERIT);
+    CHECK(!DuplicateHandle(me,h,me,&dup,PROCESS_ALL_ACCESS,FALSE,0) && GetLastError()==ERROR_ACCESS_DENIED);
+    CHECK(WaitForSingleObject(h,0)==WAIT_FAILED && GetLastError()==ERROR_ACCESS_DENIED);
+    CHECK(GetProcessHandleCount(h,&n) && n>=3 && ProcessIdToSessionId(pid,&session));
+    CHECK(OpenProcessToken(h,TOKEN_QUERY,&token));
+    DWORD id;
+    CHECK(GetTokenInformation(token,TokenSessionId,&id,sizeof(id),&n) && n==4 && id==session);
+    CHECK(!GetTokenInformation(h,TokenType,&id,sizeof(id),&n) && GetLastError()==ERROR_INVALID_HANDLE);
+    CHECK(CloseHandle(token) && !OpenProcessToken(h,TOKEN_ADJUST_PRIVILEGES,&token) && GetLastError()==ERROR_ACCESS_DENIED);
+    WCHAR path[MAX_PATH]; n=1;
+    CHECK(!QueryFullProcessImageNameW(h,0,path,&n) && GetLastError()==ERROR_INSUFFICIENT_BUFFER);
+    n=MAX_PATH;
+    CHECK(QueryFullProcessImageNameW(h,0,path,&n) && n==wcslen(path) && !wcscmp(path,L"C:\\Apps\\win10.exe"));
+    CHECK(GetModuleFileNameExW(h,NULL,path,MAX_PATH)==n && !wcscmp(path,L"C:\\Apps\\win10.exe"));
+    PROCESS_MEMORY_COUNTERS_EX mem;
+    CHECK(GetProcessMemoryInfo(h,(void *)&mem,sizeof(mem)) && mem.cb==sizeof(mem) && mem.PrivateUsage);
+    CHECK(mem.WorkingSetSize>=mem.PrivateUsage && mem.PeakWorkingSetSize>=mem.WorkingSetSize);
+    HANDLE sync=OpenProcess(SYNCHRONIZE,FALSE,pid);
+    CHECK(sync && WaitForSingleObject(sync,0)==WAIT_TIMEOUT);
+    CHECK(!GetProcessHandleCount(sync,&n) && GetLastError()==ERROR_ACCESS_DENIED);
+    CHECK(CloseHandle(sync) && CloseHandle(h));
+    if (GetCurrentProcessId()!=1) { /* SFOS has an ELF init, direct PE boots run as PID 1. */
+        h=OpenProcess(PROCESS_QUERY_INFORMATION,FALSE,1);
+        CHECK(h && GetModuleFileNameExW(h,NULL,path,MAX_PATH) && path[0]=='Z');
+        CHECK(GetProcessMemoryInfo(h,(void *)&mem,sizeof(mem)) && mem.WorkingSetSize && CloseHandle(h));
+    }
+    puts("[pass] ELF and PE image paths, parent PID, memory, session, token and handle rights");
+}
+static void counters(void) {
+    PERFORMANCE_INFORMATION stats;
+    CHECK(GetPerformanceInfo(&stats,sizeof(stats)) && stats.ProcessCount>=1 &&
+          stats.ThreadCount>=stats.ProcessCount && stats.HandleCount && stats.PhysicalTotal>stats.PhysicalAvailable);
+    PDH_HQUERY query;
+    PDH_HCOUNTER busy,idle,bad;
+    PDH_FMT_COUNTERVALUE a,b;
+    CHECK(!PdhOpenQueryW(NULL,0,&query));
+    CHECK((DWORD)PdhAddEnglishCounterW(query,L"\\Processor(1)\\% Idle Time",0,&bad)==PDH_CSTATUS_NO_COUNTER);
+    CHECK(!PdhAddEnglishCounterW(query,L"\\Processor(0)\\% Idle Time",0,&idle));
+    CHECK(!PdhAddEnglishCounterW(query,L"\\Processor(_Total)\\% Processor Time",0,&busy));
+    CHECK(!PdhCollectQueryData(query));
+    CHECK((DWORD)PdhGetFormattedCounterValue(idle,PDH_FMT_DOUBLE,NULL,&a)==PDH_INVALID_DATA);
+    FILETIME before,after,system,user;
+    CHECK(GetSystemTimes(&before,NULL,NULL));
+    Sleep(100);
+    CHECK(GetSystemTimes(&after,&system,&user) && CompareFileTime(&after,&before)>0 && CompareFileTime(&system,&after)>=0);
+    CHECK(!PdhCollectQueryData(query) && !PdhGetFormattedCounterValue(idle,PDH_FMT_DOUBLE,NULL,&a));
+    CHECK(!PdhGetFormattedCounterValue(busy,PDH_FMT_DOUBLE,NULL,&b));
+    CHECK(a.doubleValue>0 && b.doubleValue>=0 && a.doubleValue+b.doubleValue>99.99 && a.doubleValue+b.doubleValue<100.01);
+    CHECK(!PdhRemoveCounter(idle) && !PdhCloseQuery(query));
+    CHECK((DWORD)PdhGetFormattedCounterValue(busy,PDH_FMT_DOUBLE,NULL,&b)==PDH_INVALID_HANDLE);
+    WCHAR volume[MAX_PATH],fs[16],root[8]; DWORD n;
+    HANDLE volumes=FindFirstVolumeW(volume,MAX_PATH);
+    CHECK(volumes!=INVALID_HANDLE_VALUE && GetDriveTypeW(volume)==DRIVE_FIXED);
+    CHECK(GetVolumeInformationW(volume,NULL,0,NULL,NULL,NULL,fs,16) && !wcscmp(fs,L"ext4"));
+    CHECK(GetVolumePathNamesForVolumeNameW(volume,root,8,&n) && n==5 && !wcscmp(root,L"C:\\") && !root[4]);
+    ULARGE_INTEGER total,available;
+    CHECK(GetDiskFreeSpaceExW(volume,&available,&total,NULL) && total.QuadPart>available.QuadPart);
+    CHECK(!FindNextVolumeW(volumes,volume,MAX_PATH) && GetLastError()==ERROR_NO_MORE_FILES && FindVolumeClose(volumes));
+    HANDLE drive=CreateFileW(L"\\\\.\\C:",0,FILE_SHARE_READ|FILE_SHARE_WRITE,NULL,OPEN_EXISTING,0,NULL);
+    DISK_PERFORMANCE d1,d2;
+    CHECK(drive!=INVALID_HANDLE_VALUE);
+    CHECK(!DeviceIoControl(drive,IOCTL_DISK_PERFORMANCE,NULL,0,&d1,sizeof(d1)-1,&n,NULL) && GetLastError()==ERROR_INSUFFICIENT_BUFFER);
+    CHECK(DeviceIoControl(drive,IOCTL_DISK_PERFORMANCE,NULL,0,&d1,sizeof(d1),&n,NULL) && n==sizeof(d1));
+    CHECK(d1.ReadCount && d1.BytesRead.QuadPart && d1.QueryTime.QuadPart>=d1.IdleTime.QuadPart);
+    IO_COUNTERS io1,io2;
+    HANDLE f=CreateFileA("C:/Counters.bin",GENERIC_WRITE,0,NULL,CREATE_ALWAYS,0,NULL);
+    CHECK(f!=INVALID_HANDLE_VALUE && GetProcessIoCounters(GetCurrentProcess(),&io1));
+    CHECK(WriteFile(f,"disk",4,&n,NULL) && n==4 && FlushFileBuffers(f) && CloseHandle(f));
+    CHECK(GetProcessIoCounters(GetCurrentProcess(),&io2) && io2.WriteOperationCount==io1.WriteOperationCount+1 &&
+          io2.WriteTransferCount==io1.WriteTransferCount+4);
+    CHECK(DeviceIoControl(drive,IOCTL_DISK_PERFORMANCE,NULL,0,&d2,sizeof(d2),&n,NULL));
+    CHECK(d2.WriteCount>d1.WriteCount && d2.BytesWritten.QuadPart>d1.BytesWritten.QuadPart && d2.WriteTime.QuadPart>d1.WriteTime.QuadPart);
+    CHECK(CloseHandle(drive) && DeleteFileA("C:/Counters.bin"));
+    puts("[pass] PDH interval, system times, volume GUID, disk and process I/O counters");
+}
 static void child(void) {
     HANDLE read,write;
     SECURITY_ATTRIBUTES attr={sizeof(attr),NULL,TRUE};
@@ -53,10 +143,15 @@ static void child(void) {
     WCHAR line[]=L"win10.exe --child \"42 🌏\"";
     CHECK(SetEnvironmentVariableW(L"SF_PARENT",L"child value"));
     CHECK(CreateProcessW(NULL,line,NULL,NULL,TRUE,CREATE_SUSPENDED,NULL,L"Z:/root",&si,&pi));
+    inspect_child(pi.dwProcessId);
     DWORD code;
     CHECK(CloseHandle(write) && GetExitCodeProcess(pi.hProcess,&code) && code==STILL_ACTIVE);
     CHECK(ResumeThread(pi.hThread)==1 && WaitForSingleObjectEx(pi.hProcess,5000,FALSE)==WAIT_OBJECT_0);
     CHECK(GetExitCodeProcess(pi.hProcess,&code) && code==0x12340025);
+    FILETIME start,end,kernel,user;
+    CHECK(GetProcessTimes(pi.hProcess,&start,&end,&kernel,&user) && CompareFileTime(&end,&start)>=0);
+    CHECK((user.dwLowDateTime || user.dwHighDateTime) && (kernel.dwLowDateTime || kernel.dwHighDateTime));
+    CHECK(!OpenProcess(PROCESS_QUERY_INFORMATION,FALSE,pi.dwProcessId) && GetLastError()==ERROR_INVALID_PARAMETER);
     CHECK(GetExitCodeThread(pi.hThread,&code) && code==0x12340025);
     CHECK(!strcmp(view,"from-child") && CloseHandle(mapping) && CloseHandle(file));
     memcpy(view+65536,"persist",7);
@@ -170,6 +265,7 @@ int main(void) {
     unwind();
     puts("[pass] Windows 11 x64 UCRT, GetMachineTypeAttributes, GetTempPath2W, unwind");
     runtime();
+    counters();
     child();
     device();
     return 0;

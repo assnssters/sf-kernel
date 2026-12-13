@@ -675,6 +675,10 @@ void linux_call(Syscall *f) {
     }
     u64 nr=f->rax;
     f->rax = dispatch(f);
+    switch (nr) {
+    case 0: case 17: case 19: case 45: case 47: account_io(false,f->rax); break;
+    case 1: case 18: case 20: case 44: case 46: account_io(true,f->rax); break;
+    }
     if (current->state!=IO_WAIT) current->io_deadline=0;
     if (strace_enabled && (i64)f->rax==-E_NOSYS) {
         if (nr<COUNT(missing)) missing[nr]++;

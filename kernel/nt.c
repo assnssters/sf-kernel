@@ -17,6 +17,7 @@ typedef struct { u64 status, info; } IoStatus;
 /* Handles are aligned indices into the process object table. */
 static u64 handle(int slot) { return (slot+1)*4; }
 static int slot(u64 h) { return h && !(h & 3) && h <= MAX_FD*4 ? (int)(h/4)-1 : -1; }
+enum { PROCESS_QUERY=0x400, PROCESS_LIMITED=0x1000, SYNCHRONIZE=0x100000, PROCESS_ALL=0x1fffff };
 static u32 publish(int index, u64 ptr) {
     if (index < 0) return NO_MEMORY;
     u64 h = handle(index);
@@ -88,6 +89,7 @@ static u32 io_file(u64 *a, bool write) {
     }
     i64 len = write ? file_write(fd,a[5],(u32)a[6],at) : file_read(fd,a[5],(u32)a[6],at);
     if (current->state==IO_WAIT) return current->frame.rax;
+    account_io(write,len);
     IoStatus io = {len < 0 ? (len == -E_FAULT ? FAULT : DENIED) :
                    !write && !len && (u32)a[6] ? END_OF_FILE : SUCCESS, len > 0 ? len : 0};
     copyout(a[4],&io,sizeof(io));
@@ -194,9 +196,13 @@ static u32 device_io(u64 *a) {
     if (!o) return INVALID_HANDLE;
     if (!vm_check(current->vm,a[4],16,RW)) return FAULT;
     u32 result[6]={0};
+    DiskPerformance performance;
+    const void *data=result;
     unsigned n;
     StatFs st;
-    if ((u32)a[5]==0x9003c && o->node->disk && !volume_stats(&st)) { /* FSCTL_GET_COMPRESSION */
+    if ((u32)a[5]==0x70020 && volume_ready && (o->node->disk || equal(o->node->path,"/Windows") || equal(o->node->path,"/"))) {
+        volume_performance(&performance); data=&performance; n=sizeof(performance); /* IOCTL_DISK_PERFORMANCE */
+    } else if ((u32)a[5]==0x9003c && o->node->disk && !volume_stats(&st)) { /* FSCTL_GET_COMPRESSION */
         n=2;
     } else if ((u32)a[5]==0x2d1080 && o->node->disk) { /* IOCTL_STORAGE_GET_DEVICE_NUMBER */
         result[0]=7; n=12;
@@ -206,7 +212,7 @@ static u32 device_io(u64 *a) {
     } else return UNSUPPORTED;
     if ((u32)a[9]<n) return BUFFER_SMALL;
     IoStatus io={SUCCESS,n};
-    return copyout(a[8],result,n) && copyout(a[4],&io,16)?SUCCESS:FAULT;
+    return copyout(a[8],data,n) && copyout(a[4],&io,16)?SUCCESS:FAULT;
 }
 static u32 protection(u64 flags) {
     if (flags & NOACCESS) return 1;
@@ -391,6 +397,7 @@ static u32 spawn(u64 *a) {
         return id==-E_NOENT?NOT_FOUND:id==-E_NOMEM?NO_MEMORY:DENIED;
     }
     object(proc,PROCESS_OBJ)->id=object(thread,THREAD_OBJ)->id=id;
+    current->files->access[proc]=PROCESS_ALL;
     u64 result[]={handle(proc),handle(thread),((u64)id<<32)|id};
     return copyout(a[1],result,sizeof(result))?SUCCESS:FAULT;
 }
@@ -462,7 +469,9 @@ static u32 wait_set(u64 *handles,unsigned n,bool all,u64 deadline) {
         bool available;
         if (o->type==EVENT_OBJ || o->type==SEMAPHORE_OBJ) available=o->pos!=0;
         else if (o->type==THREAD_OBJ || o->type==PROCESS_OBJ) {
-            Task *t=task_find(o->id); available=!t || t->state==ZOMBIE;
+            if (o->type==PROCESS_OBJ && !(current->files->access[fd]&SYNCHRONIZE)) return DENIED;
+            Task *t=o->type==PROCESS_OBJ?process_find(o->id):task_find(o->id);
+            available=!t || t->state==ZOMBIE;
         } else if (o->type==MUTEX_OBJ) available=!o->mutex.owner || o->mutex.owner==current->tid;
         else if (o->type==FILE_OBJ) available=true;
         else return INVALID_HANDLE;
@@ -577,14 +586,21 @@ static u32 duplicate(u64 *a) {
         bool process=a[1]==UINT64_MAX;
         int fd=install(process?PROCESS_OBJ:THREAD_OBJ,process?current->pid:current->tid);
         if (fd>=0) f->handle_flags[fd]=flags;
+        if (fd>=0 && process) f->access[fd]=(a[6]&2)?PROCESS_ALL:(u32)a[4];
         return publish(fd,a[3]);
     }
     int src=slot(a[1]);
     if (src<0 || !f->slot[src]) return INVALID_HANDLE;
     if ((a[6]&1) && (f->handle_flags[src]&2)) return DENIED;
+    u32 access=f->access[src];
+    if (!(a[6]&2) && (f->slot[src]->type==PROCESS_OBJ || f->slot[src]->type==SECTION_OBJ)) {
+        if ((u32)a[4]&~access) return DENIED;
+        access=a[4];
+    }
     int fd=share_object(f->slot[src]);
     if (fd<0) return NO_MEMORY;
     f->handle_flags[fd]=flags;
+    f->access[fd]=access;
     u32 rc=publish(fd,a[3]);
     if (!rc && (a[6]&1)) close_fd(src);
     return rc;
@@ -652,7 +668,7 @@ static u32 section(u64 *a) {
     while (i<COUNT(vm->regions) && vm->regions[i].base) ++i;
     if (!vm_check(vm,a[3],8,RW)) return FAULT;
     if (i==COUNT(vm->regions) || !vm_map_pages(vm,vm->next,s->pages+offset/PAGE,size/PAGE,
-                                                NX|(writable?RW:0))) return NO_MEMORY;
+                                                NX|SHARED|(writable?RW:0))) return NO_MEMORY;
     u64 base=vm->next;
     if (!copyout(a[3],&base,8)) {
         vm_unmap(vm,base,size); return FAULT;
@@ -812,6 +828,169 @@ static u32 window_service(u32 nr, u64 *a) {
     win->message[n] = 0;
     return win->visible && paint_window(win,true) ? 16 : 0;
 }
+/* One immutable set of entries per snapshot, with independent enumeration
+ * cursors. Group by PID even if the original thread has already exited. */
+typedef struct {
+    unsigned processes,threads,process_pos,thread_pos;
+    SfProcessEntry process[MAX_TASK];
+    SfThreadEntry thread[MAX_TASK];
+} Snapshot;
+static unsigned handle_count(const Files *files) {
+    unsigned n=0;
+    for (unsigned i=0;i<MAX_FD;i++) if (files->slot[i]) n++;
+    return n;
+}
+static void collect_tasks(Snapshot *s,SfStatsInfo *info) {
+    int pids[MAX_TASK];
+    unsigned processes=0,threads=0;
+    for (unsigned i=0;i<MAX_TASK;i++) {
+        Task *t=task_at(i);
+        if (!t) continue;
+        unsigned j=0;
+        while (j<processes && pids[j]!=t->pid) j++;
+        if (j==processes) {
+            pids[processes++]=t->pid;
+            if (info) info->handles+=handle_count(t->files);
+            if (s) {
+                SfProcessEntry *p=&s->process[j];
+                p->pid=t->pid; p->parent=t->ppid;
+                const char *base=t->name;
+                for (const char *c=base;*c;c++) if (*c=='/') base=c+1;
+                strcopy(p->name,sizeof(p->name),base);
+            }
+        }
+        if (s) {
+            s->process[j].threads++;
+            s->thread[threads]=(SfThreadEntry){t->tid,t->pid};
+        }
+        threads++;
+    }
+    if (s) { s->processes=processes; s->threads=threads; }
+    if (info) { info->processes=processes; info->threads=threads; }
+}
+static u32 snapshot(u64 *a) {
+    if (a[0]==SF_SNAP_CREATE) {
+        u32 flags=a[1];
+        if (!(flags&6) || (flags&~0x80000006u)) return UNSUPPORTED;
+        int fd=install(SNAPSHOT_OBJ,0);
+        if (fd<0) return NO_MEMORY;
+        Snapshot *s=kmalloc(sizeof(*s));
+        if (!s) { close_fd(fd); return NO_MEMORY; }
+        object(fd,SNAPSHOT_OBJ)->private=s;
+        collect_tasks(s,NULL);
+        if (!(flags&2)) s->processes=0;
+        if (!(flags&4)) s->threads=0;
+        current->files->handle_flags[fd]=flags>>31;
+        return publish(fd,a[2]);
+    }
+    Object *o=object(slot(a[1]),SNAPSHOT_OBJ);
+    if (!o) return INVALID_HANDLE;
+    Snapshot *s=o->private;
+    if (a[0]==SF_PROCESS_FIRST || a[0]==SF_PROCESS_NEXT) {
+        if (a[0]==SF_PROCESS_FIRST) s->process_pos=0;
+        if (s->process_pos>=s->processes) return 0x8000001a;
+        if (!copyout(a[2],&s->process[s->process_pos],sizeof(SfProcessEntry))) return FAULT;
+        s->process_pos++;
+    } else if (a[0]==SF_THREAD_FIRST || a[0]==SF_THREAD_NEXT) {
+        if (a[0]==SF_THREAD_FIRST) s->thread_pos=0;
+        if (s->thread_pos>=s->threads) return 0x8000001a;
+        if (!copyout(a[2],&s->thread[s->thread_pos],sizeof(SfThreadEntry))) return FAULT;
+        s->thread_pos++;
+    } else return INVALID_PARAMETER;
+    return SUCCESS;
+}
+static u32 open_process(u64 *a) {
+    Attributes attr;
+    u64 client[2];
+    if (!copyin(&attr,a[2],sizeof(attr)) || !copyin(client,a[3],sizeof(client))) return FAULT;
+    if ((u32)attr.size<sizeof(attr) || attr.root || attr.name || client[1] || client[0]>INT32_MAX) return INVALID_PARAMETER;
+    if (attr.security || attr.qos) return UNSUPPORTED;
+    Task *t=process_find(client[0]);
+    if (!t) return INVALID_PARAMETER;
+    u32 access=a[1];
+    if (t->pid!=current->pid && (access&~(PROCESS_QUERY|PROCESS_LIMITED|SYNCHRONIZE))) return DENIED;
+    if (access&PROCESS_QUERY) access|=PROCESS_LIMITED;
+    int fd=install(PROCESS_OBJ,t->pid);
+    if (fd<0) return NO_MEMORY;
+    current->files->access[fd]=access;
+    current->files->handle_flags[fd]=!!(attr.flags&2);
+    return publish(fd,a[0]);
+}
+static u32 query_process(u64 h,Task **task,Object **obj) {
+    if (h==UINT64_MAX) { *task=current; *obj=NULL; return SUCCESS; }
+    int fd=slot(h);
+    *obj=object(fd,PROCESS_OBJ);
+    if (!*obj) return INVALID_HANDLE;
+    if (!(current->files->access[fd]&(PROCESS_QUERY|PROCESS_LIMITED))) return DENIED;
+    *task=process_find((*obj)->id);
+    return SUCCESS;
+}
+static u32 process_info(u64 *a) {
+    Task *t; Object *o;
+    u32 rc=query_process(a[0],&t,&o);
+    if (rc) return rc;
+    u32 cls=a[1],size=0;
+    u64 info[6]={0};
+    const void *out=info;
+    SfVmCounters memory;
+    char path[PATH_MAX];
+    Vm *vm=t?t->vm:NULL;
+    switch (cls) {
+    case 0: /* ProcessBasicInformation */
+        info[0]=t?0x103:o->flags; info[1]=t && t->pid==current->pid?0x7ff9f000:0;
+        info[2]=1; info[3]=8; info[4]=t?t->pid:o->id; info[5]=t?t->ppid:o->parent;
+        size=sizeof(info); break;
+    case 2: /* ProcessIoCounters */
+        if (!vm) return INVALID_HANDLE;
+        out=&vm->io; size=sizeof(vm->io); break;
+    case 3: /* ProcessVmCounters */
+        if (!vm) return INVALID_HANDLE;
+        memory=(SfVmCounters){.peak_virtual=vm->peak_mapped*PAGE,.virtual_size=vm->mapped*PAGE,
+            .peak_working=vm->peak_mapped*PAGE,.working=vm->mapped*PAGE,.commit=vm->private_pages*PAGE,
+            .peak_commit=vm->peak_private*PAGE,.private_bytes=vm->private_pages*PAGE};
+        out=&memory; size=(u32)a[3]>=sizeof(memory)?sizeof(memory):offsetof(SfVmCounters,private_bytes); break;
+    case 4: /* ProcessTimes */
+        if (vm) process_times(vm,info,false);
+        else out=o->times;
+        size=32; break;
+    case 20: info[0]=t?handle_count(t->files):0; size=4; break;
+    case 24: info[0]=t?t->tty+1u:o->session; size=4; break;
+    case 26: size=8; break; /* ProcessWow64Information */
+    case 0x5346: /* SF DOS image path in UTF-8 */
+        if (!t || !dos_path(t->name,path)) return NOT_FOUND;
+        size=strlen(path)+1; out=path; break;
+    default: return UNSUPPORTED;
+    }
+    if (a[4] && !copyout(a[4],&size,4)) return FAULT;
+    if ((u32)a[3]<size) return 0xc0000004;
+    return copyout(a[2],out,size)?SUCCESS:FAULT;
+}
+static u32 process_token(u64 *a) {
+    Task *t; Object *o;
+    u32 rc=query_process(a[0],&t,&o);
+    if (rc) return rc;
+    if (!t) return INVALID_HANDLE;
+    if ((u32)a[1]!=8) return DENIED; /* TOKEN_QUERY for SF's single account */
+    return publish(install(TOKEN_OBJ,t->tty+1),a[2]);
+}
+static u32 token_info(u64 *a) {
+    Object *o=object(slot(a[0]),TOKEN_OBJ);
+    if (!o) return INVALID_HANDLE;
+    struct { u64 sid; u32 attributes,pad; u8 revision,count,authority[6]; u32 user; } data=
+        {a[2]+16,0,0,1,1,{0,0,0,0,0,5},1000};
+    u32 value=0,size=4;
+    void *out=&value;
+    switch ((u32)a[1]) {
+    case 1: size=28; out=&data; break; /* TOKEN_USER and S-1-5-1000 */
+    case 8: value=1; break; /* TokenPrimary */
+    case 12: value=o->id; break;
+    case 20: break; /* TokenElevation */
+    default: return UNSUPPORTED;
+    }
+    if (!copyout(a[4],&size,4)) return FAULT;
+    if (!a[2] || (u32)a[3]<size) return BUFFER_SMALL;
+    return copyout(a[2],out,size)?SUCCESS:FAULT;
+}
 static u32 dispatch(u32 nr, u64 *a) {
     switch (nr) {
     case SfService: return scm_call(a[0],slot(a[1]),a[2],a[3]);
@@ -826,33 +1005,37 @@ static u32 dispatch(u32 nr, u64 *a) {
     case SfRandom: return random_bytes(a[0],a[1])<0?0xc0000001:SUCCESS;
     case SfStats: {
         if (a[1]==2) return net_info(a[0])?SUCCESS:NOT_FOUND;
+        if (a[1]==3) {
+            u64 times[]={idle_time,arch_time()-user_time,user_time};
+            return copyout(a[0],times,sizeof(times))?SUCCESS:FAULT;
+        }
+        if (a[1]==4) {
+            u32 mhz=arch_reference_mhz();
+            if (!mhz) return UNSUPPORTED;
+            return copyout(a[0],&mhz,4)?SUCCESS:FAULT;
+        }
+        if (a[1]>1) return INVALID_PARAMETER;
         StatFs st={0};
         if (a[1] && volume_stats(&st)) return UNSUPPORTED;
-        SfStatsInfo info={memory_pages(),free_pages(),ticks,st.blocks*st.bsize,st.bavail*st.bsize,current->tty+1,current->pid};
+        SfStatsInfo info={.pages=memory_pages(),.free=free_pages(),.ticks=ticks,.disk=st.blocks*st.bsize,
+                          .available=st.bavail*st.bsize,.session=current->tty+1,.pid=current->pid};
+        if (!a[1]) collect_tasks(NULL,&info);
         return copyout(a[0],&info,sizeof(info))?SUCCESS:FAULT;
     }
-    case NtQueryInformationProcess: {
-        Object *o=object(slot(a[0]),PROCESS_OBJ);
-        Task *t=a[0]==UINT64_MAX?current:o?task_find(o->id):NULL;
-        if (!t) return INVALID_HANDLE;
-        u64 info[]={0x103,t->pid==current->pid?0x7ff9f000:0,1,8,t->pid,t->ppid};
-        u32 size=sizeof(info);
-        if ((u32)a[1]==26) { info[0]=0; size=8; }
-        else if ((u32)a[1]==24) { info[0]=t->tty+1; size=4; }
-        else if ((u32)a[1]) return UNSUPPORTED;
-        if (a[4] && !copyout(a[4],&size,4)) return FAULT;
-        if ((u32)a[3]<size) return 0xc0000004;
-        return copyout(a[2],info,size)?SUCCESS:FAULT;
-    }
+    case SfSnapshot: return snapshot(a);
+    case NtOpenProcess: return open_process(a);
+    case NtOpenProcessToken: return process_token(a);
+    case NtQueryInformationToken: return token_info(a);
+    case NtQueryInformationProcess: return process_info(a);
     case SfPath: return path_service(a);
     case SfPipe: return pipe_service(a);
     case SfSpawn: return spawn(a);
     case SfHandleFlags: return handle_flags(a);
     case SfExitCode: {
-        Object *o=object(slot(a[0]),PROCESS_OBJ);
-        if (a[0]!=UINT64_MAX && !o) return INVALID_HANDLE;
-        Task *t=o?task_find(o->id):current;
-        u32 code=t && t->state!=ZOMBIE?0x103:o->flags;
+        Task *t; Object *o;
+        u32 rc=query_process(a[0],&t,&o);
+        if (rc) return rc;
+        u32 code=t?0x103:o->flags;
         return copyout(a[1],&code,4)?SUCCESS:FAULT;
     }
     case SfRangeLock: {
@@ -871,11 +1054,8 @@ static u32 dispatch(u32 nr, u64 *a) {
     case NtSuspendThread: case NtResumeThread: case NtGetContextThread: case NtSetContextThread:
         return thread_control(nr,a);
     case SfProcessTimes: {
-        Object *o=object(slot(a[0]),PROCESS_OBJ);
-        if (a[0]!=UINT64_MAX && (!o || o->id!=current->pid)) return INVALID_HANDLE;
-        u64 data[]={(boot_time+11644473600ull)*10000000ull+current->vm->created*(10000000/HZ),
-                    0,0,current->vm->cpu_ticks*(10000000/HZ)};
-        return copyout(a[1],data,sizeof(data))?SUCCESS:FAULT;
+        u64 args[]={a[0],4,a[1],32,0};
+        return process_info(args);
     }
     case SfConsole: {
         if (a[1]==3) {
@@ -898,8 +1078,8 @@ static u32 dispatch(u32 nr, u64 *a) {
         return copyout(a[1],&io,16)?io.status:FAULT;
     }
     case NtQueryPerformanceCounter: {
-        u64 hz=HZ;
-        return copyout(a[0],&ticks,8) && (!a[1] || copyout(a[1],&hz,8))?SUCCESS:FAULT;
+        u64 hz=10000000,now=arch_time();
+        return copyout(a[0],&now,8) && (!a[1] || copyout(a[1],&hz,8))?SUCCESS:FAULT;
     }
     case NtQuerySystemTime: {
         u64 now=(boot_time+11644473600ull)*10000000ull+ticks*(10000000/HZ);
@@ -935,6 +1115,7 @@ static u32 dispatch(u32 nr, u64 *a) {
     }
     case NtWaitForMultipleObjects: case NtWaitForSingleObject: case NtDelayExecution: return wait(a,nr);
     case NtTerminateThread: case NtTerminateProcess:
+        if (a[0] && a[0]!=(nr==NtTerminateProcess?UINT64_MAX:UINT64_MAX-1)) return DENIED;
         task_exit(a[1],nr == NtTerminateProcess); return SUCCESS;
     case NtOpenKey: case NtCreateKey: return key_open(a,nr == NtCreateKey);
     case NtSetValueKey: case NtQueryValueKey: return key_value(a,nr == NtSetValueKey);
@@ -985,6 +1166,7 @@ static i64 winsock(u64 cmd,u64 ptr) {
     if (cmd==43) { call.rax=288; call.r10=object(arg[0],SOCK_OBJ)->flags&2048; }
     i64 rc=socket_call(&call);
     if (current->state==IO_WAIT || rc<0) return rc;
+    if (cmd>=44 && cmd<=47) account_io(cmd==44 || cmd==46,rc);
     return cmd==41 || cmd==43?(i64)handle(rc):rc;
 }
 void nt_call(Frame *f) {
@@ -1005,7 +1187,8 @@ void nt_call(Frame *f) {
     case NtReadFile: case NtWriteFile: extra = 5; break;
     case NtCreateKey: extra = 3; break;
     case NtQueryValueKey: case NtSetValueKey: case NtAllocateVirtualMemory: case NtQueryVirtualMemory: extra = 2; break;
-    case NtQueryInformationThread: case NtQueryInformationProcess: case NtProtectVirtualMemory: extra = 1; break;
+    case NtQueryInformationThread: case NtQueryInformationProcess: case NtQueryInformationToken:
+    case NtProtectVirtualMemory: extra = 1; break;
     }
     if (extra && !copyin(a+4,f->rsp+40,8*extra)) { f->rax = FAULT; return; }
     f->rax = dispatch(f->rax,a);

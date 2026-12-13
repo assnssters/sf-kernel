@@ -12,6 +12,7 @@ IMPORT LONG NtOpenMutant(HANDLE *,DWORD,void *);
 IMPORT LONG NtReleaseMutant(HANDLE,LONG *);
 IMPORT LONG NtWaitForMultipleObjects(DWORD,const HANDLE *,DWORD,BOOL,const LONGLONG *);
 IMPORT LONG NtDuplicateObject(HANDLE,HANDLE,HANDLE,HANDLE *,DWORD,ULONG,ULONG);
+IMPORT LONG NtOpenProcess(HANDLE *,DWORD,void *,ULONG_PTR *);
 IMPORT LONG SfSection(HANDLE,ULONG_PTR,ULONGLONG,void *,DWORD,BOOL);
 IMPORT LONG SfFlushSection(const void *,SIZE_T);
 IMPORT LONG NtUnmapViewOfSection(HANDLE,void *);
@@ -183,9 +184,10 @@ EXPORT BOOL WINAPI DuplicateHandle(HANDLE src,HANDLE h,HANDLE dst,LPHANDLE out,D
     return success(NtDuplicateObject(src,h,dst,out,access,inherit?2:0,opts));
 }
 EXPORT HANDLE WINAPI OpenProcess(DWORD access,BOOL inherit,DWORD pid) {
-    HANDLE h,me=GetCurrentProcess();
-    if (pid!=GetCurrentProcessId()) { SetLastError(ERROR_ACCESS_DENIED); return NULL; }
-    return DuplicateHandle(me,me,me,&h,access,inherit,0)?h:NULL;
+    Attributes attr={.size=sizeof(attr),.flags=inherit?2:0};
+    ULONG_PTR client[]={pid,0};
+    HANDLE h;
+    return success(NtOpenProcess(&h,access,&attr,client))?h:NULL;
 }
 EXPORT BOOL WINAPI WaitOnAddress(volatile void *ptr,void *expected,SIZE_T size,DWORD ms) {
     ULONG_PTR args[2]={0,size};

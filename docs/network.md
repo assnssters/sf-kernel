@@ -27,7 +27,7 @@ Winsock can restart a TCP listener while connections from its previous run are i
 
 In Alpine, run `busybox ifconfig -a` and `busybox route -n`. The [Linux interface queries](../kernel/ifconfig.c) expose `lo` (index 1) and the active `sf0` (index 2). Socket ioctls support `SIOCGIFCONF`, name and index conversion, flags, IPv4 address, netmask, broadcast address, MTU and MAC. `/proc/net/dev` reports packet and byte counts. `/proc/net/route` lists the connected subnet and default gateway after DHCP. An offline boot has only `lo` and no Ethernet routes. Interface queries are read-only. Routing netlink is unsupported.
 
-On Windows, `GetAdaptersAddresses` and `GetIfTable2` share the Ethernet index, description, MAC and MTU. `GetIfTable2` includes byte counts, unicast and non-unicast packet counts and discards. The Windows tables currently report only the physical adapter.
+On Windows, `GetAdaptersAddresses` and `GetIfTable2` share the Ethernet index, description, MAC, MTU and link rate. E1000 reports 1 Gbit/s and RTL8139 reports 100 Mbit/s. Legacy VirtIO has no negotiated speed and uses the NDIS unknown-rate value. `GetIfTable2` includes the connection state, byte counts, unicast and non-unicast packet counts and discards. The Windows tables currently report only the physical adapter.
 
 ## Socket I/O
 

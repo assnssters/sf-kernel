@@ -110,25 +110,25 @@ EXPORT HRESULT WINAPI GetMachineTypeAttributes(USHORT machine,MACHINE_ATTRIBUTES
     return S_OK;
 }
 EXPORT BOOL WINAPI IsWow64Process2(HANDLE process,USHORT *machine,USHORT *native) {
-    if (process!=GetCurrentProcess() || !machine) return FALSE;
+    if (!machine || !GetProcessId(process)) return FALSE;
     *machine=IMAGE_FILE_MACHINE_UNKNOWN;
     if (native) *native=IMAGE_FILE_MACHINE_AMD64;
     return TRUE;
 }
 EXPORT BOOL WINAPI IsWow64Process(HANDLE process,PBOOL result) {
-    if (process!=GetCurrentProcess() || !result) return FALSE;
+    if (!result || !GetProcessId(process)) return FALSE;
     *result=FALSE; return TRUE;
 }
 EXPORT HANDLE WINAPI GetCurrentThread(void) { return (HANDLE)-2; }
 EXPORT DWORD WINAPI GetCurrentProcessorNumber(void) { return 0; }
 EXPORT BOOL WINAPI GetProcessAffinityMask(HANDLE h,PDWORD_PTR process,PDWORD_PTR system) {
-    if (h!=GetCurrentProcess() || !process || !system) return FALSE;
+    if (!process || !system || !GetProcessId(h)) return FALSE;
     *process=*system=1; return TRUE;
 }
 EXPORT BOOL WINAPI SetProcessAffinityMask(HANDLE h,DWORD_PTR mask) {
-    FILETIME data[4];
     if (mask!=1) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
-    return success(SfProcessTimes(h,data));
+    if (GetProcessId(h)!=GetCurrentProcessId()) { SetLastError(ERROR_ACCESS_DENIED); return FALSE; }
+    return TRUE;
 }
 EXPORT BOOL WINAPI GetProcessTimes(HANDLE h,LPFILETIME start,LPFILETIME end,LPFILETIME sys,LPFILETIME user) {
     FILETIME data[4];

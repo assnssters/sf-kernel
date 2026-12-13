@@ -51,6 +51,20 @@ Exiting tty1 sends `SERVICE_CONTROL_SHUTDOWN` to services that accept it, includ
 
 The [local service manager](../kernel/scm.c) supports up to 16 `SERVICE_WIN32_OWN_PROCESS` definitions. It accepts eight additional arguments through `StartService`, independent of the arguments in `binPath`. The dispatcher must connect within 30 seconds. A new checkpoint extends a pending start or stop by 30 seconds. One control can be in flight per service, with a 30-second reply deadline. `pause` and `continue` require support from the service. WinMNG accepts `stop` and `interrogate`. Dependencies, shared processes, custom accounts, driver services and remote management are unsupported.
 
+## Dashboard
+
+Sign in on the host and open the resource manager. Allow one refresh interval for CPU, disk and network rates. The first sample provides the baseline. The Windows runtime gets its data from the guest kernel.
+
+| Data | Guest source |
+| --- | --- |
+| CPU | `GetSystemTimes` measures idle, kernel and user time. PDH reports `% Idle Time` and `% Processor Time` for `Processor(0)` and `Processor(_Total)` on the single vCPU. `ProcessorInformation` reports the virtual reference clock calibrated at boot. |
+| Memory | Physical page totals, per-process resident mappings and private pages. Shared mappings count toward the working set and are excluded from private commit. |
+| Disk | Windows volume GUID and `C:\` resolve to the same ext4 volume. `IOCTL_DISK_PERFORMANCE` counts successful block transfers and their elapsed time, including filesystem metadata. |
+| Network | `GetIfTable2` exposes `sf0` byte and packet totals from the active [Ethernet driver](network.md). |
+| Processes | Toolhelp snapshots group threads by PID across ELF and PE images. Process queries supply CPU times, memory and the `SF\root` identity. |
+
+The process list can include `.sfinit`, the Bash sessions and `winmng.exe`. In service mode, compare its PID with `sc.exe query WinMNG`. `OpenProcess` on other processes supports queries and synchronization. Reading another process's memory, modifying it and terminating it through these handles are unsupported.
+
 ## Reproducing the check
 
 ```sh
@@ -60,8 +74,10 @@ make -j8 test-winmng WINMNG=/path/to/winmng.exe SFOS_FS=../sfos/build/sfos.ext4
 
 `test-services` uses a [MinGW service and controller](../tests/services.c) and a temporary ext4 volume. The `core` CI job runs it without WinMNG. Six boots cover access rights, ANSI and Unicode calls, enumeration, control delivery, abnormal exits, timeouts, [policy inheritance](policy.md) and deletion. The automatic startup test fills all 16 registrations, checks shutdown and stop notifications, and reads back a file written by the shutdown handler after unmount. Logs are in `build/services-*.log`.
 
-`test-winmng` uses a disposable SFOS volume and the executable you supply. It checks imports and `--help`, runs `./winmng.exe` in Bash and supplies random input for initial setup. Both boots exercise the console listener, Ctrl+C, service restarts, HTTP responses and PIDs. The first shutdown leaves WinMNG running to test the shutdown notification. After reboot the host checks HTTP before any manual start. It verifies that setup does not repeat, the SHA-256 of `config.json` stays the same and `e2fsck -fn` succeeds after each shutdown. The last query after deletion must return 1060. See `build/winmng.log` and `build/winmng-reboot.log`.
+`test-winmng` uses a disposable SFOS volume and the executable you supply. It checks imports and `--help`, runs `./winmng.exe` in Bash and generates a temporary first-run password. The test signs in with a fresh cookie jar on each boot, first in console mode and then after automatic service startup. It checks `/api/processes`, two distinct samples from `/api/resource_manager`, traffic in both directions and the redirect back to login after logout. The second process check compares the dashboard PID with the running service.
+
+Both boots exercise the console listener, Ctrl+C, service restarts, HTTP responses and PIDs. The first shutdown leaves WinMNG running to test the shutdown notification. The test verifies that setup does not repeat, the SHA-256 of `config.json` stays the same and `e2fsck -fn` succeeds after each shutdown. The last query after deletion must return 1060. See `build/winmng.log` and `build/winmng-reboot.log` for the guest consoles and the test output for resource samples.
 
 SFOS maps `C:\Users\root` to `/root`, so WinMNG can reuse `/root/.winmng` on existing volumes. The system DLLs are available at `C:\Windows\System32` and the legacy `C:\System32`. Both paths resolve to `/Windows/System32`. `C:\Program Files`, `C:\ProgramData` and the profile's `AppData` directories are writable on the guest volume.
 
-The WinMNG 2 release with SHA-256 `20fa0afd3e33a04e25c29b0e46a9f999cccbfe59cf6a610ca3ce301da09eca25` resolved 288 of 288 distinct imports. Requests to `/` returned 303 to `/login`. All eleven login pages returned 200 with 1,816 bytes each. These checks cover startup, service control and serving the login page. They do not exercise every imported API, authenticated operations, remote desktop or sound capture.
+The WinMNG 2 release with SHA-256 `20fa0afd3e33a04e25c29b0e46a9f999cccbfe59cf6a610ca3ce301da09eca25` resolved 288 of 288 distinct imports. Requests to `/` before login returned 303 to `/login`. The login page returned 1,816 bytes and the authenticated dashboard returned 58,097 bytes with HTTP 200. Both boots showed six processes, including `winmng.exe` at PID 6 in Bash and PID 2 after automatic startup. PIDs and rates can vary. Remote desktop, sound capture and other dashboard actions remain unverified.

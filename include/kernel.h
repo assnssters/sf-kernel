@@ -65,10 +65,13 @@ typedef struct {
     struct Object *section;
     u32 protection;
 } VmRegion;
+typedef struct { u64 reads,writes,other,read_bytes,write_bytes,other_bytes; } IoCounters;
 typedef struct {
     u64 root, brk_base, brk, next, thread_top, thread_start;
     struct PeLoader *loader;
-    u64 created, cpu_ticks, console_handler;
+    u64 created, user_time, kernel_time, console_handler;
+    size_t mapped,peak_mapped,private_pages,peak_private;
+    IoCounters io;
     VmRegion regions[128];
     unsigned refs;
 } Vm;
@@ -122,6 +125,20 @@ extern u64 ticks;
 extern u64 boot_time;
 extern u64 preemptions;
 #define HZ 100
+#ifndef __aarch64__
+u64 arch_time(void); /* monotonic time in 100 ns units */
+u32 arch_reference_mhz(void);
+extern u64 user_time,idle_time;
+typedef struct {
+    u64 read_bytes,write_bytes,read_time,write_time,idle_time;
+    u32 reads,writes,queued,splits;
+    u64 query_time;
+    u32 number;
+    u16 name[8];
+    u32 reserved;
+} DiskPerformance;
+void volume_performance(DiskPerformance *);
+#endif
 
 enum { E_PERM=1, E_NOENT=2, E_SRCH=3, E_INTR=4, E_IO=5, E_2BIG=7, E_NOEXEC=8, E_BADF=9,
        E_CHILD=10, E_AGAIN=11, E_NOMEM=12, E_ACCES=13, E_FAULT=14, E_BUSY=16, E_EXIST=17, E_XDEV=18,
@@ -182,7 +199,7 @@ typedef struct {
 typedef struct { unsigned ends, head, used; u8 data[8192]; } Pipe;
 enum ObjectKind { FILE_OBJ, THREAD_OBJ, KEY_OBJ, MUTEX_OBJ, WINDOW_OBJ, PIPE_OBJ, SOCK_OBJ, EPOLL_OBJ,
                   EVENT_OBJ, SEMAPHORE_OBJ, SECTION_OBJ, PORT_OBJ, PROCESS_OBJ, AFD_OBJ, MEMFD_OBJ, COUNTER_OBJ,
-                  SCM_OBJ, SERVICE_OBJ };
+                  SCM_OBJ, SERVICE_OBJ, SNAPSHOT_OBJ, TOKEN_OBJ };
 typedef struct { size_t size; u64 *pages; } Memfd;
 typedef struct Object {
     enum ObjectKind type;
@@ -193,13 +210,18 @@ typedef struct Object {
     u8 stream,tty;
     char *nt_name;
     struct Object *lock_next,*completion;
-    union { Node *node; int id; Mutex mutex; Window *window; Pipe *pipe; void *private; struct SharedSection *section; };
+    union {
+        Node *node;
+        struct { int id, parent; u32 session; u64 times[4]; };
+        Mutex mutex; Window *window; Pipe *pipe; void *private; struct SharedSection *section;
+    };
 } Object;
 typedef struct {
     Object *slot[MAX_FD];
     unsigned refs;
     u32 cloexec;
     u8 handle_flags[MAX_FD];
+    u32 access[MAX_FD];
 } Files;
 void vfs_init(void);
 Node *lookup(const char *, bool);
@@ -313,6 +335,10 @@ int mutex_acquire(Object *, u64);
 bool mutex_release(Object *);
 _Noreturn void run_init(void);
 Task *task_find(int);
+Task *task_at(unsigned);
+Task *process_find(int);
+void process_times(Vm *,u64 *,bool);
+void account_io(bool,i64);
 int task_clone(u64, u64, u64, u64, u64);
 int nt_thread(u64, u64, u64);
 void nt_abort(int,unsigned);

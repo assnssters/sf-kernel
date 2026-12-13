@@ -550,7 +550,7 @@ void object_put(Object *o) {
         memfd_resize(o,0); kfree(file->pages); kfree(file);
     }
     if (o->type==AFD_OBJ) { object_put(o->completion); kfree(o->private); }
-    if (o->type==EPOLL_OBJ || o->type==PORT_OBJ) kfree(o->private);
+    if (o->type==EPOLL_OBJ || o->type==PORT_OBJ || o->type==SNAPSHOT_OBJ) kfree(o->private);
 #ifndef __aarch64__
     if (o->type==SECTION_OBJ) nt_section_free(o->section);
     if (o->type==SERVICE_OBJ) scm_release(o->id);
@@ -645,6 +645,7 @@ int close_fd(int fd) {
     object_put(f->slot[fd]);
     f->slot[fd] = NULL;
     f->handle_flags[fd] = 0;
+    f->access[fd] = 0;
     f->cloexec &= ~(1u << fd);
     return 0;
 }

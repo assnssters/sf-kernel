@@ -81,7 +81,9 @@ sc.exe query WinMNG
 
 Run `sc.exe config WinMNG start= auto` to start the service on subsequent SFOS boots. Use `exit` on tty1 to notify running services and flush the volume. Reuse the same volume and pass `WIN_APPS` on each boot if that is how you provided the EXE. Check `sc.exe qc WinMNG` for `START_TYPE: 2` and `sc.exe query WinMNG` for readiness. Use `start= demand` for manual startup (the default), `start= disabled` to block starts or `sc.exe delete WinMNG` to remove the registration.
 
-The [local service manager](docs/winmng.md#run-winmng-as-a-windows-service) supports 16 separate-process service definitions. `make test-services` checks the Windows APIs, automatic startup, policy, shutdown writes and timeouts over six boots. The [WinMNG regression](tools/winmng_test.py) uses your executable to verify the console, immediate restarts, automatic startup, HTTP responses and profile persistence over two SFOS boots.
+The [local service manager](docs/winmng.md#run-winmng-as-a-windows-service) supports 16 separate-process service definitions. `make test-services` checks the Windows APIs, automatic startup, policy, shutdown writes and timeouts over six boots.
+
+After login, the [WinMNG dashboard](docs/winmng.md#dashboard) shows Linux and Windows processes, CPU usage, RAM, the ext4 volume at `C:\` and traffic on `sf0`. Allow one refresh interval for rates. `make test-winmng WINMNG=./winmng.exe` signs in with a temporary first-run password in console mode and again after automatic service startup. It checks the process list, resource counters, logout, immediate restarts and profile persistence across two boots on a disposable volume.
 
 ## Run Windows programs
 
@@ -106,6 +108,8 @@ The launcher uses the SFOS volume when available. Without a volume or seed, `exe
 | `Z:\` | `/` |
 
 `make winapi` lists exports in the built [runtime](runtime/). Run `python3 tools/winapi.py --check ./example.exe` to check imports by name and ordinal. An executable can resolve every import and still require unsupported behavior. The [Windows suite](tools/windows_test.py) runs the MinGW ABI tests, a software driver, jq, LZ4, Zstandard and three SQLite tools. It verifies file contents after reboot and exercises the host launcher.
+
+`CreateToolhelp32Snapshot` captures process and thread lists with independent cursors. `OpenProcess` on another process accepts query and synchronization rights. Image paths, times, resident and private memory, handle counts, I/O counters and the single-account `SF\root` identity are available through query handles. A wait requires `SYNCHRONIZE`. The [MinGW tests](tests/win11.c) cover both ELF and PE processes and verify that duplicating a handle cannot grant additional rights.
 
 ## Linux filesystems and standalone programs
 

@@ -2,7 +2,8 @@
 #include <tlhelp32.h>
 #include <psapi.h>
 
-IMPORT LONG SfStats(SfStatsInfo *,ULONG_PTR);
+IMPORT LONG SfStats(void *,ULONG_PTR);
+IMPORT LONG SfSnapshot(ULONG_PTR,ULONG_PTR,void *);
 IMPORT LONG NtQueryInformationProcess(HANDLE,DWORD,void *,DWORD,DWORD *);
 IMPORT LONG NtCancelIoFileEx(HANDLE,void *,Io *);
 
@@ -12,8 +13,12 @@ EXPORT DWORD WINAPI GetProcessId(HANDLE h) {
     return success(NtQueryInformationProcess(h,0,info,sizeof(info),NULL))?info[4]:0;
 }
 EXPORT BOOL WINAPI ProcessIdToSessionId(DWORD pid,DWORD *id) {
-    if (pid!=GetCurrentProcessId() || !id) return unsupported();
-    return success(NtQueryInformationProcess(GetCurrentProcess(),24,id,sizeof(*id),NULL));
+    if (!id) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    HANDLE h=pid==GetCurrentProcessId()?GetCurrentProcess():OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,FALSE,pid);
+    if (!h) return FALSE;
+    LONG rc=NtQueryInformationProcess(h,24,id,sizeof(*id),NULL);
+    if (h!=GetCurrentProcess()) CloseHandle(h);
+    return success(rc);
 }
 EXPORT BOOL WINAPI GetLogicalProcessorInformationEx(LOGICAL_PROCESSOR_RELATIONSHIP rel,
         PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX out,PDWORD size) {
@@ -77,7 +82,8 @@ EXPORT BOOL WINAPI K32GetPerformanceInfo(PPERFORMANCE_INFORMATION info,DWORD byt
     SfStatsInfo st;
     if (!info || bytes<sizeof(*info) || !success(SfStats(&st,0))) return FALSE;
     *info=(PERFORMANCE_INFORMATION){.cb=sizeof(*info),.CommitTotal=st.pages-st.free,.CommitLimit=st.pages,
-        .PhysicalTotal=st.pages,.PhysicalAvailable=st.free,.PageSize=4096};
+        .PhysicalTotal=st.pages,.PhysicalAvailable=st.free,.PageSize=4096,
+        .ProcessCount=st.processes,.ThreadCount=st.threads,.HandleCount=st.handles};
     return TRUE;
 }
 EXPORT BOOL WINAPI GetDiskFreeSpaceExW(LPCWSTR dir,PULARGE_INTEGER avail,PULARGE_INTEGER total,PULARGE_INTEGER free) {
@@ -100,7 +106,13 @@ EXPORT BOOL WINAPI GetVolumeInformationW(LPCWSTR root,LPWSTR name,DWORD n,LPDWOR
     if (flags) *flags=FILE_CASE_PRESERVED_NAMES|FILE_UNICODE_ON_DISK;
     return TRUE;
 }
-static const WCHAR volume[]=L"\\\\?\\Volume{00000000-0000-0000-0000-000000000001}\\";
+static const WCHAR volume[]=L"\\\\?\\" SF_VOLUME L"\\";
+EXPORT UINT WINAPI GetDriveTypeW(LPCWSTR root) {
+    if (!root || !*root) return DRIVE_FIXED;
+    if (CompareStringOrdinal(root,-1,volume,-1,TRUE)==CSTR_EQUAL) return DRIVE_FIXED;
+    if ((root[0]|32)!='c' && (root[0]|32)!='z') return DRIVE_NO_ROOT_DIR;
+    return root[1]==':'?DRIVE_FIXED:DRIVE_NO_ROOT_DIR;
+}
 EXPORT HANDLE WINAPI FindFirstVolumeW(LPWSTR out,DWORD cap) {
     if (!out || cap<sizeof(volume)/2) { SetLastError(ERROR_MORE_DATA); return INVALID_HANDLE_VALUE; }
     lstrcpyW(out,volume); return (HANDLE)volume;
@@ -235,28 +247,87 @@ EXPORT HANDLE WINAPI CreateWaitableTimerExW(LPSECURITY_ATTRIBUTES sa,LPCWSTR nam
 EXPORT BOOL WINAPI SetWaitableTimer(HANDLE h,const LARGE_INTEGER *due,LONG period,PTIMERAPCROUTINE cb,LPVOID arg,BOOL resume) {
     (void)h; (void)due; (void)period; (void)cb; (void)arg; (void)resume; return unsupported();
 }
-EXPORT BOOL WINAPI GetProcessIoCounters(HANDLE h,PIO_COUNTERS info) { (void)h; (void)info; return unsupported(); }
+EXPORT BOOL WINAPI GetProcessIoCounters(HANDLE h,PIO_COUNTERS info) {
+    return success(NtQueryInformationProcess(h,2,info,sizeof(*info),NULL));
+}
+EXPORT BOOL WINAPI GetProcessHandleCount(HANDLE h,PDWORD count) {
+    return success(NtQueryInformationProcess(h,20,count,sizeof(*count),NULL));
+}
+EXPORT BOOL WINAPI K32GetProcessMemoryInfo(HANDLE h,PPROCESS_MEMORY_COUNTERS out,DWORD n) {
+    if (!out || n<sizeof(*out)) { SetLastError(ERROR_INSUFFICIENT_BUFFER); return FALSE; }
+    SfVmCounters m;
+    if (!success(NtQueryInformationProcess(h,3,&m,sizeof(m),NULL))) return FALSE;
+    DWORD size=n>=sizeof(PROCESS_MEMORY_COUNTERS_EX)?sizeof(PROCESS_MEMORY_COUNTERS_EX):sizeof(*out);
+    *out=(PROCESS_MEMORY_COUNTERS){.cb=size,.PageFaultCount=m.faults,.PeakWorkingSetSize=m.peak_working,
+        .WorkingSetSize=m.working,.PagefileUsage=m.commit,.PeakPagefileUsage=m.peak_commit};
+    if (size>sizeof(*out)) ((PROCESS_MEMORY_COUNTERS_EX *)out)->PrivateUsage=m.private_bytes;
+    return TRUE;
+}
+static BOOL image_name(HANDLE h,DWORD flags,void *out,PDWORD n,BOOL wide) {
+    if (flags) return unsupported();
+    if (!out || !n) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    char path[PATH_CAP];
+    if (!success(NtQueryInformationProcess(h,0x5346,path,sizeof(path),NULL))) return FALSE;
+    DWORD size=copy_text(path,out,*n,wide);
+    if (size>=*n) { SetLastError(ERROR_INSUFFICIENT_BUFFER); return FALSE; }
+    *n=size; return TRUE;
+}
+EXPORT BOOL WINAPI QueryFullProcessImageNameW(HANDLE h,DWORD flags,LPWSTR out,PDWORD n) {
+    return image_name(h,flags,out,n,TRUE);
+}
+EXPORT BOOL WINAPI QueryFullProcessImageNameA(HANDLE h,DWORD flags,LPSTR out,PDWORD n) {
+    return image_name(h,flags,out,n,FALSE);
+}
+EXPORT DWORD WINAPI K32GetModuleFileNameExW(HANDLE h,HMODULE m,LPWSTR out,DWORD n) {
+    if (m) {
+        if (GetProcessId(h)!=GetCurrentProcessId()) { SetLastError(ERROR_ACCESS_DENIED); return 0; }
+        return GetModuleFileNameW(m,out,n);
+    }
+    return QueryFullProcessImageNameW(h,0,out,&n)?n:0;
+}
 EXPORT BOOL WINAPI GetSystemTimes(LPFILETIME idle,LPFILETIME sys,LPFILETIME user) {
-    (void)idle; (void)sys; (void)user; return unsupported();
+    FILETIME times[3];
+    if (!success(SfStats(times,3))) return FALSE;
+    if (idle) *idle=times[0];
+    if (sys) *sys=times[1];
+    if (user) *user=times[2];
+    return TRUE;
 }
 EXPORT HANDLE WINAPI CreateToolhelp32Snapshot(DWORD flags,DWORD pid) {
     (void)pid;
-    if (!(flags&TH32CS_SNAPPROCESS)) { unsupported(); return INVALID_HANDLE_VALUE; }
-    return CreateFileA("Z:/proc/tasks",GENERIC_READ,FILE_SHARE_READ,NULL,OPEN_EXISTING,0,NULL);
+    HANDLE h;
+    return success(SfSnapshot(SF_SNAP_CREATE,flags,&h))?h:INVALID_HANDLE_VALUE;
 }
-EXPORT BOOL WINAPI Process32NextW(HANDLE h,LPPROCESSENTRY32W out) {
-    char line[PATH_CAP+16]; DWORD n=0,used;
-    if (!out || out->dwSize<sizeof(*out)) return unsupported();
-    while (n<sizeof(line)-1 && ReadFile(h,line+n,1,&used,NULL) && used && line[n]!='\n') n++;
-    if (!n) { SetLastError(ERROR_NO_MORE_FILES); return FALSE; }
-    line[n]=0;
-    char *p=line; DWORD id=0;
-    while (*p>='0' && *p<='9') id=id*10+*p++-'0';
-    if (*p==' ') ++p;
-    for (char *q=p;*q;q++) if (*q=='/') p=q+1;
-    *out=(PROCESSENTRY32W){.dwSize=sizeof(*out),.th32ProcessID=id,.cntThreads=1};
-    copy_text(p,out->szExeFile,MAX_PATH,TRUE); return TRUE;
+static BOOL snapshot_entry(HANDLE h,unsigned op,void *entry,const DWORD *size,DWORD expected) {
+    if (!size || *size<expected) { SetLastError(ERROR_BAD_LENGTH); return FALSE; }
+    LONG rc=SfSnapshot(op,(ULONG_PTR)h,entry);
+    if ((DWORD)rc==0x8000001a) { SetLastError(ERROR_NO_MORE_FILES); return FALSE; }
+    return success(rc);
 }
-EXPORT BOOL WINAPI Process32FirstW(HANDLE h,LPPROCESSENTRY32W out) {
-    return SetFilePointer(h,0,NULL,FILE_BEGIN)!=INVALID_SET_FILE_POINTER && Process32NextW(h,out);
+static BOOL process_entry(HANDLE h,unsigned op,void *out,BOOL wide) {
+    SfProcessEntry e;
+    DWORD size=wide?sizeof(PROCESSENTRY32W):sizeof(PROCESSENTRY32);
+    if (!snapshot_entry(h,op,&e,out,size)) return FALSE;
+    if (wide) {
+        PROCESSENTRY32W *p=out;
+        *p=(PROCESSENTRY32W){.dwSize=size,.th32ProcessID=e.pid,.th32ParentProcessID=e.parent,.cntThreads=e.threads,.pcPriClassBase=8};
+        copy_text(e.name,p->szExeFile,MAX_PATH,TRUE);
+    } else {
+        PROCESSENTRY32 *p=out;
+        *p=(PROCESSENTRY32){.dwSize=size,.th32ProcessID=e.pid,.th32ParentProcessID=e.parent,.cntThreads=e.threads,.pcPriClassBase=8};
+        copy_text(e.name,p->szExeFile,MAX_PATH,FALSE);
+    }
+    return TRUE;
 }
+EXPORT BOOL WINAPI Process32FirstW(HANDLE h,LPPROCESSENTRY32W p) { return process_entry(h,SF_PROCESS_FIRST,p,TRUE); }
+EXPORT BOOL WINAPI Process32NextW(HANDLE h,LPPROCESSENTRY32W p) { return process_entry(h,SF_PROCESS_NEXT,p,TRUE); }
+EXPORT BOOL WINAPI Process32First(HANDLE h,LPPROCESSENTRY32 p) { return process_entry(h,SF_PROCESS_FIRST,p,FALSE); }
+EXPORT BOOL WINAPI Process32Next(HANDLE h,LPPROCESSENTRY32 p) { return process_entry(h,SF_PROCESS_NEXT,p,FALSE); }
+static BOOL thread_entry(HANDLE h,unsigned op,LPTHREADENTRY32 p) {
+    SfThreadEntry e;
+    if (!snapshot_entry(h,op,&e,(DWORD *)p,sizeof(*p))) return FALSE;
+    *p=(THREADENTRY32){.dwSize=sizeof(*p),.th32ThreadID=e.tid,.th32OwnerProcessID=e.pid,.tpBasePri=8};
+    return TRUE;
+}
+EXPORT BOOL WINAPI Thread32First(HANDLE h,LPTHREADENTRY32 p) { return thread_entry(h,SF_THREAD_FIRST,p); }
+EXPORT BOOL WINAPI Thread32Next(HANDLE h,LPTHREADENTRY32 p) { return thread_entry(h,SF_THREAD_NEXT,p); }

@@ -136,7 +136,7 @@ EXPORT Handle CreateThread(void *sec,Size size,void *start,void *arg,Dword flags
 EXPORT Dword WaitForSingleObject(Handle thread,Dword ms) {
     int64_t interval = -(int64_t)ms * 10000;
     int rc = NtWaitForSingleObject(thread,0,ms == UINT32_MAX ? NULL : &interval);
-    if (rc < 0) { SetLastError((Dword)rc==0xc0000008?6:87); return UINT32_MAX; }
+    if (rc < 0) { SetLastError((Dword)rc==0xc0000008?6:(Dword)rc==0xc0000022?5:87); return UINT32_MAX; }
     return (Dword)rc;
 }
 EXPORT void Sleep(Dword ms) {

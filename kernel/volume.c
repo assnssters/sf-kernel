@@ -5,13 +5,37 @@
 /* Separate from the boot disk. lwext4's physical I/O buffers must be DMA-able. */
 bool external_root,volume_ready;
 static int noop(struct ext4_blockdev *dev) { (void)dev; return 0; }
+#ifndef __aarch64__
+static DiskPerformance performance={.name={'S','F','e','x','t','4'}};
+void volume_performance(DiskPerformance *out) {
+    *out=performance;
+    out->query_time=arch_time();
+    out->idle_time=out->query_time-out->read_time-out->write_time;
+}
+#endif
+static int transfer_sectors(bool write,u64 lba,void *buf,u32 n) {
+#ifndef __aarch64__
+    u64 start=arch_time();
+#endif
+    if (!data_sector(write,lba,buf,n)) return E_IO;
+#ifndef __aarch64__
+    if (write) {
+        performance.writes++; performance.write_bytes+=(u64)n*512;
+        performance.write_time+=arch_time()-start;
+    } else {
+        performance.reads++; performance.read_bytes+=(u64)n*512;
+        performance.read_time+=arch_time()-start;
+    }
+#endif
+    return 0;
+}
 static int bread(struct ext4_blockdev *dev,void *buf,u64 lba,u32 n) {
     (void)dev;
-    return data_sector(false,lba,buf,n)?0:E_IO;
+    return transfer_sectors(false,lba,buf,n);
 }
 static int bwrite(struct ext4_blockdev *dev,const void *buf,u64 lba,u32 n) {
     (void)dev;
-    return data_sector(true,lba,(void *)buf,n)?0:E_IO;
+    return transfer_sectors(true,lba,(void *)buf,n);
 }
 EXT4_BLOCKDEV_STATIC_INSTANCE(device,512,0,noop,bread,bwrite,noop,NULL,NULL);
 void volume_init(void) {
