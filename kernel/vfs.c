@@ -529,6 +529,10 @@ void object_put(Object *o) {
     if (o->type==FILE_OBJ) for (unsigned i=0;i<COUNT(ranges);i++) if (ranges[i].file==o) ranges[i].file=NULL;
     release_lock(o);
     if (o->type==SOCK_OBJ) socket_free(o->private);
+    if (o->type==MEMFD_OBJ && o->private) {
+        Memfd *file=o->private;
+        memfd_resize(o,0); kfree(file->pages); kfree(file);
+    }
     if (o->type==AFD_OBJ) { object_put(o->completion); kfree(o->private); }
     if (o->type==EPOLL_OBJ || o->type==PORT_OBJ) kfree(o->private);
 #ifndef __aarch64__
@@ -674,6 +678,16 @@ i64 random_bytes(u64 dst,size_t n) {
 }
 #endif
 i64 file_read(int fd, u64 dst, size_t n, u64 *offset) {
+    Object *event=object(fd,COUNTER_OBJ);
+    if (event) {
+        if (n<8) return -E_INVAL;
+        if (!event->pos) return io_wait(event->flags);
+        u64 value=event->id?1:event->pos;
+        if (!copyout(dst,&value,8)) return -E_FAULT;
+        event->pos-=value; return 8;
+    }
+    Object *mem=object(fd,MEMFD_OBJ);
+    if (mem) return memfd_io(mem,dst,n,offset,false);
     Object *sock=object(fd,SOCK_OBJ);
     if (sock) return socket_io(sock,dst,n,false,0,0,0);
     Object *pipe=object(fd,PIPE_OBJ);
@@ -760,6 +774,17 @@ i64 file_copy(int src,u64 off_in,int dst,u64 off_out,size_t len,unsigned flags) 
     return done;
 }
 i64 file_write(int fd, u64 src, size_t n, u64 *offset) {
+    Object *event=object(fd,COUNTER_OBJ);
+    if (event) {
+        u64 value;
+        if (n<8) return -E_INVAL;
+        if (!copyin(&value,src,8)) return -E_FAULT;
+        if (value==UINT64_MAX) return -E_INVAL;
+        if (value>=UINT64_MAX-event->pos) return io_wait(event->flags);
+        event->pos+=value; return 8;
+    }
+    Object *mem=object(fd,MEMFD_OBJ);
+    if (mem) return memfd_io(mem,src,n,offset,true);
     Object *sock=object(fd,SOCK_OBJ);
     if (sock) return socket_io(sock,src,n,true,0,0,0);
     Object *pipe=object(fd,PIPE_OBJ);

@@ -8,10 +8,10 @@
 #define TABLE (USER|3)
 #define ADDR 0x0000fffffffff000ull
 static u64 leaf(u64 page,u64 flags) {
-    return page | USER | ARM_PAGE | (flags&NOACCESS?0:1) | (flags&RW?0:ARM_RO) | (flags&NX?ARM_UXN:0);
+    return page | USER | ARM_PAGE | (flags&SHARED?1ull<<56:0) | (flags&NOACCESS?0:1) | (flags&RW?0:ARM_RO) | (flags&NX?ARM_UXN:0);
 }
 static u64 access_flags(u64 entry) {
-    return (entry&VALID?0:NOACCESS) | (entry&ARM_RO?0:RW) | (entry&ARM_UXN?NX:0);
+    return (entry&VALID?0:NOACCESS) | (entry&ARM_RO?0:RW) | (entry&ARM_UXN?NX:0) | (entry&(1ull<<56)?SHARED:0);
 }
 #else
 #define MAX_PAGES (1024 * 1024 * 1024 / PAGE)
@@ -19,7 +19,7 @@ static u64 access_flags(u64 entry) {
 #define USER 4
 #define TABLE (VALID|USER|RW)
 static u64 leaf(u64 page,u64 flags) { return page|USER|flags|(flags&NOACCESS?0:VALID); }
-static u64 access_flags(u64 entry) { return entry&(RW|NX|NOACCESS); }
+static u64 access_flags(u64 entry) { return entry&(RW|NX|NOACCESS|SHARED); }
 #endif
 static u64 available[MAX_PAGES / 64];
 static u8 references[MAX_PAGES];
@@ -343,7 +343,7 @@ bool vm_protect(Vm *vm, u64 va, size_t n, u64 flags) {
     }
     for (u64 a = FLOOR(va); a < va + n; a += PAGE) {
         u64 *ent = pte(vm, a);
-        *ent = leaf(*ent & ADDR,flags);
+        *ent = leaf(*ent & ADDR,flags|(access_flags(*ent)&SHARED));
         invalidate(vm, a);
     }
     return true;
@@ -385,6 +385,9 @@ static bool copy_table(Vm *dst, u64 page, int level, u64 prefix) {
         u64 va = prefix | ((u64)i << (12 + 9 * (level - 1)));
         if (level > 1) {
             if (!copy_table(dst, table[i] & ADDR, level - 1, va)) return false;
+        } else if (access_flags(table[i])&SHARED) {
+            u64 addr=table[i]&ADDR;
+            if (!vm_map_pages(dst,va,&addr,1,access_flags(table[i]))) return false;
         } else {
             if (!vm_map(dst,va,PAGE,access_flags(table[i]))) return false;
             u64 *entry = pte(dst,va);

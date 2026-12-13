@@ -43,6 +43,7 @@ void unlock(Spinlock *);
 #define STACK_SIZE (512 * 1024ull)
 #define RW 2ull
 #define NOACCESS 0x200ull
+#define SHARED 0x800ull
 #define REQUIRE_EXEC 0x400ull
 #define NX (1ull << 63)
 #ifdef __aarch64__
@@ -175,7 +176,8 @@ typedef struct {
 } Window;
 typedef struct { unsigned ends, head, used; u8 data[8192]; } Pipe;
 enum ObjectKind { FILE_OBJ, THREAD_OBJ, KEY_OBJ, MUTEX_OBJ, WINDOW_OBJ, PIPE_OBJ, SOCK_OBJ, EPOLL_OBJ,
-                  EVENT_OBJ, SEMAPHORE_OBJ, SECTION_OBJ, PORT_OBJ, PROCESS_OBJ, AFD_OBJ };
+                  EVENT_OBJ, SEMAPHORE_OBJ, SECTION_OBJ, PORT_OBJ, PROCESS_OBJ, AFD_OBJ, MEMFD_OBJ, COUNTER_OBJ };
+typedef struct { size_t size; u64 *pages; } Memfd;
 typedef struct Object {
     enum ObjectKind type;
     unsigned refs;
@@ -209,6 +211,9 @@ Object *object(int, enum ObjectKind);
 Object *named_object(const char *,bool);
 int share_object(Object *);
 void object_put(Object *);
+int memfd_create(u64,unsigned);
+int memfd_resize(Object *,size_t);
+i64 memfd_io(Object *,u64,size_t,u64 *,bool);
 void nt_section_free(struct SharedSection *);
 int install(enum ObjectKind, int);
 int open_file(const char *, unsigned, bool);

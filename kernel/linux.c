@@ -59,6 +59,12 @@ static int stat_node(Node *node, u64 dst) {
     return copyout(dst, &st, sizeof(st)) ? 0 : -E_FAULT;
 }
 static int stat_fd(int fd,u64 dst) {
+    Object *mem=object(fd,MEMFD_OBJ);
+    if (mem) {
+        size_t size=((Memfd *)mem->private)->size;
+        struct Stat st={.dev=4,.ino=fd,.nlink=0,.mode=0100600,.blksize=PAGE,.size=size,.blocks=(size+511)/512};
+        return copyout(dst,&st,sizeof(st))?0:-E_FAULT;
+    }
     Object *o=object(fd,FILE_OBJ);
     if (o) return stat_node(o->node,dst);
     Object *pipe=object(fd,PIPE_OBJ),*sock=object(fd,SOCK_OBJ);
@@ -107,8 +113,10 @@ static int statx(int fd,u64 name,unsigned flags,u64 ptr) {
 static i64 seek(int fd, i64 offset, int whence) {
     Object *o = object(fd, FILE_OBJ);
     if (object(fd,PIPE_OBJ) || object(fd,SOCK_OBJ) || (o && o->node->kind==CONSOLE)) return -E_SPIPE;
+    if (!o) o=object(fd,MEMFD_OBJ);
     if (!o) return -E_BADF;
-    u64 base = whence == 1 ? o->pos : whence == 2 ? o->node->size : 0;
+    u64 size=o->type==MEMFD_OBJ?((Memfd *)o->private)->size:o->node->size;
+    u64 base = whence == 1 ? o->pos : whence == 2 ? size : 0;
     if ((unsigned)whence > 2 || (offset < 0 && 0ull - offset > base) || (i64)(base + offset) < 0) return -E_INVAL;
     return o->pos = base + offset;
 }
@@ -154,12 +162,28 @@ static i64 mmap(u64 addr, u64 len, int prot, int flags, int fd, u64 off) {
      * for read-only files, but cannot write shared pages back to disk. */
     bool shared=(flags&15)==1;
     if (!len || len>MAP_LIMIT || off%PAGE || (!shared && (flags&15)!=2)) return -E_INVAL;
-    if (shared && ((prot&2) || (flags&32))) return -E_OPNOTSUPP;
+    Object *mem=(flags&32)?NULL:object(fd,MEMFD_OBJ);
+    if (shared && !mem && ((prot&2) || (flags&32))) return -E_OPNOTSUPP;
     if (!policy_memory(permissions(prot))) return -E_ACCES;
     Vm *vm = current->vm;
     bool fixed = flags & 0x100010;
     if (fixed && (!addr || addr % PAGE)) return -E_INVAL;
     if (!fixed) addr = vm->next;
+    if (mem) {
+        Memfd *file=mem->private;
+        if (off>=file->size || len>ROUND(file->size,PAGE)-off) return -E_INVAL;
+        if (flags&16) vm_unmap(vm,addr,len);
+        u64 *pages=file->pages+off/PAGE;
+        if (shared) {
+            if (!vm_map_pages(vm,addr,pages,ROUND(len,PAGE)/PAGE,permissions(prot)|SHARED)) return -E_NOMEM;
+        } else {
+            if (!vm_map(vm,addr,len,NX)) return -E_NOMEM;
+            for (u64 i=0;i<len;i+=PAGE) vm_put(vm,addr+i,phys(pages[i/PAGE]),PAGE);
+            vm_protect(vm,addr,len,permissions(prot));
+        }
+        if (!fixed) vm->next+=ROUND(len,PAGE);
+        return addr;
+    }
     Object *o = NULL;
     if (!(flags & 32)) {
         o = object(fd, FILE_OBJ);
@@ -279,7 +303,8 @@ static int futex(u64 addr, int op, int val, u64 time) {
 }
 static int duplicate(int src, int dst, int minimum) {
     Files *f = current->files;
-    if (!object(src, FILE_OBJ) && !object(src,PIPE_OBJ) && !object(src,SOCK_OBJ) && !object(src,EPOLL_OBJ)) return -E_BADF;
+    if (!object(src, FILE_OBJ) && !object(src,PIPE_OBJ) && !object(src,SOCK_OBJ) && !object(src,EPOLL_OBJ) &&
+        !object(src,MEMFD_OBJ) && !object(src,COUNTER_OBJ)) return -E_BADF;
     if (dst == -1) {
         if (minimum < 0) return -E_INVAL;
         for (dst = minimum; dst < MAX_FD && f->slot[dst]; ++dst) {}
@@ -298,6 +323,17 @@ static i64 dispatch(Syscall *f) {
     switch (f->rax) {
     case 7: case 23: case 232: case 233: case 270: case 271: case 281: case 291: case 213: return poll_call(f);
     case 41 ... 55: case 288: return socket_call(f);
+    case 319: return memfd_create(a,b);
+    case 284: case 290: {
+        if (f->rax==284) b=0;
+        if (b&~0x80801ull) return -E_INVAL;
+        int fd=install(COUNTER_OBJ,b&1);
+        if (fd<0) return fd;
+        Object *o=object(fd,COUNTER_OBJ);
+        o->pos=(u32)a; o->flags=2|(b&2048);
+        if (b&0x80000) current->files->cloexec|=1u<<fd;
+        return fd;
+    }
     case 0: return file_read(a,b,c,NULL);
     case 1: return file_write(a,b,c,NULL);
     case 2: return openat(-100,a,b,c);
@@ -390,6 +426,9 @@ static i64 dispatch(Syscall *f) {
         Object *o = object(a, FILE_OBJ);
         if (!o) o=object(a,PIPE_OBJ);
         if (!o) o=object(a,SOCK_OBJ);
+        if (!o) o=object(a,MEMFD_OBJ);
+        if (!o) o=object(a,COUNTER_OBJ);
+        if (!o) o=object(a,EPOLL_OBJ);
         if (!o) return -E_BADF;
         u32 bit = 1u << (unsigned)a;
         if (b == 0 || b==1030) {
@@ -420,6 +459,7 @@ static i64 dispatch(Syscall *f) {
     case 76: case 77: case 90: case 91: case 92: case 93: case 94: case 132: case 235:
     case 260: case 268: case 280: {
         int nr=f->rax; char path[PATH_MAX];
+        if (nr==77 && object(a,MEMFD_OBJ)) return memfd_resize(object(a,MEMFD_OBJ),b);
         bool at=nr>=260;
         if (nr==77 || nr==91 || nr==93 || (nr==280 && !b)) {
             Object *o=object(a,FILE_OBJ); if (!o) return -E_BADF;

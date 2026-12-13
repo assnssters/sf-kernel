@@ -82,7 +82,7 @@ with HTTPServer(('127.0.0.1',0),Handler) as server,UDPServer(('127.0.0.1',0),DNS
 out=result.stdout
 Path('build/network.log').write_text(out)
 print(out,end='')
-checks=['[net] DHCP 10.0.2.', 'nameserver 10.0.2.3', '[pass] AF_UNIX', '[pass] UDP', '[pass] TCP',
+checks=['[net] DHCP 10.0.2.', 'nameserver 10.0.2.3', '[pass] AF_UNIX', '[pass] Unix listener', '[pass] UDP', '[pass] TCP',
         'Address: 10.0.2.2', '1 packets received',body]
 missing=[text for text in checks if text not in out]
 if result.returncode or missing or not dns.answered or '[init] status=0 ' not in out:

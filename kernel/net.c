@@ -135,7 +135,8 @@ void net_poll(void) {
 }
 
 typedef struct { u16 family,port; u32 addr; u64 pad; } Addr;
-typedef struct Packet { struct Packet *next; Addr from; size_t len,off; u8 data[]; } Packet;
+typedef struct Rights { unsigned count; Object *files[8]; } Rights;
+typedef struct Packet { struct Packet *next; Addr from; size_t len,off; Rights *rights; u8 data[]; } Packet;
 typedef struct Socket {
     int type,error;
     bool connected,pending,eof,listen,shutdown,recverr;
@@ -146,8 +147,19 @@ typedef struct Socket {
     Packet *head,*tail;
     size_t buffered;
     Addr dst;
+    int pid,peer_pid;
+    unsigned backlog;
+    struct Socket *bound;
+    unsigned namelen;
+    u8 name[108];
 } Socket;
 enum { STREAM=1,DGRAM=2,RAW=3,LOCAL=4 };
+static Socket *local_bindings;
+static void discard_rights(Rights *rights) {
+    if (!rights) return;
+    for (unsigned i=0;i<rights->count;i++) object_put(rights->files[i]);
+    kfree(rights);
+}
 static Addr address(u32 ip,u16 port) { return (Addr){2,lwip_htons(port),ip,0}; }
 static bool enqueue(Socket *s,struct pbuf *p,const void *src,size_t n,Addr from) {
     if (s->buffered+n>131072) return false;
@@ -191,6 +203,9 @@ static err_t accepted(void *arg,struct tcp_pcb *pcb,err_t err) {
 }
 void socket_free(void *ptr) {
     Socket *s=ptr; if (!s) return;
+    if (s->namelen) for (Socket **p=&local_bindings;*p;p=&(*p)->bound) {
+        if (*p==s) { *p=s->bound; break; }
+    }
     if (s->peer) { s->peer->peer=NULL; s->peer->eof=true; }
     while (s->incoming) { Socket *next=s->incoming->next; socket_free(s->incoming); s->incoming=next; }
     if (s->tcp) {
@@ -201,7 +216,10 @@ void socket_free(void *ptr) {
     }
     if (s->udp) udp_remove(s->udp);
     if (s->raw) raw_remove(s->raw);
-    while (s->head) { Packet *next=s->head->next; kfree(s->head); s->head=next; }
+    while (s->head) {
+        Packet *next=s->head->next;
+        discard_rights(s->head->rights); kfree(s->head); s->head=next;
+    }
     kfree(s);
 }
 static int store(Socket *s,int flags) {
@@ -216,6 +234,7 @@ static int store(Socket *s,int flags) {
 static int create_socket(int type,int flags,unsigned protocol) {
     Socket *s=kmalloc(sizeof(*s)); if (!s) return -E_NOMEM;
     s->type=type;
+    s->pid=current->pid;
     if (type==STREAM) {
         struct tcp_pcb *tcp=tcp_new(); if (tcp) attach(s,tcp);
     } else if (type==DGRAM) {
@@ -237,6 +256,7 @@ unsigned socket_events(Object *o) {
     if (s->listen) return s->incoming?1:0;
     unsigned ready=(s->head?1:0)|(s->eof?17:0)|(s->error?12:0);
     if (s->type==STREAM && (!s->connected || !s->tcp || !tcp_sndbuf(s->tcp))) return ready;
+    if (s->type==LOCAL && s->peer && s->peer->buffered>=131072) return ready;
     return ready|(s->shutdown?0:4);
 }
 i64 socket_io(Object *o,u64 buf,size_t n,bool write,int flags,u64 addr,u64 len) {
@@ -253,6 +273,7 @@ i64 socket_io(Object *o,u64 buf,size_t n,bool write,int flags,u64 addr,u64 len) 
         size_t count=MIN(n,p->len-p->off);
         memcpy((void *)buf,p->data+p->off,count);
         if (!(flags&2)) {
+            discard_rights(p->rights); p->rights=NULL;
             p->off+=count; s->buffered-=count;
             if (s->tcp) tcp_recved(s->tcp,count);
             if (p->off==p->len || s->udp || s->raw) {
@@ -266,8 +287,9 @@ i64 socket_io(Object *o,u64 buf,size_t n,bool write,int flags,u64 addr,u64 len) 
     if (s->shutdown) return -32;
     if (s->type==LOCAL) {
         if (!s->peer) return -32;
-        n=MIN(n,65536);
-        if (!enqueue(s->peer,NULL,(void *)buf,n,(Addr){.family=1})) return io_wait(nonblock);
+        n=MIN(MIN(n,65536),131072-s->peer->buffered);
+        if (!n) return io_wait(nonblock);
+        if (!enqueue(s->peer,NULL,(void *)buf,n,(Addr){.family=1})) return -E_NOMEM;
         return n;
     }
     if (s->type==STREAM) {
@@ -286,9 +308,109 @@ i64 socket_io(Object *o,u64 buf,size_t n,bool write,int flags,u64 addr,u64 len) 
     err_t err=s->udp?udp_sendto(s->udp,p,&ip,lwip_ntohs(dst.port)):raw_sendto(s->raw,p,&ip);
     pbuf_free(p); return err?-101:(i64)n;
 }
+/* Linux Unix-domain stream endpoints. Pathnames and abstract addresses have
+ * distinct namespaces. The name is released with the last open listener. */
+static int local_address(Socket *s,u64 addr,u64 length) {
+    if (!addr) return 0;
+    u8 data[110]={1}; u32 size,len=2;
+    if (s) { memcpy(data+2,s->name,s->namelen); len+=s->namelen; }
+    if (!copyin(&size,length,4) || !copyout(addr,data,MIN(size,len)) || !copyout(length,&len,4)) return -E_FAULT;
+    return 0;
+}
+static int local_connect(Socket *s,bool bind,u64 ptr,u64 size) {
+    u8 addr[111]={0};
+    if (size<=2 || size>110) return -E_INVAL;
+    if (!copyin(addr,ptr,size)) return -E_FAULT;
+    if (addr[0]!=1 || addr[1]) return -97;
+    if (s->peer || s->listen || s->eof) return -106;
+    unsigned len=addr[2]?MIN(strlen((char *)addr+2)+1,108):size-2;
+    Socket *listener=local_bindings;
+    while (listener && (listener->namelen!=len || memcmp(listener->name,addr+2,len))) listener=listener->bound;
+    if (bind) {
+        if (s->namelen) return -E_INVAL;
+        if (listener) return -98;
+        memcpy(s->name,addr+2,len); s->namelen=len;
+        s->bound=local_bindings; local_bindings=s; return 0;
+    }
+    if (!listener || !listener->listen) return -111;
+    unsigned n=0; Socket **tail=&listener->incoming;
+    while (*tail) { tail=&(*tail)->next; n++; }
+    if (n>=listener->backlog) return -E_AGAIN;
+    Socket *other=kmalloc(sizeof(*other)); if (!other) return -E_NOMEM;
+    other->type=LOCAL; other->peer=s; s->peer=other;
+    other->pid=s->peer_pid=listener->pid; other->peer_pid=current->pid;
+    *tail=other; return 0;
+}
+typedef struct { u64 name; u32 namelen,pad; u64 iov,count,control,clen; u32 flags,pad2; } Message;
+typedef struct { u64 length; int level,type,fd[8]; } Control;
+static int send_rights(Message *msg,Rights **out) {
+    Control cm;
+    if (msg->clen<20 || msg->clen>sizeof(cm)) return -E_INVAL;
+    if (!copyin(&cm,msg->control,msg->clen)) return -E_FAULT;
+    if (cm.level!=1 || cm.type!=1 || cm.length<20 || cm.length>msg->clen || cm.length%4) return -E_INVAL;
+    Rights *r=kmalloc(sizeof(*r)); if (!r) return -E_NOMEM;
+    for (unsigned i=0;i<(cm.length-16)/4;i++) {
+        /* Do not allow cycles of queued socket references. */
+        Object *o=object(cm.fd[i],MEMFD_OBJ);
+        if (!o) o=object(cm.fd[i],COUNTER_OBJ);
+        if (!o) o=object(cm.fd[i],FILE_OBJ);
+        if (!o) o=object(cm.fd[i],PIPE_OBJ);
+        if (!o) { discard_rights(r); return -E_BADF; }
+        r->files[r->count++]=o; o->refs++;
+    }
+    *out=r; return 0;
+}
+static void receive_rights(Message *msg,Rights *r,bool cloexec) {
+    Control cm={.level=1,.type=1,.length=16};
+    unsigned n=0;
+    if (r) for (;n<r->count && msg->control && cm.length+4<=msg->clen;n++) {
+        int fd=share_object(r->files[n]); if (fd<0) break;
+        if (cloexec) current->files->cloexec|=1u<<fd;
+        cm.fd[n]=fd; cm.length+=4;
+    }
+    msg->flags=r && n<r->count?8:0;
+    msg->clen=n?MIN(msg->clen,ROUND(cm.length,8ull)):0;
+    if (n) copyout(msg->control,&cm,msg->clen);
+}
+static i64 message_io(Object *o,bool write,u64 ptr,int flags) {
+    Message msg; Socket *s=o->private;
+    if (!copyin(&msg,ptr,sizeof(msg)) || msg.count>1024) return -E_FAULT;
+    if (!write && (!vm_check(current->vm,ptr,sizeof(msg),RW) ||
+        (msg.control && !vm_check(current->vm,msg.control,MIN(msg.clen,sizeof(Control)),RW)))) return -E_FAULT;
+    Rights *rights=NULL;
+    if (write && msg.clen) {
+        if (s->type!=LOCAL) return -E_OPNOTSUPP;
+        int rc=send_rights(&msg,&rights); if (rc) return rc;
+    }
+    i64 total=0;
+    for (unsigned i=0;i<msg.count;i++) {
+        u64 v[2];
+        if (!copyin(v,msg.iov+i*16,16)) { if (!total) total=-E_FAULT; break; }
+        if (!v[1]) continue;
+        Packet *p=!write?s->head:NULL;
+        if (p && p->rights && total) break;
+        if (p && !(flags&2)) { rights=p->rights; p->rights=NULL; }
+        i64 rc=socket_io(o,v[0],v[1],write,flags|(total?64:0),msg.name,write?msg.namelen:ptr+8);
+        if (rc<=0 || current->state==IO_WAIT) {
+            if (p && rights) { p->rights=rights; rights=NULL; }
+            if (!total) total=rc;
+            break;
+        }
+        if (write && rights) { s->peer->tail->rights=rights; rights=NULL; }
+        total+=rc;
+        if ((u64)rc<v[1] || s->udp || s->raw || rights || (flags&2)) break;
+    }
+    if (!write && total>=0 && current->state!=IO_WAIT) {
+        receive_rights(&msg,rights,flags&0x40000000);
+        copyout(ptr+offsetof(Message,clen),&msg.clen,12);
+    }
+    discard_rights(rights);
+    return total;
+}
 i64 socket_call(Syscall *f) {
     int nr=f->rax; u64 a=f->rdi,b=f->rsi,c=f->rdx,d=f->r10,e=f->r8,g=f->r9;
     if (nr==41) {
+        if (a==1 && (b&15)==1 && !c) return create_socket(LOCAL,b,0);
         if (a!=2) return -97;
         int type=b&15;
         if (!permitted(NETWORK) || (type==RAW && !permitted(RAW_SOCKET))) return -E_ACCES;
@@ -302,23 +424,27 @@ i64 socket_call(Syscall *f) {
         int pair[2]; pair[0]=create_socket(LOCAL,b,0); if (pair[0]<0) return pair[0];
         pair[1]=create_socket(LOCAL,b,0); if (pair[1]<0) { close_fd(pair[0]); return pair[1]; }
         Socket *left=object(pair[0],SOCK_OBJ)->private,*right=object(pair[1],SOCK_OBJ)->private;
-        left->peer=right; right->peer=left; copyout(d,pair,8); return 0;
+        left->peer=right; right->peer=left; left->peer_pid=right->peer_pid=current->pid;
+        copyout(d,pair,8); return 0;
     }
     Object *o=object(a,SOCK_OBJ); if (!o) return -E_BADF;
     Socket *s=o->private;
     if (nr==44 || nr==45) return socket_io(o,b,c,nr==44,d,e,g);
     if (s->type!=LOCAL && (!permitted(NETWORK) || (s->raw && !permitted(RAW_SOCKET)))) return -E_ACCES;
-    if (nr==46 || nr==47) {
-        struct { u64 name,namelen,iov,count,control,clen,flags; } msg;
-        if (!copyin(&msg,b,sizeof(msg)) || msg.count>1024) return -E_FAULT;
-        i64 total=0;
-        for (unsigned i=0;i<msg.count;i++) {
-            u64 v[2]; if (!copyin(v,msg.iov+i*16,16)) return -E_FAULT;
-            i64 rc=socket_io(o,v[0],v[1],nr==46,c|(total?64:0),msg.name,nr==46?(u32)msg.namelen:b+8);
-            if (rc<0) return total?total:rc;
-            total+=rc; if ((u64)rc<v[1] || s->udp) break;
+    if (nr==46 || nr==47) return message_io(o,nr==46,b,c);
+    if (s->type==LOCAL) {
+        if (nr==42 || nr==49) return local_connect(s,nr==49,b,c);
+        if (nr==50) {
+            if (!s->namelen || s->peer) return -E_INVAL;
+            s->backlog=MIN(b,32)+1; s->listen=true; return 0;
         }
-        return total;
+        if (nr==51 || nr==52) return local_address(nr==51?s:s->peer,b,c);
+        if (nr==55 && b==1 && c==17) {
+            int cred[]={s->peer_pid,0,0}; u32 len;
+            if (!copyin(&len,e,4)) return -E_FAULT;
+            len=MIN(len,sizeof(cred));
+            return copyout(d,cred,len) && copyout(e,&len,4)?0:-E_FAULT;
+        }
     }
     if (nr==48) {
         if (b>2) return -E_INVAL;
@@ -347,7 +473,7 @@ i64 socket_call(Syscall *f) {
             if (b==0 && c==11 && s->udp) val=s->recverr;
             else if (b==0 && c==2 && s->raw) val=s->raw->ttl;
             else if (b==1 && c==4) { val=s->error; s->error=0; }
-            else if (b==1 && c==3) val=s->type;
+            else if (b==1 && c==3) val=s->type==LOCAL?STREAM:s->type;
             else if (b==1 && (c==7 || c==8)) val=32768;
             else if (b==1 && c==9 && s->tcp) val=!!ip_get_option(s->tcp,SOF_KEEPALIVE);
             else return -92;
@@ -378,7 +504,7 @@ i64 socket_call(Syscall *f) {
     if (nr==43 || nr==288) {
         if (!s->listen) return -E_INVAL;
         Socket *conn=s->incoming; if (!conn) return io_wait(o->flags);
-        int rc=put_address(b,c,conn->dst); if (rc) return rc;
+        int rc=s->type==LOCAL?local_address(conn->peer,b,c):put_address(b,c,conn->dst); if (rc) return rc;
         s->incoming=conn->next; conn->next=NULL; return store(conn,nr==288?d:0);
     }
     Addr dst; if (c<sizeof(dst) || !copyin(&dst,b,sizeof(dst))) return -E_FAULT;

@@ -11,6 +11,7 @@ static unsigned ready(int fd) {
     if ((unsigned)fd>=MAX_FD || !current->files->slot[fd]) return 32;
     Object *o=current->files->slot[fd];
     if (o->type==SOCK_OBJ) return socket_events(o);
+    if (o->type==COUNTER_OBJ) return (o->pos?1:0)|(o->pos<UINT64_MAX-1?4:0);
     if (o->type==PIPE_OBJ) {
         Pipe *p=o->pipe;
         if (o->flags&1) return p->ends<2?8:p->used<sizeof(p->data)?4:0;
