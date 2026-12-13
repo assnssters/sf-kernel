@@ -4,9 +4,7 @@
 static u32 first, sectors, blocks, block_size, per_group, inode_size;
 static bool read_block(u32 block, void *out) {
     if (block >= blocks) return false;
-    for (u32 i = 0; i < block_size/512; ++i)
-        if (!read_sector(first + block * (block_size/512) + i, (u8 *)out + i*512)) return false;
-    return true;
+    return read_sectors(first + block * (block_size/512),block_size/512,out);
 }
 void ext2_init(void) {
     u8 buf[512];

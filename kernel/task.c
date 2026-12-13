@@ -343,6 +343,9 @@ static void finish_code(Task *t, int status,u32 code) {
         if (peer->pid==t->pid && peer->state!=UNUSED && peer->state!=ZOMBIE) last=false;
     }
     if (last) unlock_records(t->pid,NULL);
+#ifndef __aarch64__
+    if (last) display_detach(t->pid);
+#endif
     files_release(t->files); t->files = NULL;
     vm_release(t->vm); t->vm = NULL;
     for (int i = 0; i < MAX_TASK; ++i) {

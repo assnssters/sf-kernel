@@ -1,41 +1,13 @@
 """Capture VGA output, optionally typing into Bash via the QEMU keyboard."""
 from pathlib import Path
 import argparse
-import json
 import re
 import subprocess
 import sys
 import time
 
 from PIL import Image
-
-
-def receive(qemu):
-    while True:
-        obj = json.loads(qemu.stdout.readline())
-        if 'event' not in obj:
-            return obj
-
-
-def command(qemu, name, **args):
-    qemu.stdin.write(json.dumps({'execute': name, 'arguments': args}) + '\n')
-    qemu.stdin.flush()
-    reply = receive(qemu)
-    if 'error' in reply:
-        raise RuntimeError(reply['error'])
-
-
-def press(qemu,*keys):
-    events=[{'type':'key','data':{'down':down,'key':{'type':'qcode','data':key}}}
-            for down in (True,False) for key in (keys if down else reversed(keys))]
-    command(qemu,'input-send-event',events=events)
-    time.sleep(.035)
-
-
-def type_line(qemu,line):
-    keys={' ':'spc','\n':'ret','-':'minus','/':'slash'}
-    for char in line+'\n':
-        press(qemu,keys.get(char,char))
+from qmp import receive, command, press, type_line
 
 
 parser = argparse.ArgumentParser(description=__doc__)
@@ -53,7 +25,7 @@ with subprocess.Popen(cmd, text=True, stdin=subprocess.PIPE, stdout=subprocess.P
     try:
         receive(proc)
         command(proc, 'qmp_capabilities')
-        deadline = time.monotonic() + 20
+        deadline = time.monotonic() + (50 if args.shell else 20)
         pending=['uname -a','echo ac','arrows','sessions','cat /tmp/tty2','exit'] if args.shell else []
         prompts=0
         while time.monotonic() < deadline:

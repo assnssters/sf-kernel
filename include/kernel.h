@@ -2,6 +2,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include "screen.h"
 
 typedef uint8_t u8;
 typedef uint16_t u16;
@@ -173,6 +174,8 @@ typedef struct {
     unsigned x,y,w,h;
     bool visible;
     char title[96], message[256];
+    unsigned tty,serial,first,queued;
+    SfMessage messages[16];
 } Window;
 typedef struct { unsigned ends, head, used; u8 data[8192]; } Pipe;
 enum ObjectKind { FILE_OBJ, THREAD_OBJ, KEY_OBJ, MUTEX_OBJ, WINDOW_OBJ, PIPE_OBJ, SOCK_OBJ, EPOLL_OBJ,
@@ -201,6 +204,7 @@ int vfs_change(enum Mutation,const char *,const char *,u64,u64);
 Node *vfs_child(const Node *, unsigned);
 int vfs_item(const Node *,u64 *,char *,u64 *,u8 *);
 bool read_sector(u32, void *);
+bool read_sectors(u32, unsigned, void *);
 void ext2_init(void);
 bool ext2_read_file(const char *, void **, size_t *, bool);
 void fat32_init(void);
@@ -243,6 +247,11 @@ i64 tty_read(Object *,u64,size_t);
 void tty_putc(unsigned,char);
 void video_char(unsigned,char);
 void video_switch(unsigned);
+int display_ioctl(unsigned,unsigned,u64);
+void display_detach(int);
+bool display_input(unsigned,SfInput);
+bool display_active(unsigned);
+void mouse_enable(void);
 i64 random_bytes(u64,size_t);
 int process_list(char *,size_t);
 void signal_group(int,unsigned);

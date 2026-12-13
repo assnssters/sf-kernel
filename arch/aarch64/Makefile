@@ -16,7 +16,7 @@ $(ARMDIR)/$(EXT)/src/%.o: ARMFLAGS += $(EXTFLAGS)
 $(ARMDIR)/kernel/net.o: ARMFLAGS += $(IPFLAGS)
 $(ARMDIR)/$(IP)/%.o: ARMFLAGS += $(IPFLAGS)
 $(ARMDIR)/third_party/%.o: ARMFLAGS += -w -Os
-$(ARMDIR)/%.o: %.c include/kernel.h $(wildcard arch/aarch64/*.h) include/lwipopts.h include/nt_files.h arch/aarch64/Makefile
+$(ARMDIR)/%.o: %.c include/kernel.h include/screen.h $(wildcard arch/aarch64/*.h) include/lwipopts.h include/nt_files.h arch/aarch64/Makefile
 	@mkdir -p $(@D)
 	$(ARMCC) $(ARMFLAGS) -c $< -o $@
 $(ARMDIR)/entry.o: arch/aarch64/entry.S

@@ -786,6 +786,7 @@ static u32 window_service(u32 nr, u64 *a) {
     if (nr == NtUserCreateWindowEx) {
         Window *win = kmalloc(sizeof(*win));
         if (!win) return 0;
+        win->tty=current->tty;
         if (!userstr(win->title,sizeof(win->title),a[0]) || !copyin(&win->x,a[1],4*sizeof(u32))) {
             kfree(win); return 0;
         }
@@ -798,6 +799,12 @@ static u32 window_service(u32 nr, u64 *a) {
     Object *o = object(fd,WINDOW_OBJ);
     if (!o) return 0;
     Window *win = o->window;
+    if (nr==SfWindowMessage) {
+        if (!win->queued) return display_active(win->tty)?0:UINT32_MAX;
+        if (!copyout(a[1],&win->messages[win->first],sizeof(SfMessage))) return 0;
+        if (a[2]) { win->first=(win->first+1)%COUNT(win->messages); win->queued--; }
+        return 1;
+    }
     if (nr == NtUserDestroyWindow) return close_fd(fd) == 0;
     if (nr == NtUserShowWindow) return paint_window(win,(u32)a[1] != 0);
     unsigned n = (u32)a[2];
@@ -930,7 +937,7 @@ static u32 dispatch(u32 nr, u64 *a) {
         task_exit(a[1],nr == NtTerminateProcess); return SUCCESS;
     case NtOpenKey: case NtCreateKey: return key_open(a,nr == NtCreateKey);
     case NtSetValueKey: case NtQueryValueKey: return key_value(a,nr == NtSetValueKey);
-    case NtUserCreateWindowEx: case NtUserShowWindow: case NtUserDrawText: case NtUserDestroyWindow:
+    case NtUserCreateWindowEx: case NtUserShowWindow: case NtUserDrawText: case NtUserDestroyWindow: case SfWindowMessage:
         return window_service(nr,a);
     case NtUserMessageBox: {
         char title[96], message[256];

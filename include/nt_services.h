@@ -65,4 +65,5 @@
     X(NtUserCreateWindowEx, 0x1002) \
     X(NtUserShowWindow, 0x1003) \
     X(NtUserDrawText, 0x1004) \
-    X(NtUserDestroyWindow, 0x1005)
+    X(NtUserDestroyWindow, 0x1005) \
+    X(SfWindowMessage, 0x1006)

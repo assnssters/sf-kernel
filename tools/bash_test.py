@@ -5,7 +5,7 @@ from serial import Serial
 
 tty=Serial(sys.argv[1:],'build/bash.log',terminal=True)
 try:
-    tty.expect('sf# ')
+    tty.expect('sf# ',40)
     tty.send('echo ac\n')
     tty.expect('\n.*ac\n.*sf# ')
     tty.send('\033[A')

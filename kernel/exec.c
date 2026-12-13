@@ -147,6 +147,9 @@ static int load_image(const char *path, const Args *args,int depth) {
     }
     for (int i = 0; i < MAX_FD; ++i)
         if (current->files->cloexec & (1u << i)) close_fd(i);
+#ifndef __aarch64__
+    display_detach(current->pid);
+#endif
     vm_release(current->vm);
     current->vm = img.vm;
 #ifdef __aarch64__

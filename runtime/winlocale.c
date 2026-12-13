@@ -48,6 +48,11 @@ EXPORT BOOL WINAPI EnumSystemLocalesW(LOCALE_ENUMPROCW fn,DWORD flags) {
     fn(en); return TRUE;
 }
 static int wlen(LPCWSTR s) { int n=0; while (s[n]) n++; return n; }
+EXPORT int WINAPI lstrlenA(LPCSTR s) {
+    int n=0;
+    if (s) while (s[n]) n++;
+    return n;
+}
 EXPORT int WINAPI lstrlenW(LPCWSTR s) { return s?wlen(s):0; }
 EXPORT LPWSTR WINAPI lstrcpyW(LPWSTR out,LPCWSTR in) {
     if (!out || !in) return NULL;

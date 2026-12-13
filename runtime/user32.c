@@ -1,5 +1,6 @@
 #define _USER32_
 #include <windows.h>
+#include "screen.h"
 
 #define EXPORT __declspec(dllexport)
 __declspec(dllimport) int NtUserMessageBox(const char *, const char *);
@@ -7,8 +8,23 @@ __declspec(dllimport) HWND NtUserCreateWindowEx(const char *, const int *);
 __declspec(dllimport) int NtUserShowWindow(HWND, int);
 __declspec(dllimport) int NtUserDrawText(HDC, const char *, int);
 __declspec(dllimport) int NtUserDestroyWindow(HWND);
+__declspec(dllimport) int SfWindowMessage(HWND,SfMessage *,int);
 static int display(const char *title, const char *text) {
-    return NtUserMessageBox(title,text);
+    int result=NtUserMessageBox(title,text);
+    if (result!=-1) return result;
+    int bounds[]={-1,-1,380,168};
+    HWND h=NtUserCreateWindowEx(title,bounds);
+    if (!h) return 0;
+    NtUserShowWindow(h,SW_SHOW);
+    NtUserDrawText((HDC)h,text,lstrlenA(text));
+    for (;;) {
+        SfMessage m;
+        int rc=SfWindowMessage(h,&m,1);
+        if (rc<0 || (rc && (m.msg==WM_CLOSE || m.msg==WM_LBUTTONUP ||
+            (m.msg==WM_KEYDOWN && (m.key==VK_RETURN || m.key==VK_ESCAPE))))) break;
+        Sleep(10);
+    }
+    NtUserDestroyWindow(h); return IDOK;
 }
 /* Absolute dispatch pointer also exercises DIR64 when rebased. */
 static int (*volatile message_box)(const char *,const char *) = display;
@@ -111,6 +127,77 @@ EXPORT BOOL WINAPI DestroyWindow(HWND handle) {
     win->proc(handle,WM_DESTROY,0,0);
     win->handle = NULL;
     return NtUserDestroyWindow(handle);
+}
+static MSG posted[32];
+static unsigned count;
+EXPORT BOOL WINAPI PostMessageA(HWND h,UINT msg,WPARAM w,LPARAM l) {
+    if ((h && !find_window(h)) || count>=32) return FALSE;
+    posted[count++]=(MSG){.hwnd=h,.message=msg,.wParam=w,.lParam=l,.time=GetTickCount()};
+    return TRUE;
+}
+EXPORT BOOL WINAPI PostMessageW(HWND h,UINT msg,WPARAM w,LPARAM l) { return PostMessageA(h,msg,w,l); }
+EXPORT void WINAPI PostQuitMessage(int code) { PostMessageA(NULL,WM_QUIT,code,0); }
+EXPORT BOOL WINAPI PeekMessageA(MSG *out,HWND h,UINT low,UINT high,UINT flags) {
+    if (!out) return FALSE;
+    for (int i=0;i<8 && count<32;i++) {
+        Window *win=windows+i;
+        if (!win->handle || !win->visible || (h && h!=win->handle)) continue;
+        SfMessage m;
+        int rc=SfWindowMessage(win->handle,&m,1);
+        if (rc==1) PostMessageA(win->handle,m.msg,m.key,m.param);
+    }
+    for (unsigned i=0;i<count;i++) {
+        MSG m=posted[i];
+        if (m.message!=WM_QUIT && ((h && h!=m.hwnd) || ((low || high) && (m.message<low || m.message>high)))) continue;
+        *out=m;
+        if (flags&PM_REMOVE) {
+            count--;
+            for (unsigned j=i;j<count;j++) posted[j]=posted[j+1];
+        }
+        return TRUE;
+    }
+    return FALSE;
+}
+EXPORT BOOL WINAPI PeekMessageW(MSG *out,HWND h,UINT low,UINT high,UINT flags) { return PeekMessageA(out,h,low,high,flags); }
+EXPORT BOOL WINAPI GetMessageA(MSG *out,HWND h,UINT low,UINT high) {
+    if (!out || (h && !find_window(h))) return -1;
+    while (!PeekMessageA(out,h,low,high,PM_REMOVE)) Sleep(10);
+    return out->message!=WM_QUIT;
+}
+EXPORT BOOL WINAPI GetMessageW(MSG *out,HWND h,UINT low,UINT high) { return GetMessageA(out,h,low,high); }
+EXPORT LRESULT WINAPI SendMessageA(HWND h,UINT msg,WPARAM w,LPARAM l) {
+    Window *win=find_window(h);
+    return win?win->proc(h,msg,w,l):0;
+}
+EXPORT LRESULT WINAPI SendMessageW(HWND h,UINT msg,WPARAM w,LPARAM l) { return SendMessageA(h,msg,w,l); }
+EXPORT LRESULT WINAPI DispatchMessageA(const MSG *m) { return m?SendMessageA(m->hwnd,m->message,m->wParam,m->lParam):0; }
+EXPORT LRESULT WINAPI DispatchMessageW(const MSG *m) { return DispatchMessageA(m); }
+EXPORT BOOL WINAPI TranslateMessage(const MSG *m) {
+    if (!m || (m->message!=WM_KEYDOWN && m->message!=WM_KEYUP)) return FALSE;
+    if (m->message==WM_KEYDOWN) {
+        UINT k=m->wParam;
+        if (k>=65 && k<=90 && !(m->lParam&(1<<25))) k+=32;
+        if (k>=32 && k<127) PostMessageA(m->hwnd,WM_CHAR,k,m->lParam);
+    }
+    return TRUE;
+}
+EXPORT BOOL WINAPI GetClientRect(HWND h,RECT *rect) {
+    Window *win=find_window(h); if (!win || !rect) return FALSE;
+    *rect=win->client; return TRUE;
+}
+EXPORT BOOL WINAPI InvalidateRect(HWND h,const RECT *rect,BOOL erase) {
+    (void)rect; (void)erase; return PostMessageA(h,WM_PAINT,0,0);
+}
+EXPORT int WINAPI DrawTextW(HDC dc,LPCWSTR text,int n,LPRECT rect,UINT format) {
+    char utf8[256];
+    int size=WideCharToMultiByte(CP_UTF8,0,text,n,utf8,sizeof(utf8),NULL,NULL);
+    return size?DrawTextA(dc,utf8,n<0?size-1:size,rect,format):0;
+}
+EXPORT int WINAPI MessageBoxW(HWND owner,LPCWSTR text,LPCWSTR title,UINT flags) {
+    char t[96]="Message",s[256]={0};
+    if (title && !WideCharToMultiByte(CP_UTF8,0,title,-1,t,sizeof(t),NULL,NULL)) return 0;
+    if (text && !WideCharToMultiByte(CP_UTF8,0,text,-1,s,sizeof(s),NULL,NULL)) return 0;
+    return MessageBoxA(owner,s,t,flags);
 }
 EXPORT LRESULT WINAPI DefWindowProcA(HWND handle, UINT msg, WPARAM w, LPARAM l) {
     (void)w; (void)l;

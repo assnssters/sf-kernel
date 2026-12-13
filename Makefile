@@ -104,7 +104,7 @@ shell-screenshot: build/shell.img
 test-storage: build/sfsh.img
 	python3 tools/storage.py $(QEMU) -display none
 shell-gui: build/shell.img
-	$(MACHINE) $(CONSOLE)
+	python3 tools/run.py $(QEMU)
 shell: build/shell.img
 	python3 tools/run.py $(QEMU) -display none
 test-shell: build/sfsh.img
@@ -136,7 +136,7 @@ build/$(EXT)/src/%.o: $(EXT)/src/%.c Makefile
 	@mkdir -p $(@D)
 	$(KCC) $(KFLAGS) $(EXTFLAGS) -Os -w -c $< -o $@
 build/kernel/volume.o: KFLAGS += $(EXTFLAGS)
-build/%.o: %.c include/kernel.h arch/x86_64/io.h include/nt_services.h arch/x86_64/virtio.h
+build/%.o: %.c include/kernel.h include/screen.h arch/x86_64/io.h include/nt_services.h arch/x86_64/virtio.h
 	@mkdir -p $(@D)
 	$(KCC) $(KFLAGS) -c $< -o $@
 build/kernel/pe.o: include/pe_start.h
@@ -300,8 +300,8 @@ $(SYS)/ntdll.dll build/libntdll.a &: runtime/ntdll.S runtime/loader.c runtime/un
 WIN_TIME := $(addprefix build/win/math/,__secs_to_tm.o __tm_to_secs.o __year_to_secs.o __month_to_secs.o)
 $(SYS)/kernel32.dll: runtime/kernel32.c runtime/kernel32.def runtime/winbase.c runtime/winfile.c runtime/winsys.c runtime/winsync.c runtime/winheap.c runtime/winprocess.c runtime/winlocale.c runtime/winextra.c runtime/win.h include/nt_files.h include/pe_start.h build/libntdll.a $(WIN_TIME)
 	$(WINCC) $(WINFLAGS) -shared -Wl,-e,0,--image-base,0x190000000 $(filter %.c %.def %.o %.a,$^) -o $@
-$(SYS)/user32.dll: runtime/user32.c build/libntdll.a
-	$(WINCC) $(WINFLAGS) -shared -Wl,-e,0,--image-base,0x1a0000000 $^ -o $@ -lkernel32
+$(SYS)/user32.dll: runtime/user32.c build/libntdll.a include/screen.h
+	$(WINCC) $(WINFLAGS) -shared -Wl,-e,0,--image-base,0x1a0000000 $(filter %.c %.a,$^) -o $@ -lkernel32
 $(SYS)/advapi32.dll: runtime/advapi32.c runtime/services.c build/libntdll.a
 	$(WINCC) $(WINFLAGS) -shared -Wl,-e,0,--image-base,0x1d0000000 $^ -o $@ -lkernel32
 $(SYS)/shell32.dll: runtime/shell32.c third_party/wine/argv.c runtime/shell32.def
@@ -332,3 +332,4 @@ build/initramfs: $(ROOT) tools/pack.py
 	python3 tools/pack.py build/root $@
 
 include arch/aarch64/Makefile
+include user/screen/Makefile

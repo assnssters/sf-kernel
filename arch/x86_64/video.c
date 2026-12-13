@@ -2,6 +2,27 @@
 
 static volatile u32 *pixels;
 static unsigned width, height, stride;
+static struct {
+    int pid;
+    unsigned tty,head,used;
+    SfInput queue[128];
+    Window *windows[SF_WIN_COUNT];
+} display;
+static unsigned serial;
+bool display_active(unsigned tty) { return display.pid && display.tty==tty; }
+bool display_input(unsigned tty,SfInput event) {
+    if (!display_active(tty)) return false;
+    if (display.used<COUNT(display.queue)) {
+        display.queue[(display.head+display.used)%COUNT(display.queue)]=event;
+        display.used++;
+    }
+    return true;
+}
+static void dispi(u16 reg,u16 value) { outw(0x1ce,reg); outw(0x1cf,value); }
+static void mode(unsigned w,unsigned h) {
+    dispi(4,0); dispi(1,w); dispi(2,h); dispi(3,32); dispi(4,0x41);
+    width=stride=w; height=h;
+}
 
 void video_init(void) {
     u8 *info = phys(0x6000);
@@ -38,13 +59,18 @@ typedef struct {
 } Console;
 static Console screens[TTY_COUNT],*shown=screens;
 static void cell(Console *s,unsigned x,unsigned y) {
-    if (s!=shown) return;
+    if (s!=shown || display_active(s-screens)) return;
     rect(x*8,y*16,8,16,0x16253b);
     text(x*8,y*16,&s->cells[y][x],1,0xf1f5f9);
 }
 void video_switch(unsigned index) {
     shown=screens+index;
     if (!pixels || width<COLS*8 || height<ROWS*16) return;
+    if (display_active(index)) {
+        if (width!=SF_WIDTH) mode(SF_WIDTH,SF_HEIGHT);
+        display_input(index,(SfInput){.type=SF_REPAINT}); return;
+    }
+    if (width==SF_WIDTH) mode(640,480);
     rect(0,0,width,height,0x16253b);
     for (unsigned y=0;y<ROWS;y++) for (unsigned x=0;x<COLS;x++)
         if (shown->cells[y][x]) cell(shown,x,y);
@@ -107,12 +133,81 @@ void video_char(unsigned index,char c) {
     if (s->y>=ROWS) {
         for (unsigned i=1;i<ROWS;i++) memcpy(s->cells[i-1],s->cells[i],COLS);
         memset(s->cells[--s->y],0,COLS);
-        if (s==shown) video_switch(index);
+        if (s==shown && !display_active(index)) video_switch(index);
     }
-    if (s==shown) rect(s->x*8,s->y*16+14,8,2,0xffffff);
+    if (s==shown && !display_active(index)) rect(s->x*8,s->y*16+14,8,2,0xffffff);
+}
+void display_detach(int pid) {
+    if (display.pid!=pid) return;
+    unsigned tty=display.tty;
+    for (unsigned i=0;i<SF_WIN_COUNT;i++) {
+        Window *w=display.windows[i];
+        if (w) { w->visible=false; w->serial=0; }
+    }
+    memset(&display,0,sizeof(display));
+    if (shown==screens+tty) video_switch(tty);
+}
+int display_ioctl(unsigned tty,unsigned op,u64 arg) {
+    if (op==SF_DISPLAY_OPEN) {
+        if (display.pid || shown!=screens+tty) return -E_BUSY;
+        outw(0x1ce,0);
+        u16 id=inw(0x1cf);
+        if (!pixels || id<0xb0c0 || id>0xb0c6) return -E_OPNOTSUPP;
+        display.pid=current->pid; display.tty=tty;
+        mode(SF_WIDTH,SF_HEIGHT);
+        mouse_enable(); return 0;
+    }
+    if (!display_active(tty) || display.pid!=current->pid) return -E_ACCES;
+    switch (op) {
+    case SF_DISPLAY_FLIP:
+        if (shown!=screens+tty) return 0;
+        if (!vm_check(current->vm,arg,SF_WIDTH*SF_HEIGHT*4,0)) return -E_FAULT;
+        for (unsigned i=0;i<SF_WIDTH*SF_HEIGHT;i++) pixels[i]=((u32 *)arg)[i];
+        return 0;
+    case SF_DISPLAY_INPUT:
+        if (!display.used) return 0;
+        if (!copyout(arg,&display.queue[display.head],sizeof(SfInput))) return -E_FAULT;
+        display.head=(display.head+1)%COUNT(display.queue); display.used--; return 1;
+    case SF_DISPLAY_LIST: {
+        unsigned n=0;
+        for (unsigned i=0;i<SF_WIN_COUNT;i++) {
+            Window *w=display.windows[i]; if (!w) continue;
+            SfWindow out={.id=w->serial,.x=w->x,.y=w->y,.w=w->w,.h=w->h};
+            strcopy(out.title,sizeof(out.title),w->title); strcopy(out.text,sizeof(out.text),w->message);
+            if (!copyout(arg+n*sizeof(out),&out,sizeof(out))) return -E_FAULT;
+            n++;
+        }
+        return n;
+    }
+    case SF_DISPLAY_SEND: {
+        SfMessage event;
+        if (!copyin(&event,arg,sizeof(event))) return -E_FAULT;
+        for (unsigned i=0;i<SF_WIN_COUNT;i++) {
+            Window *w=display.windows[i]; if (!w || event.id!=w->serial) continue;
+            if (w->queued==COUNT(w->messages)) return -E_AGAIN;
+            w->messages[(w->first+w->queued++)%COUNT(w->messages)]=event;
+            return 0;
+        }
+        return -E_NOENT;
+    }
+    case SF_DISPLAY_CLOSE: display_detach(current->pid); return 0;
+    default: return -E_INVAL;
+    }
 }
 bool paint_window(Window *win, bool visible) {
     if (!pixels) return false;
+    if (display_active(win->tty)) {
+        Window **slot=NULL;
+        for (unsigned i=0;i<SF_WIN_COUNT;i++) {
+            if (display.windows[i]==win) { slot=&display.windows[i]; break; }
+            if (!display.windows[i] && !slot) slot=&display.windows[i];
+        }
+        if (!slot) return false;
+        if (visible && !win->serial) win->serial=++serial;
+        *slot=visible?win:NULL; win->visible=visible;
+        display_input(win->tty,(SfInput){.type=SF_WINDOWS}); return true;
+    }
+    if (shown!=screens+win->tty) { win->visible=visible; return true; }
     unsigned w = win->w, h = win->h;
     if (w < 160 || w > width-6) w = 400;
     if (h < 120 || h > height-6) h = 160;
@@ -131,7 +226,8 @@ bool paint_window(Window *win, bool visible) {
     return pixels[y*stride+x] == 0x246452;
 }
 int show_window(const char *title, const char *message) {
-    Window win = {.x=UINT32_MAX,.y=UINT32_MAX};
+    if (display_active(current->tty)) return -1;
+    Window win = {.x=UINT32_MAX,.y=UINT32_MAX,.tty=current->tty};
     return strcopy(win.title,sizeof(win.title),title) && strcopy(win.message,sizeof(win.message),message) &&
            paint_window(&win,true);
 }

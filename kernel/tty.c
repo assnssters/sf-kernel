@@ -83,6 +83,29 @@ void tty_poll(void) {
     for (unsigned i=0;i<128 && !(MMIO(0x09000018)&16);i++) input(0,MMIO(0x09000000));
 }
 #else
+/* i8042 auxiliary port, standard three-byte PS/2 mouse packets. */
+static bool controller_ready(void) {
+    for (unsigned n=0;n<10000;n++) if (!(inb(0x64)&2)) return true;
+    return false;
+}
+void mouse_enable(void) {
+    if (!controller_ready()) return;
+    outb(0x64,0xa8);
+    if (!controller_ready()) return;
+    outb(0x64,0xd4);
+    if (!controller_ready()) return;
+    outb(0x60,0xf4);
+}
+static void mouse_byte(u8 byte) {
+    static u8 bytes[3],count;
+    if (!count && (byte==0xfa || !(byte&8))) return;
+    bytes[count++]=byte;
+    if (count<3) return;
+    count=0;
+    if (bytes[0]&0xc0) return;
+    int dx=bytes[1]-(bytes[0]&16?256:0),dy=bytes[2]-(bytes[0]&32?256:0);
+    display_input(active,(SfInput){SF_MOUSE,bytes[0]&7,dx,-dy,0});
+}
 static void key(u8 code) {
     static bool shift,ctrl,alt,extended;
     static const char plain[]="\0\0331234567890-=\b\tqwertyuiop[]\n\0asdfghjkl;'`\0\\zxcvbnm,./\0*\0 ";
@@ -93,11 +116,13 @@ static void key(u8 code) {
     if (!ext && (k==42 || k==54)) { shift=code<128; return; }
     if (k==29) { ctrl=code<128; return; }
     if (k==56) { alt=code<128; return; }
-    if (code>=128) return;
-    if (ctrl && alt && k>=59 && k<59+TTY_COUNT) {
+    if (code<128 && ctrl && alt && k>=59 && k<59+TTY_COUNT) {
         ctrl=alt=false;
         activate(k-59); return;
     }
+    int ascii=!ext && k<sizeof(plain)-1?(shift?upper[k]:plain[k]):0;
+    if (display_input(active,(SfInput){SF_KEY,k+(ext?128:0),ascii,code<128,shift|ctrl<<1|alt<<2})) return;
+    if (code>=128) return;
     if (ext) {
         static const char *seq[84]={[71]="1~",[72]="A",[73]="5~",[75]="D",[77]="C",
                                     [79]="4~",[80]="B",[81]="6~",[82]="2~",[83]="3~"};
@@ -113,13 +138,23 @@ static void key(u8 code) {
 }
 void tty_poll(void) {
     for (unsigned i=0;i<128 && (inb(0x3fd)&1);i++) input(0,inb(0x3f8));
-    while (inb(0x64)&1) key(inb(0x60));
+    for (unsigned i=0;i<256;i++) {
+        u8 status=inb(0x64); if (!(status&1)) break;
+        u8 data=inb(0x60);
+        if (status&32) mouse_byte(data); else key(data);
+    }
 }
 #endif
 int tty_ioctl(int fd,unsigned request,u64 ptr) {
     Object *o=object(fd,FILE_OBJ);
     if (!o || o->node->kind!=CONSOLE) return -E_NOTTY;
     Terminal *t=terminal(o->tty);
+#ifndef __aarch64__
+    if (request>=SF_DISPLAY_OPEN && request<=SF_DISPLAY_CLOSE) {
+        if (current->tty!=o->tty || (request==SF_DISPLAY_OPEN && t->foreground!=current->pgid)) return -E_ACCES;
+        return display_ioctl(o->tty,request,ptr);
+    }
+#endif
     u16 size[]={30,80,640,480};
     size_t len=request>0xffff?sizeof(Termios):offsetof(Termios,ispeed);
     switch (request) {

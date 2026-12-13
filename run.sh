@@ -4,12 +4,15 @@ set -eu
 start=$PWD
 cd "$(dirname "$0")"
 memory=128M
+display='-display none'
 runner=tools/run.py
 root=
 status=
 stage=
+if [ "${SF_GUI:-0}" = 1 ]; then display=; fi
 case "${1:-shell}" in
     shell) image=build/shell.img; set -- -nic none ;;
+    gui) image=build/shell.img; display=; set -- -nic none ;;
     test)  image=build/sf.img; runner=tools/test.py; set -- -nic none ;;
     sfos|exe)
         image=build/sfos/boot.img
@@ -39,6 +42,7 @@ case "${1:-shell}" in
                 set -- --exe "$@"
             else
                 seed=${2:-"$seed"}
+                if [ -f build/screen/sfscreen ]; then export SF_DESKTOP=1; fi
                 set -- --cmd '/.sfinit sfos'
             fi
             python3 tools/pack.py build/root "$stage/apps.cpio" --external --win-base "$start" --options sf.quiet=1 "$@"
@@ -60,7 +64,7 @@ case "${1:-shell}" in
         fi
         set -- -netdev "user,id=net0$forward" -device virtio-net-pci,netdev=net0,disable-modern=on \
             -drive "if=none,id=root,format=raw,file=$root" -device virtio-blk-pci,drive=root,disable-modern=on ;;
-    *) echo 'Usage: ./run.sh [shell|test|sfos [sfos.ext4|sfos.ext4.gz]|exe file.exe [args...]]' >&2; exit 2 ;;
+    *) echo 'Usage: ./run.sh [shell|gui|test|sfos [sfos.ext4|sfos.ext4.gz]|exe file.exe [args...]]' >&2; exit 2 ;;
 esac
 if [ ! -r "$image" ]; then
     echo "Missing $image. Run: make $image" >&2
@@ -76,6 +80,6 @@ fi
 set -- python3 "$runner" $status qemu-system-x86_64 -accel tcg -cpu max -machine pc -m "$memory" -smp 1 \
     -drive "format=raw,file=$image,if=ide,index=0,snapshot=on" -boot c \
     -no-reboot -monitor none "$@" -device isa-debug-exit,iobase=0xf4,iosize=4 \
-    -chardev stdio,id=console,signal=off -serial chardev:console -display none
+    -chardev stdio,id=console,signal=off -serial chardev:console $display
 if [ -z "$stage" ]; then exec "$@"; fi
 "$@"
