@@ -161,6 +161,9 @@ test-interop: sfrun $(DISK_INPUTS)
 	python3 tools/interop.py
 test-net: build/nettest $(DISK_INPUTS)
 	python3 tools/nettest.py
+.PHONY: test-tls
+test-tls: build/busybox $(DISK_INPUTS) $(WINLIBS) build/sfinit
+	python3 tools/tls_test.py
 build/nettest: tests/network.c
 	@mkdir -p $(@D)
 	musl-gcc $(ELFFLAGS) $< -o $@

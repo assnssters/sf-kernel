@@ -4,6 +4,7 @@ static Node *nodes;
 #define NODE_COUNT 2048
 static unsigned count;
 static Node *add(const char *,enum NodeKind,const void *,size_t);
+static Node *ca_bundle;
 void set_dns(const char *dns) {
     Node *n=lookup("/etc/resolv.conf",false);
     if (!n) n=add("/etc/resolv.conf",REGULAR,NULL,0);
@@ -140,6 +141,17 @@ void vfs_init(void) {
         unpack(archive,length);
         if (volume_ready) CHECK(lookup("/vol",false));
     }
+    Node *bundle=lookup("/.sfca",false);
+    if (bundle && !bundle->disk && !lookup("/etc/ssl/certs/ca-certificates.crt",false) &&
+        !lookup("/etc/ssl/cert.pem",false)) {
+        const char *parents[]={"/etc","/etc/ssl","/etc/ssl/certs"};
+        for (unsigned i=0;i<COUNT(parents);i++) if (!lookup(parents[i],false)) {
+            if (external_root) volume_change(MKDIR,parents[i],NULL,0755,0);
+            else add(parents[i],DIRECTORY,NULL,0);
+        }
+        ca_bundle=bundle;
+        logstr("[tls] public CA fallback available\n");
+    }
     const char *dirs[] = {"/dev", "/proc", "/proc/self", "/sys", "/sys/kernel", "/tmp", "/disk", "/fat", "/mnt"};
     for (size_t i = 0; i < COUNT(dirs); i++) add(dirs[i], DIRECTORY, NULL, 0);
     mounts[0]=lookup("/tmp",false);
@@ -200,6 +212,11 @@ Node *lookup(const char *path, bool fold) {
     for (unsigned i = 0; i < count; i++)
         if (nodes[i].tmpfs==mount && (fold ? iequal(nodes[i].path, path) : equal(nodes[i].path, path))) return &nodes[i];
     if (mount) return NULL;
+    if (ca_bundle && (equal(path,"/etc/ssl/certs/ca-certificates.crt") || equal(path,"/etc/ssl/cert.pem"))) {
+        Node check={0};
+        strcopy(check.path,PATH_MAX,path);
+        if (!disk_path(path) || !volume_stat(&check)) return ca_bundle;
+    }
     if (disk_path(path)) {
         Node temp={0};
         if (!strcopy(temp.path,PATH_MAX,path) || !volume_stat(&temp)) return NULL;

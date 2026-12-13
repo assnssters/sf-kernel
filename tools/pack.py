@@ -35,6 +35,24 @@ def add(ino, name, mode, data):
     archive.extend(bytes(-len(archive) % 4))
 
 
+def ca_bundle():
+    # Use distribution-selected public roots, excluding machine-local additions.
+    if 'SF_CA_BUNDLE' in os.environ:
+        path=os.environ['SF_CA_BUNDLE']
+        if not path:
+            return
+        data=Path(path).read_bytes()
+    else:
+        config=Path('/etc/ca-certificates.conf')
+        if not config.exists():
+            return
+        data=b''.join((Path('/usr/share/ca-certificates')/name).read_bytes().rstrip()+b'\n'
+                      for name in config.read_text().splitlines() if name.startswith('mozilla/'))
+    if not data or b'PRIVATE KEY' in data or b'-----BEGIN CERTIFICATE-----' not in data:
+        parser.error('Expected a public PEM CA bundle in SF_CA_BUNDLE')
+    add(501,'.sfca',0o100444,data)
+
+
 if args.external:
     try:
         words=shlex.split(args.cmd)
@@ -56,6 +74,7 @@ if args.external:
         parser.error('CMD exceeds argv limits')
     data=b''.join(w.encode()+b'\0' for w in [args.options,*words])
     add(1,'.sfroot',0o100444,data)
+    ca_bundle()
     if not words or words[0]=='/.sfinit':
         add(500,'.sfinit',0o100555,(root.parent/'sfinit').read_bytes())
     add(2,'Windows',0o40555,b'')
@@ -105,6 +124,7 @@ if args.app:
         libraries.add(dll.name.lower())
         add(ino+index, dll.name, 0o100555, dll.read_bytes())
 elif args.bash:
+    ca_bundle()
     bash,tinfo,terminfo,busybox=args.bash
     for folder in ('usr','usr/share','usr/share/terminfo','usr/share/terminfo/l'):
         ino+=1
