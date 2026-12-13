@@ -1,5 +1,7 @@
 #include "kernel.h"
 
+bool quiet_exec;
+
 struct PACKED Elf {
     u8 ident[16];
     u16 type, machine;
@@ -14,7 +16,7 @@ struct PACKED Program {
 };
 struct ElfInfo { u64 phdr, count, entry, base, end; Node *interp; };
 static bool initial_stack(Image *img, const Args *args, const struct ElfInfo *app, u64 interp) {
-    u64 sp = STACK_TOP, words[80];
+    u64 sp = STACK_TOP, words[2*MAX_ARGS+40];
     int n = 0;
     words[n++] = args->argc;
     for (int env = 0; env < 2; ++env) {
@@ -82,7 +84,7 @@ bool load_elf(Node *file, Image *img, const Args *args) {
     if (!map_elf(file,img->vm,0x400000,&app)) return false;
     if (app.interp) {
         if (!app.phdr || !map_elf(app.interp,img->vm,0x7f0000000000ull,&ld) || ld.interp) return false;
-        logstr("[elf] PT_INTERP "); logstr(app.interp->path); putc('\n');
+        if (!quiet_exec) { logstr("[elf] PT_INTERP "); logstr(app.interp->path); putc('\n'); }
     }
     img->vm->brk_base = img->vm->brk = app.end;
     img->abi = LINUX;
@@ -110,9 +112,9 @@ static int load_image(const char *path, const Args *args,int depth) {
         while (*p==' ' || *p=='\t') p++;
         int rc=resolve_path(current->cwd,cmd,interp,true);
         if (rc) return rc;
-        if (args->argc+1+!!*p>MAX_ARGS) return -7;
+        if (args->argc+1+!!*p>MAX_ARGS) return -E_2BIG;
         Args *next=kmalloc(sizeof(*next)); if (!next) return -E_NOMEM;
-        next->envc=args->envc; memcpy(next->env,args->env,sizeof(next->env));
+        next->envc=args->envc; memcpy(next->env,args->env,args->envc*ARG_SIZE);
         strcopy(next->argv[next->argc++],ARG_SIZE,cmd);
         if (*p) strcopy(next->argv[next->argc++],ARG_SIZE,p);
         strcopy(next->argv[next->argc++],ARG_SIZE,path);
@@ -149,8 +151,10 @@ static int load_image(const char *path, const Args *args,int depth) {
         if (current->cmdlen+len>sizeof(current->cmdline)) break;
         memcpy(current->cmdline+current->cmdlen,args->argv[i],len); current->cmdlen+=len;
     }
-    logstr(pe ? "[exec] PE32+ " : "[exec] ELF64 "); logstr(path);
-    logstr(" pid="); number(current->pid); logstr(" ring=3 entry="); hex(img.entry); putc('\n');
+    if (!quiet_exec) {
+        logstr(pe ? "[exec] PE32+ " : "[exec] ELF64 "); logstr(path);
+        logstr(" pid="); number(current->pid); logstr(" ring=3 entry="); hex(img.entry); putc('\n');
+    }
     return 0;
 }
 int exec_image(const char *path,const Args *args) { return load_image(path,args,0); }

@@ -85,7 +85,7 @@ typedef struct { u16 family,port; u32 addr; u64 pad; } Addr;
 typedef struct Packet { struct Packet *next; Addr from; size_t len,off; u8 data[]; } Packet;
 typedef struct Socket {
     int type,error;
-    bool connected,pending,eof,listen,shutdown;
+    bool connected,pending,eof,listen,shutdown,recverr;
     struct tcp_pcb *tcp;
     struct udp_pcb *udp;
     struct raw_pcb *raw;
@@ -187,6 +187,7 @@ unsigned socket_events(Object *o) {
 i64 socket_io(Object *o,u64 buf,size_t n,bool write,int flags,u64 addr,u64 len) {
     Socket *s=o->private;
     unsigned nonblock=(flags&64)?2048:o->flags;
+    if (!write && (flags&0x2000)) return -E_AGAIN; /* no queued ICMP errors */
     if (!n) return 0;
     if (!vm_check(current->vm,buf,n,write?0:RW)) return -E_FAULT;
     if (!write) {
@@ -282,14 +283,16 @@ i64 socket_call(Frame *f) {
     if (nr==54 || nr==55) {
         int val=0; u32 size=4;
         if (nr==55) {
-            if (c==4) { val=s->error; s->error=0; }
+            if (b==0 && c==11 && s->udp) val=s->recverr;
+            else if (c==4) { val=s->error; s->error=0; }
             else if (c==3) val=s->type;
             else if (c==7 || c==8) val=32768;
             else return -92;
             return copyout(d,&val,4) && copyout(e,&size,4)?0:-E_FAULT;
         }
         if (e<4 || !copyin(&val,d,4)) return -E_FAULT;
-        if (b==1 && c==2) {
+        if (b==0 && c==11 && s->udp) s->recverr=val!=0;
+        else if (b==1 && c==2) {
             if (s->tcp) { if (val) ip_set_option(s->tcp,SOF_REUSEADDR); else ip_reset_option(s->tcp,SOF_REUSEADDR); }
             if (s->udp) { if (val) ip_set_option(s->udp,SOF_REUSEADDR); else ip_reset_option(s->udp,SOF_REUSEADDR); }
         } else if (b==6 && c==1 && s->tcp && !s->listen) {

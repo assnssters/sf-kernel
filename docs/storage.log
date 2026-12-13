@@ -12,12 +12,13 @@ SF kernel x86_64
 [exec] ELF64 /init pid=1 ring=3 entry=0x401898
 sfsh pid=1
 sfsh$ storage write
-[exec] ELF64 /bin/storage pid=2 ring=3 entry=0x401adf
+[exec] ELF64 /bin/storage pid=2 ring=3 entry=0x40203d
 [pass] tmpfs nested directories, open unlink, unmount restores disk
+[pass] package locks, rename replacement, pipe, mmap, sync and RTC
 [pass] flock hardlink dup release, statfs and prctl
 [pass] persistent write and sync
 sfsh$ exit
-[init] status=0 ticks=21 timer switches=0
+[init] status=0 ticks=22 timer switches=0
 ext2 read
 SF kernel x86_64
 [cpu] long mode GDT/TSS IDT syscall PIT=100Hz
@@ -32,10 +33,10 @@ SF kernel x86_64
 [exec] ELF64 /init pid=1 ring=3 entry=0x401898
 sfsh pid=1
 sfsh$ storage read
-[exec] ELF64 /bin/storage pid=2 ring=3 entry=0x401adf
+[exec] ELF64 /bin/storage pid=2 ring=3 entry=0x40203d
 [pass] 65536 bytes metadata links after reboot
 sfsh$ exit
-[init] status=0 ticks=8 timer switches=0
+[init] status=0 ticks=13 timer switches=2
 e2fsck 1.47.2 (1-Jan-2025)
 Pass 1: Checking inodes, blocks, and sizes
 Pass 2: Checking directory structure
@@ -57,12 +58,13 @@ SF kernel x86_64
 [exec] ELF64 /init pid=1 ring=3 entry=0x401898
 sfsh pid=1
 sfsh$ storage write
-[exec] ELF64 /bin/storage pid=2 ring=3 entry=0x401adf
+[exec] ELF64 /bin/storage pid=2 ring=3 entry=0x40203d
 [pass] tmpfs nested directories, open unlink, unmount restores disk
+[pass] package locks, rename replacement, pipe, mmap, sync and RTC
 [pass] flock hardlink dup release, statfs and prctl
 [pass] persistent write and sync
 sfsh$ exit
-[init] status=0 ticks=12 timer switches=0
+[init] status=0 ticks=20 timer switches=3
 ext3 read
 SF kernel x86_64
 [cpu] long mode GDT/TSS IDT syscall PIT=100Hz
@@ -77,7 +79,7 @@ SF kernel x86_64
 [exec] ELF64 /init pid=1 ring=3 entry=0x401898
 sfsh pid=1
 sfsh$ storage read
-[exec] ELF64 /bin/storage pid=2 ring=3 entry=0x401adf
+[exec] ELF64 /bin/storage pid=2 ring=3 entry=0x40203d
 [pass] 65536 bytes metadata links after reboot
 sfsh$ exit
 [init] status=0 ticks=12 timer switches=2
@@ -102,12 +104,13 @@ SF kernel x86_64
 [exec] ELF64 /init pid=1 ring=3 entry=0x401898
 sfsh pid=1
 sfsh$ storage write
-[exec] ELF64 /bin/storage pid=2 ring=3 entry=0x401adf
+[exec] ELF64 /bin/storage pid=2 ring=3 entry=0x40203d
 [pass] tmpfs nested directories, open unlink, unmount restores disk
+[pass] package locks, rename replacement, pipe, mmap, sync and RTC
 [pass] flock hardlink dup release, statfs and prctl
 [pass] persistent write and sync
 sfsh$ exit
-[init] status=0 ticks=20 timer switches=2
+[init] status=0 ticks=23 timer switches=1
 ext4 read
 SF kernel x86_64
 [cpu] long mode GDT/TSS IDT syscall PIT=100Hz
@@ -122,7 +125,7 @@ SF kernel x86_64
 [exec] ELF64 /init pid=1 ring=3 entry=0x401898
 sfsh pid=1
 sfsh$ storage read
-[exec] ELF64 /bin/storage pid=2 ring=3 entry=0x401adf
+[exec] ELF64 /bin/storage pid=2 ring=3 entry=0x40203d
 [pass] 65536 bytes metadata links after reboot
 sfsh$ exit
 [init] status=0 ticks=8 timer switches=0

@@ -1,5 +1,5 @@
 #include "kernel.h"
-#define TMP_MAX 65536
+#define TMP_MAX (32ull*1024*1024)
 static Node *nodes;
 #define NODE_COUNT 2048
 static unsigned count;
@@ -290,6 +290,18 @@ static int tmp_rename(Node *n,const char *dst) {
     }
     strcopy(n->path,PATH_MAX,dst); return 0;
 }
+static int tmp_reserve(Node *n,u64 end) {
+    if (end>TMP_MAX) return -E_FBIG;
+    if (end<=n->capacity) return 0;
+    size_t capacity=PAGE;
+    while (capacity<end) capacity*=2;
+    void *data=kmalloc(capacity);
+    if (!data) return -E_NOMEM;
+    if (n->size) memcpy(data,n->data,n->size);
+    kfree((void *)n->data);
+    n->data=data; n->capacity=capacity;
+    return 0;
+}
 int vfs_change(enum Mutation op,const char *path,const char *dst,u64 a,u64 b) {
     unsigned id=tmp_mount(path);
     if (dst && op!=SYM && tmp_mount(dst)!=id) return -E_XDEV;
@@ -300,8 +312,8 @@ int vfs_change(enum Mutation op,const char *path,const char *dst,u64 a,u64 b) {
         int rc=tmp_parent(path); if (rc) return rc;
         enum NodeKind kind=op==MKDIR?DIRECTORY:op==SYM?SYMLINK:TMPFILE;
         size_t size=op==SYM?strlen(dst):0;
-        void *data=kind==DIRECTORY?NULL:kmalloc(op==SYM?size+1:TMP_MAX);
-        if (!data && kind!=DIRECTORY) return -E_NOMEM;
+        void *data=op==SYM?kmalloc(size+1):NULL;
+        if (!data && op==SYM) return -E_NOMEM;
         if (op==SYM) memcpy(data,dst,size+1);
         n=add(path,kind,data,size);
         if (!n) { kfree(data); return -E_NOMEM; }
@@ -316,7 +328,7 @@ int vfs_change(enum Mutation op,const char *path,const char *dst,u64 a,u64 b) {
     if (n==mounts[id-1] || (dst && equal(dst,mounts[id-1]->path))) return -E_BUSY;
     if (op==TRUNCATE) {
         if (n->kind!=TMPFILE) return -E_ISDIR;
-        if (a>TMP_MAX) return -E_FBIG;
+        int rc=tmp_reserve(n,a); if (rc) return rc;
         if (a>n->size) memset((void *)(n->data+n->size),0,a-n->size);
         n->size=a; return 0;
     }
@@ -348,6 +360,42 @@ Node *vfs_child(const Node *dir, unsigned index) {
     }
     return NULL;
 }
+static bool same_file(Node *a,Node *b) {
+    return a==b || (a->disk && b->disk && a->ino==b->ino);
+}
+/* Whole-file POSIX locks belong to the process, not to a descriptor. */
+static struct Record { Node *node; int pid; u16 type; } records[128];
+void unlock_records(int pid,Node *node) {
+    for (unsigned i=0;i<COUNT(records);i++) {
+        struct Record *r=records+i;
+        if (r->pid==pid && (!node || same_file(node,r->node))) r->pid=0;
+    }
+}
+i64 record_lock(Object *o,int cmd,u64 ptr) {
+    struct { u16 type,whence; i64 start,len; int pid; } req;
+    if (o->type!=FILE_OBJ) return -E_BADF;
+    if (!copyin(&req,ptr,sizeof(req))) return -E_FAULT;
+    if (req.type>2 || req.whence || req.start || req.len) return -E_INVAL;
+    if (req.type==2) {
+        if (cmd==5) return -E_INVAL;
+        unlock_records(current->pid,o->node); return 0;
+    }
+    if (cmd!=5 && (o->flags&3)==(req.type?0:1)) return -E_BADF;
+    struct Record *slot=NULL;
+    for (unsigned i=0;i<COUNT(records);i++) {
+        struct Record *r=records+i;
+        if (!r->pid) { if (!slot) slot=r; continue; }
+        if (!same_file(r->node,o->node)) continue;
+        if (r->pid==current->pid) { slot=r; continue; }
+        if (!r->type && !req.type) continue;
+        if (cmd!=5) return cmd==7?io_wait(0):-E_AGAIN;
+        req.type=r->type; req.pid=r->pid;
+        return copyout(ptr,&req,sizeof(req))?0:-E_FAULT;
+    }
+    if (cmd==5) { req.type=2; return copyout(ptr,&req,sizeof(req))?0:-E_FAULT; }
+    if (!slot) return -E_NOLCK;
+    *slot=(struct Record){o->node,current->pid,req.type}; return 0;
+}
 /* BSD locks belong to an open description, shared by fork and dup. */
 static Object *locks;
 static void release_lock(Object *o) {
@@ -365,8 +413,7 @@ i64 file_lock(int fd,unsigned op) {
     release_lock(o);
     if (mode==8) return 0;
     for (Object *p=locks;p;p=p->lock_next) {
-        bool same=p->node==o->node || (p->node->disk && o->node->disk && p->node->ino==o->node->ino);
-        if (same && (p->flock==2 || mode==2)) return op&4?-E_AGAIN:io_wait(0);
+        if (same_file(p->node,o->node) && (p->flock==2 || mode==2)) return op&4?-E_AGAIN:io_wait(0);
     }
     o->flock=mode; o->lock_next=locks; locks=o; return 0;
 }
@@ -446,6 +493,7 @@ int open_file(const char *path, unsigned flags, bool fold) {
 int close_fd(int fd) {
     Files *f = current->files;
     if ((unsigned)fd >= MAX_FD || !f->slot[fd]) return -E_BADF;
+    if (f->slot[fd]->type==FILE_OBJ) unlock_records(current->pid,f->slot[fd]->node);
     object_put(f->slot[fd]);
     f->slot[fd] = NULL;
     f->cloexec &= ~(1u << fd);
@@ -559,9 +607,11 @@ i64 file_write(int fd, u64 src, size_t n, u64 *offset) {
         const char *s = (const char *)src;
         for (size_t i = 0; i < n; i++) tty_putc(s[i]);
     } else if (node->kind == TMPFILE) {
+        if (!n) return 0;
         u64 *pos = offset ? offset : &o->pos;
         if (o->flags & 1024) *pos = node->size;
         if (*pos > TMP_MAX || n > TMP_MAX - *pos) return -E_FBIG;
+        int rc=tmp_reserve(node,*pos+n); if (rc) return rc;
         if (*pos > node->size) memset((u8 *)node->data + node->size, 0, *pos - node->size);
         memcpy((u8 *)node->data + *pos, (void *)src, n);
         *pos += n;

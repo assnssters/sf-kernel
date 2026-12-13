@@ -15,14 +15,14 @@ SF kernel x86_64
 [elf] PT_INTERP /lib/ld-musl-x86_64.so.1
 [exec] ELF64 /bin/busybox pid=2 ring=3 entry=0x7f000006a9d5
 nameserver 10.0.2.3
-[exec] ELF64 /nettest pid=3 ring=3 entry=0x4015d4
+[exec] ELF64 /nettest pid=3 ring=3 entry=0x4016de
 [pass] AF_UNIX socketpair epoll timeout shutdown
 [pass] UDP loopback sendto recvfrom select
 [pass] TCP bind listen connect accept4 getpeername poll FIN
 [elf] PT_INTERP /lib/ld-musl-x86_64.so.1
 [exec] ELF64 /bin/busybox pid=4 ring=3 entry=0x7f000006a9d5
-Server:		10.0.2.2:60391
-Address:	10.0.2.2:60391
+Server:		10.0.2.2:55007
+Address:	10.0.2.2:55007
 
 Non-authoritative answer:
 Name:	probe.sf.test
@@ -38,10 +38,10 @@ PING 10.0.2.2 (10.0.2.2): 56 data bytes
 round-trip min/avg/max = 10.000/10.000/10.000 ms
 [elf] PT_INTERP /lib/ld-musl-x86_64.so.1
 [exec] ELF64 /bin/busybox pid=1 ring=3 entry=0x7f000006a9d5
-Connecting to 10.0.2.2:39853 (10.0.2.2:39853)
+Connecting to 10.0.2.2:46087 (10.0.2.2:46087)
 writing to stdout
-SF over HTTP 03676dbc4b9ac2efe02d1f21
+SF over HTTP 8e2d5c3c01b2ab83f97d77aa
 
 -                    100% |********************************|    38  0:00:00 ETA
 written to stdout
-[init] status=0 ticks=41 timer switches=8
+[init] status=0 ticks=35 timer switches=8

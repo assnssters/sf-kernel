@@ -31,7 +31,7 @@ MEM ?= 128M
 NIC ?= -nic none
 USER_NET = -netdev user,id=net0 -device virtio-net-pci,netdev=net0,disable-modern=on
 MACHINE = qemu-system-x86_64 -accel tcg -cpu max -machine pc -m $(MEM) -smp 1 \
-        -drive format=raw,file=$(IMAGE),if=ide,index=0,snapshot=on -boot c \
+        -drive "format=raw,file=$(IMAGE),if=ide,index=0,snapshot=on" -boot c \
         -no-reboot -monitor none $(NIC)
 CONSOLE = -chardev stdio,id=console,signal=off -serial chardev:console
 QEMU = $(MACHINE) -device isa-debug-exit,iobase=0xf4,iosize=4 $(CONSOLE)
@@ -148,16 +148,35 @@ test-distros: $(DISK_INPUTS)
 	python3 tools/distros.py qemu
 export CMD OPTIONS ROOTFS
 BOOT_DIR ?= build
-boot boot-image: IMAGE = $(BOOT_DIR)/boot.img
+boot may: IMAGE = $(BOOT_DIR)/boot.img
 boot: MEM = 384M
-boot: NIC = $(USER_NET)
+boot may: NIC = $(USER_NET)
 boot: boot-image
-	python3 tools/run.py $(QEMU) -display none -drive if=none,id=root,format=raw,file=$(BOOT_DIR)/rootfs.ext4 -device virtio-blk-pci,drive=root,disable-modern=on
-boot-image: $(DISK_INPUTS) tools/pack.py
+boot may:
+	python3 tools/run.py $(QEMU) -display none -drive "if=none,id=root,format=raw,file=$(BOOT_DIR)/rootfs.ext4" -device virtio-blk-pci,drive=root,disable-modern=on
+boot-image: boot-disk
 	@test -n "$$ROOTFS" || { echo 'ROOTFS required'; exit 1; }
-	tools/mkrootfs.sh "$$ROOTFS" $(BOOT_DIR)/rootfs.ext4
-	python3 tools/pack.py build/root $(BOOT_DIR)/boot.cpio --external --cmd "$$CMD" --options "$$OPTIONS"
-	python3 tools/disk.py build/boot.bin build/kernel.bin $(BOOT_DIR)/boot.cpio $(IMAGE)
+	tools/mkrootfs.sh "$$ROOTFS" "$(BOOT_DIR)/rootfs.ext4"
+boot-disk build/may/boot.img: $(DISK_INPUTS) tools/pack.py
+	@mkdir -p "$(BOOT_DIR)"
+	python3 tools/pack.py build/root "$(BOOT_DIR)/boot.cpio" --external --cmd "$$CMD" --options "$$OPTIONS"
+	python3 tools/disk.py build/boot.bin build/kernel.bin "$(BOOT_DIR)/boot.cpio" "$(BOOT_DIR)/boot.img"
+
+# The OS project supplies a pristine filesystem. Preserve the writable copy
+# across boots, including when only the kernel is rebuilt.
+.PHONY: boot-disk may may-image test-apt
+MAY_FS ?= ../may-os/build/may.ext4
+MAY_DIR ?= state/may
+may may-image: override BOOT_DIR = $(MAY_DIR)
+build/may/boot.img: override BOOT_DIR = build/may
+may-image build/may/boot.img: export CMD = /sbin/may-init
+may-image build/may/boot.img: export OPTIONS = sf.quiet=1
+may-image: boot-disk
+	@test -f "$(MAY_DIR)/rootfs.ext4" || tools/mkrootfs.sh "$(MAY_FS)" "$(MAY_DIR)/rootfs.ext4"
+may: MEM = 896M
+may: may-image
+test-apt: $(DISK_INPUTS) tools/pack.py
+	python3 tools/apt_test.py "$(MAY_FS)"
 build/sf.img: build/initramfs $(DISK_INPUTS)
 	python3 tools/disk.py build/boot.bin build/kernel.bin $< $@
 app-image: $(ROOT) $(DISK_INPUTS)

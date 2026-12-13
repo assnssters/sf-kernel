@@ -220,16 +220,20 @@ bool setup_teb(Vm *vm, u64 addr, u64 top, int tid) {
 static bool parameters(Vm *vm, const Args *args) {
     u64 params = PEB+PAGE;
     u64 command = params + 0x2000, str = params + 0x400;
-    u64 vectors[2][MAX_ARGS+1] = {0};
-    u16 line[MAX_ARGS*132+1];
+    /* The private CRT ABI fixes envp at argv + 17. */
+    if (args->argc>16 || args->envc>16) return false;
+    u64 vectors[2][17] = {0};
+    u16 line[4096];
     unsigned used = 0;
     for (int env = 0; env < 2; ++env) {
         for (int i = 0; i < (env ? args->envc : args->argc); ++i) {
             const char *s = env ? args->env[i] : args->argv[i];
+            if (str+strlen(s)+1>command) return false;
             vectors[env][i] = str;
             if (!vm_put(vm,str,s,strlen(s)+1)) return false;
             str += strlen(s)+1;
             if (env) continue;
+            if (used+strlen(s)+4>COUNT(line)) return false;
             if (i) line[used++] = ' ';
             bool quoted = !*s;
             for (const char *p = s; *p; p++) if (*p == ' ') quoted = true;

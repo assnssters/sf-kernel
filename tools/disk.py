@@ -20,10 +20,13 @@ with TemporaryDirectory(dir=image.parent) as stage:
                     '-d', root, ext2, '2048'], check=True)
     fat = Path(stage) / 'volume.fat'
     create_volume(fat)
-    with image.open('wb') as out:
+    # An existing QEMU snapshot may still be using the old boot disk.
+    disk = Path(stage) / 'disk.img'
+    with disk.open('wb') as out:
         out.write(boot.read_bytes())
         out.write(kernel.read_bytes())
         out.seek(1024 * 1024)
         out.write(ext2.read_bytes())
         with fat.open('rb') as src:
             shutil.copyfileobj(src,out)
+    disk.replace(image)

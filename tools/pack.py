@@ -31,7 +31,7 @@ def add(ino, name, mode, data):
 
 if args.external:
     words=shlex.split(args.cmd)
-    if len(words)>16 or any(len(w.encode())>=512 for w in words):
+    if len(words)>64 or any(len(w.encode())>=512 for w in words):
         parser.error('CMD exceeds argv limits')
     data=b''.join(w.encode()+b'\0' for w in [args.options,*words])
     add(1,'.sfroot',0o100444,data)

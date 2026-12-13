@@ -48,7 +48,7 @@ MinGW WinMain received 'exec' and displayed MessageBoxA
 [pass] user32 MessageBoxA framebuffer
 [pass] Windows to Linux shared VFS
 ALL TESTS PASSED
-[init] status=0 ticks=103 timer switches=69
+[init] status=0 ticks=94 timer switches=68
 QEMU verified 37 checkpoints
 SF kernel x86_64
 [cpu] long mode GDT/TSS IDT syscall PIT=100Hz
@@ -108,7 +108,7 @@ sfsh$ cat
 ^C
 sfsh$ echo $?
 130
-sfsh$ [init] status=0 ticks=85 timer switches=35
+sfsh$ [init] status=0 ticks=72 timer switches=33
 Shell verified 16 checkpoints
 PS/2 keyboard and VGA verified 2 checkpoints
 QEMU VGA 640x480 captured to build/sfsh.png
@@ -125,12 +125,13 @@ SF kernel x86_64
 [exec] ELF64 /init pid=1 ring=3 entry=0x401898
 sfsh pid=1
 sfsh$ storage write
-[exec] ELF64 /bin/storage pid=2 ring=3 entry=0x401adf
+[exec] ELF64 /bin/storage pid=2 ring=3 entry=0x40203d
 [pass] tmpfs nested directories, open unlink, unmount restores disk
+[pass] package locks, rename replacement, pipe, mmap, sync and RTC
 [pass] flock hardlink dup release, statfs and prctl
 [pass] persistent write and sync
 sfsh$ exit
-[init] status=0 ticks=21 timer switches=0
+[init] status=0 ticks=22 timer switches=0
 SF kernel x86_64
 [cpu] long mode GDT/TSS IDT syscall PIT=100Hz
 [mm] E820 free pages=32224
@@ -144,10 +145,10 @@ SF kernel x86_64
 [exec] ELF64 /init pid=1 ring=3 entry=0x401898
 sfsh pid=1
 sfsh$ storage read
-[exec] ELF64 /bin/storage pid=2 ring=3 entry=0x401adf
+[exec] ELF64 /bin/storage pid=2 ring=3 entry=0x40203d
 [pass] 65536 bytes metadata links after reboot
 sfsh$ exit
-[init] status=0 ticks=8 timer switches=0
+[init] status=0 ticks=13 timer switches=2
 e2fsck 1.47.2 (1-Jan-2025)
 Pass 1: Checking inodes, blocks, and sizes
 Pass 2: Checking directory structure
@@ -169,12 +170,13 @@ SF kernel x86_64
 [exec] ELF64 /init pid=1 ring=3 entry=0x401898
 sfsh pid=1
 sfsh$ storage write
-[exec] ELF64 /bin/storage pid=2 ring=3 entry=0x401adf
+[exec] ELF64 /bin/storage pid=2 ring=3 entry=0x40203d
 [pass] tmpfs nested directories, open unlink, unmount restores disk
+[pass] package locks, rename replacement, pipe, mmap, sync and RTC
 [pass] flock hardlink dup release, statfs and prctl
 [pass] persistent write and sync
 sfsh$ exit
-[init] status=0 ticks=12 timer switches=0
+[init] status=0 ticks=20 timer switches=3
 SF kernel x86_64
 [cpu] long mode GDT/TSS IDT syscall PIT=100Hz
 [mm] E820 free pages=32221
@@ -188,7 +190,7 @@ SF kernel x86_64
 [exec] ELF64 /init pid=1 ring=3 entry=0x401898
 sfsh pid=1
 sfsh$ storage read
-[exec] ELF64 /bin/storage pid=2 ring=3 entry=0x401adf
+[exec] ELF64 /bin/storage pid=2 ring=3 entry=0x40203d
 [pass] 65536 bytes metadata links after reboot
 sfsh$ exit
 [init] status=0 ticks=12 timer switches=2
@@ -213,12 +215,13 @@ SF kernel x86_64
 [exec] ELF64 /init pid=1 ring=3 entry=0x401898
 sfsh pid=1
 sfsh$ storage write
-[exec] ELF64 /bin/storage pid=2 ring=3 entry=0x401adf
+[exec] ELF64 /bin/storage pid=2 ring=3 entry=0x40203d
 [pass] tmpfs nested directories, open unlink, unmount restores disk
+[pass] package locks, rename replacement, pipe, mmap, sync and RTC
 [pass] flock hardlink dup release, statfs and prctl
 [pass] persistent write and sync
 sfsh$ exit
-[init] status=0 ticks=20 timer switches=2
+[init] status=0 ticks=23 timer switches=1
 SF kernel x86_64
 [cpu] long mode GDT/TSS IDT syscall PIT=100Hz
 [mm] E820 free pages=32221
@@ -232,7 +235,7 @@ SF kernel x86_64
 [exec] ELF64 /init pid=1 ring=3 entry=0x401898
 sfsh pid=1
 sfsh$ storage read
-[exec] ELF64 /bin/storage pid=2 ring=3 entry=0x401adf
+[exec] ELF64 /bin/storage pid=2 ring=3 entry=0x40203d
 [pass] 65536 bytes metadata links after reboot
 sfsh$ exit
 [init] status=0 ticks=8 timer switches=0
@@ -260,12 +263,10 @@ Docker export verified 3 checkpoints
 [pass] qemu alpine: uname, os-release, ls, apk-tools 2.14.6, compiled for x86_64.
 [pass] qemu debian: uname, os-release, ls, apt 2.6.2 (amd64)
 [pass] qemu ubuntu: uname, os-release, ls, apt 2.8.3 (amd64)
-tar: Ignoring unknown extended header keyword 'LIBARCHIVE.xattr.security.capability'
-tar: Ignoring unknown extended header keyword 'LIBARCHIVE.xattr.security.capability'
 [pass] qemu arch: uname, os-release, ls, .--.                  Pacman v7.1.0 - libalpm v16.0.1
 [pass] qemu fedora: uname, os-release, ls, dnf5 version 5.2.17.0
 qemu distro matrix verified 24 checkpoints
-127.0.0.1 - - [13/Dec/2026 19:50:03] "GET /probe HTTP/1.1" 200 -
+127.0.0.1 - - [13/Dec/2026 20:50:55] "GET /probe HTTP/1.1" 200 -
 SF kernel x86_64
 [cpu] long mode GDT/TSS IDT syscall PIT=100Hz
 [mm] E820 free pages=97757
@@ -283,14 +284,14 @@ SF kernel x86_64
 [elf] PT_INTERP /lib/ld-musl-x86_64.so.1
 [exec] ELF64 /bin/busybox pid=2 ring=3 entry=0x7f000006a9d5
 nameserver 10.0.2.3
-[exec] ELF64 /nettest pid=3 ring=3 entry=0x4015d4
+[exec] ELF64 /nettest pid=3 ring=3 entry=0x4016de
 [pass] AF_UNIX socketpair epoll timeout shutdown
 [pass] UDP loopback sendto recvfrom select
 [pass] TCP bind listen connect accept4 getpeername poll FIN
 [elf] PT_INTERP /lib/ld-musl-x86_64.so.1
 [exec] ELF64 /bin/busybox pid=4 ring=3 entry=0x7f000006a9d5
-Server:		10.0.2.2:60391
-Address:	10.0.2.2:60391
+Server:		10.0.2.2:55007
+Address:	10.0.2.2:55007
 
 Non-authoritative answer:
 Name:	probe.sf.test
@@ -306,13 +307,13 @@ PING 10.0.2.2 (10.0.2.2): 56 data bytes
 round-trip min/avg/max = 10.000/10.000/10.000 ms
 [elf] PT_INTERP /lib/ld-musl-x86_64.so.1
 [exec] ELF64 /bin/busybox pid=1 ring=3 entry=0x7f000006a9d5
-Connecting to 10.0.2.2:39853 (10.0.2.2:39853)
+Connecting to 10.0.2.2:46087 (10.0.2.2:46087)
 writing to stdout
-SF over HTTP 03676dbc4b9ac2efe02d1f21
+SF over HTTP 8e2d5c3c01b2ab83f97d77aa
 
 -                    100% |********************************|    38  0:00:00 ETA
 written to stdout
-[init] status=0 ticks=41 timer switches=8
+[init] status=0 ticks=35 timer switches=8
 Network verified 8 checkpoints
 [pass] ptrace uid=65534 busybox: uname, os-release, ls, BusyBox v1.37.0 (Ubuntu 1:1.37.0-7ubuntu1) multi-call binary.
 [pass] ptrace uid=65534 alpine: uname, os-release, ls, apk-tools 2.14.6, compiled for x86_64.
@@ -332,7 +333,7 @@ sigsys distro matrix verified 24 checkpoints
 [pass] ptrace bind cwd symlink shebang pipe descendants exit status
 [pass] ptrace default binds and guest /proc/self/exe
 [pass] ptrace foreign ELF rejected
-127.0.0.1 - - [13/Dec/2026 19:50:27] "GET /probe HTTP/1.1" 200 -
+127.0.0.1 - - [13/Dec/2026 20:51:19] "GET /probe HTTP/1.1" 200 -
 [pass] ptrace unprivileged tar root and BusyBox wget via host TCP
 [pass] ptrace lwext4 save, reopen, read and unlink
 [pass] ptrace hard link to existing inode and retargeted symlink survive reopen
@@ -341,7 +342,7 @@ sigsys distro matrix verified 24 checkpoints
 [pass] sigsys bind cwd symlink shebang pipe descendants exit status
 [pass] sigsys default binds and guest /proc/self/exe
 [pass] sigsys foreign ELF rejected
-127.0.0.1 - - [13/Dec/2026 19:50:28] "GET /probe HTTP/1.1" 200 -
+127.0.0.1 - - [13/Dec/2026 20:51:21] "GET /probe HTTP/1.1" 200 -
 [pass] sigsys unprivileged tar root and BusyBox wget via host TCP
 [pass] sigsys lwext4 save, reopen, read and unlink
 [pass] sigsys hard link to existing inode and retargeted symlink survive reopen
@@ -366,14 +367,14 @@ SF kernel x86_64
 [exec] ELF64 /bin/busybox pid=2 ring=3 entry=0x7f000006a9d5
 [elf] PT_INTERP /lib/ld-musl-x86_64.so.1
 [exec] ELF64 /bin/busybox pid=3 ring=3 entry=0x7f000006a9d5
-e525e43f55c83c3c0b34c8e9
-/ # [6necho 8bbe5bdf29b3db4dedbddf31 >>/root/latest && rm /root/check && sync
+0ec7e1556e5d94de5bade424
+/ # [6necho 09ccbf5b554b52ec92215e57 >>/root/latest && rm /root/check && sync
 [elf] PT_INTERP /lib/ld-musl-x86_64.so.1
 [exec] ELF64 /bin/busybox pid=4 ring=3 entry=0x7f000006a9d5
 [elf] PT_INTERP /lib/ld-musl-x86_64.so.1
 [exec] ELF64 /bin/busybox pid=5 ring=3 entry=0x7f000006a9d5
 / # [6nexit
-[init] status=0 ticks=35 timer switches=8
+[init] status=0 ticks=47 timer switches=10
 [pass] native ptrace to QEMU, automatic shell and shebang
 [pass] QEMU to native SIGSYS, append via symlink and unlink
 [pass] shared ext4 e2fsck -fn clean

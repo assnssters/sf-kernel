@@ -17,21 +17,21 @@ SF kernel x86_64
 [exec] ELF64 /bin/busybox pid=2 ring=3 entry=0x7f000006a9d5
 [elf] PT_INTERP /lib/ld-musl-x86_64.so.1
 [exec] ELF64 /bin/busybox pid=3 ring=3 entry=0x7f000006a9d5
-e525e43f55c83c3c0b34c8e9
-/ # [6necho 8bbe5bdf29b3db4dedbddf31 >>/root/latest && rm /root/check && sync
+0ec7e1556e5d94de5bade424
+/ # [6necho 09ccbf5b554b52ec92215e57 >>/root/latest && rm /root/check && sync
 [elf] PT_INTERP /lib/ld-musl-x86_64.so.1
 [exec] ELF64 /bin/busybox pid=4 ring=3 entry=0x7f000006a9d5
 [elf] PT_INTERP /lib/ld-musl-x86_64.so.1
 [exec] ELF64 /bin/busybox pid=5 ring=3 entry=0x7f000006a9d5
 / # [6nexit
-[init] status=0 ticks=35 timer switches=8
+[init] status=0 ticks=47 timer switches=10
 sfrun sigsys uid=65534 read /root/latest
-e525e43f55c83c3c0b34c8e9
-8bbe5bdf29b3db4dedbddf31
+0ec7e1556e5d94de5bade424
+09ccbf5b554b52ec92215e57
 e2fsck 1.47.2 (1-Jan-2025)
 Pass 1: Checking inodes, blocks, and sizes
 Pass 2: Checking directory structure
 Pass 3: Checking directory connectivity
 Pass 4: Checking reference counts
 Pass 5: Checking group summary information
-/tmp/tmptpb343ie/rootfs.ext4: 534/5424 files (0.2% non-contiguous), 3455/10842 blocks
+/tmp/tmp1c0og9z5/rootfs.ext4: 534/5424 files (0.2% non-contiguous), 3455/10842 blocks

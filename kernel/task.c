@@ -110,32 +110,39 @@ _Noreturn void run_init(void) {
     current->files = files_create(NULL);
     CHECK(current->files);
     for (int i = 0; i < 3; ++i) CHECK(open_file("/dev/console", 2, false) == i);
-    Args args = {.argc = 1, .argv = {"/init"}, .envc = 1, .env = {"PATH=/bin"}};
+    Args *args=kmalloc(sizeof(*args));
+    CHECK(args);
     char path[PATH_MAX]="/init";
     if (external_root) {
         Node *cfg=lookup("/.sfroot",false);
         const char *p=(const char *)cfg->data,*end=p+cfg->size;
         strace_enabled=equal(p,"sf.strace=1");
+        quiet_exec=equal(p,"sf.quiet=1");
         p+=strlen(p)+1;
-        args=(Args){.envc=5,.env={"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin","HOME=/root","TERM=dumb","LC_ALL=C","USER=root"}};
-        while (p<end && args.argc<MAX_ARGS) {
-            CHECK(strcopy(args.argv[args.argc++],ARG_SIZE,p)); p+=strlen(p)+1;
+        const char *env[]={"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin","HOME=/root","TERM=dumb","LC_ALL=C","USER=root"};
+        for (unsigned i=0;i<COUNT(env);i++) CHECK(strcopy(args->env[args->envc++],ARG_SIZE,env[i]));
+        while (p<end && args->argc<MAX_ARGS) {
+            CHECK(strcopy(args->argv[args->argc++],ARG_SIZE,p)); p+=strlen(p)+1;
         }
         const char *defaults[]={"/bin/sh","/bin/bash","/bin/busybox","/sbin/init","/init"};
-        bool automatic=!args.argc;
+        bool automatic=!args->argc;
         for (unsigned i=0;i<COUNT(defaults);i++) {
-            const char *candidate=automatic?defaults[i]:args.argv[0];
+            const char *candidate=automatic?defaults[i]:args->argv[0];
             if (!resolve_path("/",candidate,path,true) && lookup(path,false)) {
                 if (automatic) {
-                    strcopy(args.argv[args.argc++],ARG_SIZE,candidate);
-                    if (equal(candidate,"/bin/busybox")) strcopy(args.argv[args.argc++],ARG_SIZE,"sh");
+                    strcopy(args->argv[args->argc++],ARG_SIZE,candidate);
+                    if (equal(candidate,"/bin/busybox")) strcopy(args->argv[args->argc++],ARG_SIZE,"sh");
                 }
                 break;
             }
             if (!automatic) break;
         }
+    } else {
+        strcopy(args->argv[args->argc++],ARG_SIZE,path);
+        strcopy(args->env[args->envc++],ARG_SIZE,"PATH=/bin");
     }
-    int rc = exec_image(path, &args);
+    int rc = exec_image(path, args);
+    kfree(args);
     if (rc) {
         logstr("[init] cannot execute "); logstr(path); logstr(" errno="); number(-rc); putc('\n');
         volume_sync(true);
@@ -265,6 +272,12 @@ static void finish(Task *t, int status) {
         Object *o = t->files->slot[i];
         if (o && o->type == MUTEX_OBJ && o->mutex.owner == t->tid) handoff(o,true);
     }
+    bool last=true;
+    for (int i=0;i<MAX_TASK;i++) {
+        Task *peer=&tasks[i];
+        if (peer->pid==t->pid && peer->state!=UNUSED && peer->state!=ZOMBIE) last=false;
+    }
+    if (last) unlock_records(t->pid,NULL);
     files_release(t->files); t->files = NULL;
     vm_release(t->vm); t->vm = NULL;
     for (int i = 0; i < MAX_TASK; ++i) {

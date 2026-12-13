@@ -111,6 +111,38 @@ i64 volume_write(Node *n,u64 offset,const void *src,size_t len) {
     invalidate_node(n->path);
     return rc?-(i64)rc:(i64)done;
 }
+/* lwext4 only renames to an unused name. On this single-CPU kernel the
+ * syscall cannot be interleaved with another lookup. Save the old destination
+ * until the new name has been linked, so a failed replacement can roll back. */
+static int rename_disk(const char *src,const char *dst,const char *path,const char *other) {
+    Node *from=lookup(src,false),*to=lookup(dst,false);
+    if (!from) return E_NOENT;
+    if (!from->disk || (to && !to->disk)) return E_ROFS;
+    if (to && to->ino==from->ino) return 0;
+    if (to) {
+        if (to->kind==DIRECTORY) return from->kind==DIRECTORY?E_NOTEMPTY:E_ISDIR;
+        if (from->kind==DIRECTORY) return E_NOTDIR;
+        if (to->opens && !node_load(to)) return E_BUSY;
+        char backup[]="/.sf-rename-00000000";
+        int rc=E_EXIST;
+        for (unsigned i=0;i<32 && rc==E_EXIST;i++) {
+            for (unsigned j=0;j<8;j++) backup[sizeof(backup)-2-j]="0123456789abcdef"[((to->ino+i)>>(j*4))&15];
+            if (!equal(path,backup) && !equal(other,backup)) rc=ext4_frename(other,backup);
+        }
+        if (rc) return rc;
+        rc=ext4_frename(path,other);
+        if (rc) return ext4_frename(backup,other)?E_IO:rc;
+        rc=ext4_fremove(backup);
+        if (!to->opens) { kfree((void *)to->data); to->data=NULL; }
+        to->path[0]=0;
+        if (rc) { strcopy(from->path,PATH_MAX,dst); return rc; }
+    } else {
+        int rc=ext4_frename(path,other);
+        if (rc) return rc;
+    }
+    strcopy(from->path,PATH_MAX,dst);
+    return 0;
+}
 int volume_change(enum Mutation op,const char *src,const char *dst,u64 a,u64 b) {
     const char *path=disk_path(src),*other=dst && op!=SYM?disk_path(dst):dst;
     if (!path || (dst && !other)) return -E_ROFS;
@@ -134,7 +166,7 @@ int volume_change(enum Mutation op,const char *src,const char *dst,u64 a,u64 b) 
             if (!equal(name,".") && !equal(name,"..")) return -39;
         rc=ext4_dir_rm(path); break;
     }
-    case RENAME: rc=ext4_frename(path,other); break;
+    case RENAME: rc=rename_disk(src,dst,path,other); break;
     case LINK: rc=ext4_flink(path,other); break;
     case SYM: rc=ext4_fsymlink(other,path); break;
     case TRUNCATE:

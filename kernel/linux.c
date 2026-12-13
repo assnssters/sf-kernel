@@ -48,6 +48,15 @@ static int stat_node(Node *node, u64 dst) {
     st.times[0].sec=node->atime; st.times[1].sec=st.times[2].sec=node->mtime;
     return copyout(dst, &st, sizeof(st)) ? 0 : -E_FAULT;
 }
+static int stat_fd(int fd,u64 dst) {
+    Object *o=object(fd,FILE_OBJ);
+    if (o) return stat_node(o->node,dst);
+    Object *pipe=object(fd,PIPE_OBJ),*sock=object(fd,SOCK_OBJ);
+    if (!pipe && !sock) return -E_BADF;
+    struct Stat st={.dev=3,.ino=(u64)(pipe?(void *)pipe->pipe:sock->private),.nlink=1,
+                    .mode=pipe?0010600:0140600,.blksize=4096};
+    return copyout(dst,&st,sizeof(st))?0:-E_FAULT;
+}
 static int stat_at(int fd, u64 src, u64 dst,int flags) {
     char path[PATH_MAX];
     int rc = path_flags(fd,src,path,!(flags&256));
@@ -87,6 +96,7 @@ static int statx(int fd,u64 name,unsigned flags,u64 ptr) {
 }
 static i64 seek(int fd, i64 offset, int whence) {
     Object *o = object(fd, FILE_OBJ);
+    if (object(fd,PIPE_OBJ) || object(fd,SOCK_OBJ) || (o && o->node->kind==CONSOLE)) return -E_SPIPE;
     if (!o) return -E_BADF;
     u64 base = whence == 1 ? o->pos : whence == 2 ? o->node->size : 0;
     if ((unsigned)whence > 2 || (offset < 0 && 0ull - offset > base) || (i64)(base + offset) < 0) return -E_INVAL;
@@ -138,8 +148,13 @@ static u64 permissions(int prot) {
     if (!(prot & 7)) return NOACCESS | NX;
     return (prot & 2 ? RW : 0) | (prot & 4 ? 0 : NX);
 }
+#define MAP_LIMIT (128ull*1024*1024)
 static i64 mmap(u64 addr, u64 len, int prot, int flags, int fd, u64 off) {
-    if (!len || len > 64*1024*1024 || off % PAGE || !(flags & 2)) return -E_INVAL;
+    /* ldconfig reads ELF headers using MAP_SHARED. We can supply a snapshot
+     * for read-only files, but cannot write shared pages back to disk. */
+    bool shared=(flags&15)==1;
+    if (!len || len>MAP_LIMIT || off%PAGE || (!shared && (flags&15)!=2)) return -E_INVAL;
+    if (shared && ((prot&2) || (flags&32))) return -E_OPNOTSUPP;
     Vm *vm = current->vm;
     bool fixed = flags & 0x100010;
     if (fixed && (!addr || addr % PAGE)) return -E_INVAL;
@@ -147,7 +162,7 @@ static i64 mmap(u64 addr, u64 len, int prot, int flags, int fd, u64 off) {
     Object *o = NULL;
     if (!(flags & 32)) {
         o = object(fd, FILE_OBJ);
-        if (!o || !node_load(o->node)) return -E_BADF;
+        if (!o || (o->flags&3)==1 || !node_load(o->node)) return -E_BADF;
     }
     if (flags & 16) vm_unmap(vm, addr, len);
     if (!vm_map(vm, addr, len, o ? NX : permissions(prot))) return -E_NOMEM;
@@ -158,7 +173,7 @@ static i64 mmap(u64 addr, u64 len, int prot, int flags, int fd, u64 off) {
 }
 static u64 brk(u64 end) {
     Vm *vm = current->vm;
-    if (end < vm->brk_base || end - vm->brk_base > 64*1024*1024) return vm->brk;
+    if (end < vm->brk_base || end - vm->brk_base > MAP_LIMIT) return vm->brk;
     u64 from = ROUND(vm->brk, PAGE), to = ROUND(end, PAGE);
     if (to > from && !vm_map(vm, from, to - from, RW | NX)) return vm->brk;
     if (to < from) vm_unmap(vm, to, from - to);
@@ -166,7 +181,7 @@ static u64 brk(u64 end) {
 }
 static i64 remap(u64 old,u64 size,u64 len,unsigned flags,u64 dest) {
     Vm *vm=current->vm;
-    if (!size || !len || size>64*1024*1024 || len>64*1024*1024 || old%PAGE || (flags&~3u)) return -E_INVAL;
+    if (!size || !len || size>MAP_LIMIT || len>MAP_LIMIT || old%PAGE || (flags&~3u)) return -E_INVAL;
     size=ROUND(size,PAGE); len=ROUND(len,PAGE);
     u64 prot;
     if (!vm_flags(vm,old,&prot) || !vm_check(vm,old,size,0)) return -E_FAULT;
@@ -191,21 +206,24 @@ static int strings(u64 vec, char out[][ARG_SIZE]) {
     if (!vec) return 0;
     for (int i = 0; i <= MAX_ARGS; ++i) {
         u64 ptr;
-        if (!copyin(&ptr, vec+i*8, 8)) return -1;
+        if (!copyin(&ptr, vec+i*8, 8)) return -E_FAULT;
         if (!ptr) return i;
-        if (i == MAX_ARGS || !userstr(out[i], ARG_SIZE, ptr)) return -1;
+        if (i == MAX_ARGS) return -E_2BIG;
+        if (!userstr(out[i], ARG_SIZE, ptr)) return vm_check(current->vm,ptr,ARG_SIZE,0)?-E_2BIG:-E_FAULT;
     }
-    return -1;
+    return -E_2BIG;
 }
 static int execve(u64 path, u64 argv, u64 envp) {
     char name[PATH_MAX];
     int rc = path_at(-100, path, name);
     if (rc) return rc;
-    Args args = {0};
-    args.argc = strings(argv, args.argv);
-    args.envc = strings(envp, args.env);
-    if (args.argc < 0 || args.envc < 0) return -E_FAULT;
-    return exec_image(name, &args);
+    Args *args=kmalloc(sizeof(*args));
+    if (!args) return -E_NOMEM;
+    args->argc = strings(argv, args->argv);
+    args->envc = strings(envp, args->env);
+    rc=args->argc<0?args->argc:args->envc<0?args->envc:exec_image(name,args);
+    kfree(args);
+    return rc;
 }
 static int sigaction(unsigned sig, u64 act, u64 old, size_t size) {
     if (sig == 0 || sig > 64 || sig == 9 || sig == 19 || size != 8) return -E_INVAL;
@@ -228,15 +246,17 @@ static int sigmask(int how, u64 ptr, u64 old, size_t size) {
     current->sigmask &= ~((1ull << 8) | (1ull << 18));
     return 0;
 }
-static int timeout(u64 src, bool absolute, u64 *deadline) {
+static int timeout(u64 src, bool absolute, bool realtime, u64 *deadline) {
     struct Timespec ts;
     if (!copyin(&ts, src, sizeof(ts))) return -E_FAULT;
     if (ts.sec < 0 || ts.sec > INT32_MAX || (u64)ts.nsec >= 1000000000) return -E_INVAL;
     *deadline = (absolute ? 0 : ticks) + ts.sec * HZ + (ts.nsec * HZ + 999999999) / 1000000000;
+    if (absolute && realtime) *deadline-=MIN(*deadline,boot_time*HZ);
     return 0;
 }
 static int futex(u64 addr, int op, int val, u64 time) {
     if (addr & 3) return -E_INVAL;
+    bool realtime=op&256;
     op &= 127;
     if (op == 1 || op == 10) return futex_wake(addr, val);
     if (op != 0 && op != 9) return -E_NOSYS;
@@ -245,7 +265,7 @@ static int futex(u64 addr, int op, int val, u64 time) {
     if (word != val) return -E_AGAIN;
     u64 deadline = 0;
     if (time) {
-        int rc = timeout(time, op == 9, &deadline);
+        int rc = timeout(time, op == 9, realtime, &deadline);
         if (rc) return rc;
         if (deadline <= ticks) return -E_TIMEDOUT;
     }
@@ -280,15 +300,12 @@ static i64 dispatch(Frame *f) {
     case 2: return openat(-100,a,b,c);
     case 3: return close_fd(a);
     case 4: case 6: return stat_at(-100,a,b,f->rax==6?256:0);
-    case 5: {
-        Object *o = object(a,FILE_OBJ);
-        return o ? stat_node(o->node,b) : -E_BADF;
-    }
+    case 5: return stat_fd(a,b);
     case 8: return seek(a,b,c);
     case 9: return mmap(a,b,c,d,e,g);
     case 10: return !(a % PAGE) && vm_protect(vm,a,b,permissions(c)) ? 0 : -E_INVAL;
     case 11:
-        if (a % PAGE || !b || b > 64*1024*1024) return -E_INVAL;
+        if (a % PAGE || !b || b > MAP_LIMIT) return -E_INVAL;
         vm_unmap(vm,a,b); return 0;
     case 12: return brk(a);
     case 13: return sigaction(a,b,c,d);
@@ -315,7 +332,7 @@ static i64 dispatch(Frame *f) {
     }
     case 35: case 230: {
         u64 deadline;
-        int rc = timeout(f->rax == 35 ? a : c, f->rax == 230 && (b & 1), &deadline);
+        int rc = timeout(f->rax == 35 ? a : c, f->rax == 230 && (b & 1), a==0, &deadline);
         if (rc) return rc;
         if (deadline > ticks) { current->state = SLEEPING; current->wake_at = deadline; }
         return 0;
@@ -382,10 +399,18 @@ static i64 dispatch(Frame *f) {
         }
         if (b == 3) return o->flags;
         if (b == 4) { o->flags=(o->flags&3)|(c&3072); return 0; }
+        if (b>=5 && b<=7) return record_lock(o,b,c);
         return -E_INVAL;
     }
     case 73: return file_lock(a,b);
     case 74: case 75: case 162: case 306: return volume_sync(false);
+    case 277: { /* sync_file_range: lwext4 only supports whole-volume flushes. */
+        Object *o=object(a,FILE_OBJ);
+        if (!o) return object(a,PIPE_OBJ) || object(a,SOCK_OBJ)?-E_SPIPE:-E_BADF;
+        if ((d&~7ull) || b>INT64_MAX || c>INT64_MAX-b) return -E_INVAL;
+        if (!o->node->disk && o->node->kind!=TMPFILE && o->node->kind!=REGULAR) return -E_SPIPE;
+        return d && o->node->disk?volume_sync(false):0;
+    }
     case 76: case 77: case 90: case 91: case 92: case 93: case 94: case 132: case 235:
     case 260: case 268: case 280: {
         int nr=f->rax; char path[PATH_MAX];
@@ -401,12 +426,12 @@ static i64 dispatch(Frame *f) {
         if (nr<=77) return vfs_change(TRUNCATE,path,NULL,b,0);
         if (nr==90 || nr==91 || nr==268) return vfs_change(CHMOD,path,NULL,at?c:b,0);
         if (nr==132 || nr==235 || nr==280) {
-            u64 ptr=at?c:b; struct Timespec t[2]={{ticks/HZ,0},{ticks/HZ,0}};
+            u64 ptr=at?c:b; struct Timespec t[2]={{boot_time+ticks/HZ,0},{boot_time+ticks/HZ,0}};
             if (ptr && nr==132) {
                 if (!copyin(&t[0].sec,ptr,8) || !copyin(&t[1].sec,ptr+8,8)) return -E_FAULT;
             } else if (ptr && !copyin(t,ptr,sizeof(t))) return -E_FAULT;
             for (int i=0;i<2;i++) {
-                if (t[i].nsec==1073741823) t[i].sec=ticks/HZ;
+                if (t[i].nsec==1073741823) t[i].sec=boot_time+ticks/HZ;
                 if (t[i].nsec==1073741822) t[i].sec=i?n->mtime:n->atime;
             }
             return vfs_change(TIMES,path,NULL,t[0].sec,t[1].sec);
@@ -426,6 +451,10 @@ static i64 dispatch(Frame *f) {
         }
         rc=path_flags(at?(int)a:-100,at?b:a,src,link && at && (e&1024));
         if (rc) return rc;
+        if (f->rax==316) {
+            if (e&~1ull) return -E_INVAL;
+            if ((e&1) && lookup(dst,false)) return -E_EXIST;
+        }
         return vfs_change(link?LINK:RENAME,src,dst,0,0);
     }
     case 83: case 84: case 87: case 258: case 263: {
@@ -449,7 +478,7 @@ static i64 dispatch(Frame *f) {
     }
     case 95: { unsigned old=current->umask; current->umask=a&0777; return old; }
     case 96: {
-        struct Timespec t={ticks/HZ,(ticks%HZ)*(1000000/HZ)}; u64 zone=0;
+        struct Timespec t={boot_time+ticks/HZ,(ticks%HZ)*(1000000/HZ)}; u64 zone=0;
         return (!a || copyout(a,&t,16)) && (!b || copyout(b,&zone,8))?0:-E_FAULT;
     }
     case 118: case 120: {
@@ -476,7 +505,7 @@ static i64 dispatch(Frame *f) {
         if (a==16) return copyout(b,current->comm,16)?0:-E_FAULT;
         if (a==23) return b<=40?0:-E_INVAL; /* PR_CAPBSET_READ: no file capabilities */
         return -E_INVAL;
-    case 201: { i64 sec=ticks/HZ; return !a || copyout(a,&sec,8)?sec:-E_FAULT; }
+    case 201: { i64 sec=boot_time+ticks/HZ; return !a || copyout(a,&sec,8)?sec:-E_FAULT; }
     case 221: return object(a,FILE_OBJ)?0:-E_BADF;
     case 273:
         if (b!=24) return -E_INVAL;
@@ -533,7 +562,13 @@ static i64 dispatch(Frame *f) {
     case 218: current->clear_tid = a; return current->tid;
     case 228: {
         struct Timespec t = {ticks/HZ, (ticks%HZ) * (1000000000/HZ)};
+        if (a==0 || a==5 || a==8) t.sec+=boot_time;
         return copyout(b,&t,sizeof(t)) ? 0 : -E_FAULT;
+    }
+    case 229: { /* clock_getres */
+        if (a>9) return -E_INVAL;
+        struct Timespec resolution={0,1000000000/HZ};
+        return !b || copyout(b,&resolution,sizeof(resolution))?0:-E_FAULT;
     }
     case 234: return send_signal(b,c);
     case 257: return openat(a,b,c,d);
@@ -541,8 +576,7 @@ static i64 dispatch(Frame *f) {
         if (d & 0x1000) {
             char first;
             if (!b || (copyin(&first,b,1) && !first)) {
-                Object *o = object(a,FILE_OBJ);
-                return o ? stat_node(o->node,c) : -E_BADF;
+                return stat_fd(a,c);
             }
         }
         return stat_at(a,b,c,d);

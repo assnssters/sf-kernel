@@ -5,6 +5,10 @@
 #include <sys/vfs.h>
 #include <sys/prctl.h>
 #include <sys/mount.h>
+#include <sys/mman.h>
+#include <sys/syscall.h>
+#include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -28,6 +32,8 @@ static int temporary(void) {
     CHECK(fd>=0 && write(fd,"ram",3)==3 && !fchmod(fd,0640));
     CHECK(!symlink("item","scratch/a/link") && !rename("scratch/a","scratch/b"));
     CHECK(!stat("scratch/b/link",&st) && (st.st_mode&0777)==0640 && st.st_size==3);
+    CHECK(pwrite(fd,"end",3,256*1024)==3);
+    CHECK(pread(fd,copy,4,256*1024-1)==4 && !memcmp(copy,"\0end",4));
     CHECK(rmdir("scratch/b")==-1 && errno==ENOTEMPTY);
     CHECK(rename("scratch/b/item","elsewhere")==-1 && errno==EXDEV);
     CHECK(!unlink("scratch/b/item") && pread(fd,copy,3,0)==3 && !memcmp(copy,"ram",3));
@@ -39,6 +45,41 @@ static int temporary(void) {
     puts("[pass] tmpfs nested directories, open unlink, unmount restores disk");
     return 0;
 }
+static int package_files(void) {
+    int old=open("status",O_RDWR|O_CREAT,0600),next=open("status.new",O_RDWR|O_CREAT,0600);
+    CHECK(old>=0 && next>=0 && write(old,"old",3)==3 && write(next,"new",3)==3);
+    CHECK(!syscall(SYS_sync_file_range,next,0,3,7));
+    CHECK(syscall(SYS_renameat2,AT_FDCWD,"status.new",AT_FDCWD,"status",1)==-1 && errno==EEXIST);
+    CHECK(!rename("status.new","status") && pread(old,copy,3,0)==3 && !memcmp(copy,"old",3));
+    CHECK(pread(next,copy,3,0)==3 && !memcmp(copy,"new",3));
+    CHECK(!close(old) && !close(next));
+    int fd=open("status",O_RDWR);
+    CHECK(fd>=0 && read(fd,copy,3)==3 && !memcmp(copy,"new",3));
+    void *map=mmap(NULL,3,PROT_READ,MAP_SHARED,fd,0);
+    CHECK(map!=MAP_FAILED && !memcmp(map,"new",3) && !munmap(map,3));
+    CHECK(mmap(NULL,3,PROT_WRITE,MAP_SHARED,fd,0)==MAP_FAILED && errno==EOPNOTSUPP);
+    struct flock lock={.l_type=F_WRLCK,.l_whence=SEEK_SET};
+    CHECK(!fcntl(fd,F_SETLK,&lock));
+    int pid=fork(); CHECK(pid>=0);
+    if (!pid) {
+        if (fcntl(fd,F_GETLK,&lock) || lock.l_type!=F_WRLCK || lock.l_pid!=getppid()) _exit(1);
+        _exit(fcntl(fd,F_SETLK,&lock)==-1 && errno==EAGAIN?0:1);
+    }
+    int result;
+    CHECK(waitpid(pid,&result,0)==pid && result==0);
+    lock.l_type=F_UNLCK;
+    CHECK(!fcntl(fd,F_SETLK,&lock) && !close(fd) && !unlink("status"));
+    int pipefd[2]; struct stat st;
+    CHECK(!pipe(pipefd) && fstat(pipefd[0],&st)==0 && S_ISFIFO(st.st_mode));
+    CHECK(lseek(pipefd[0],1,SEEK_CUR)==-1 && errno==ESPIPE);
+    CHECK(!close(pipefd[0]) && !close(pipefd[1]));
+    struct timespec wall,mono;
+    CHECK(!clock_getres(CLOCK_REALTIME,&wall) && wall.tv_sec==0 && wall.tv_nsec==10000000);
+    CHECK(!clock_gettime(CLOCK_REALTIME,&wall) && !clock_gettime(CLOCK_MONOTONIC,&mono));
+    CHECK(wall.tv_sec>1700000000 && mono.tv_sec<wall.tv_sec && time(NULL)>=wall.tv_sec);
+    puts("[pass] package locks, rename replacement, pipe, mmap, sync and RTC");
+    return 0;
+}
 int main(int argc,char **argv) {
     struct stat st;
     CHECK(argc==2);
@@ -48,6 +89,7 @@ int main(int argc,char **argv) {
         CHECK(!temporary());
         CHECK(mkdir("test",0750)==0);
         CHECK(chdir("test")==0);
+        CHECK(!package_files());
         int fd=open("a",O_CREAT|O_RDWR|O_EXCL,0600);
         CHECK(fd>=0);
         CHECK(write(fd,data,sizeof(data))==sizeof(data));

@@ -37,6 +37,10 @@ make -s -j8 test-sigsys
 | Arch | `/usr/lib/ld-linux-x86-64.so.2` |
 | Fedora | `/usr/lib64/ld-linux-x86-64.so.2` |
 
+## Cài gói Ubuntu trên Mây OS
+
+[Mây OS](https://github.com/assnssters/may-os) dùng Ubuntu Base 24.04.4 LTS và có cấu hình APT riêng. `make test-apt` chạy trong QEMU với SF Kernel, RAM 896 MiB và một volume ext4 ghi được. [Log APT](apt.log) ghi hai lần boot, cài `hello`, `bc`, `file` cùng các phụ thuộc và kiểm tra lại sau khi khởi động. [Ảnh VGA](may.png) cho thấy kết quả cài gói tại dấu nhắc `may#`. [Thử nghiệm bổ sung](apt-tools.log) cài `curl`, `wget`, `nano` và tải cùng tệp qua hai chương trình HTTP.
+
 ## Các thử nghiệm dùng Alpine ngoài ma trận
 
 - [Docker Engine 27.5.1](docker-source.log) xuất container Alpine 3.21.3 thành tar phẳng 8.122.368 byte. [Cả ba cách chạy](docker-export.log) đọc được `/.dockerenv`, chạy bốn lệnh và trả về `apk-tools 2.14.6`. SHA256 của archive trước và sau khi chuyển từ máy ảo Linux khớp nhau.

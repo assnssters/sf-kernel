@@ -7,6 +7,7 @@
 #include <sys/epoll.h>
 #include <sys/select.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #define CHECK(expr) do { if (!(expr)) { perror(#expr); return 1; } } while (0)
@@ -17,6 +18,9 @@ int main(void) {
     int pair[2];
     char buf[80];
     CHECK(!socketpair(AF_UNIX,SOCK_STREAM,0,pair));
+    struct stat st;
+    CHECK(!fstat(pair[0],&st) && S_ISSOCK(st.st_mode));
+    CHECK(lseek(pair[0],0,SEEK_SET)==-1 && errno==ESPIPE);
     int ep=epoll_create1(EPOLL_CLOEXEC);
     struct epoll_event ev={.events=EPOLLIN,.data.u64=42};
     CHECK(ep>=0 && !epoll_ctl(ep,EPOLL_CTL_ADD,pair[0],&ev));
@@ -31,11 +35,16 @@ int main(void) {
     struct sockaddr_in addr=loopback(0),peer;
     socklen_t len=sizeof(addr);
     int udp=socket(AF_INET,SOCK_DGRAM,0),sender=socket(AF_INET,SOCK_DGRAM,0);
+    int errors=1; socklen_t size=sizeof(errors);
+    CHECK(!setsockopt(udp,IPPROTO_IP,IP_RECVERR,&errors,size));
+    errors=0;
+    CHECK(!getsockopt(udp,IPPROTO_IP,IP_RECVERR,&errors,&size) && errors==1);
     CHECK(!bind(udp,(void *)&addr,len) && !getsockname(udp,(void *)&addr,&len) && addr.sin_port);
     CHECK(sendto(sender,"ping",4,0,(void *)&addr,len)==4);
     fd_set set; FD_ZERO(&set); FD_SET(udp,&set);
     struct timeval delay={1,0};
     CHECK(select(udp+1,&set,NULL,NULL,&delay)==1 && FD_ISSET(udp,&set));
+    CHECK(recv(udp,buf,sizeof(buf),MSG_ERRQUEUE)==-1 && errno==EAGAIN);
     CHECK(recvfrom(udp,buf,sizeof(buf),0,(void *)&peer,&len)==4 && !memcmp(buf,"ping",4) && peer.sin_port);
     close(udp); close(sender);
     puts("[pass] UDP loopback sendto recvfrom select");

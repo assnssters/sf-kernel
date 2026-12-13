@@ -4,18 +4,70 @@ SF chạy rootfs Linux **amd64** dùng musl hoặc glibc theo hai cách. `make b
 
 Kernel viết bằng C freestanding và GNU assembly, khởi động qua BIOS. Nó chọn ABI theo nội dung tệp và chạy cả **ELF64 Linux** lẫn **PE32+ Windows** ở Ring 3. Hai ABI dùng chung bộ lập lịch, bộ nhớ và VFS. `make shell` mở `sfsh` làm PID 1, có thể gọi cả chương trình Linux và Windows từ cùng một dòng lệnh.
 
-[Kết quả sáu rootfs trên QEMU, ptrace và SIGSYS](docs/distros.md) · [Log kiểm thử](docs/test.log) · [Ảnh WinMain](docs/winmain.png)
+[Mây OS và APT](#mây-os-và-apt) · [Kết quả sáu rootfs trên QEMU, ptrace và SIGSYS](docs/distros.md) · [Log kiểm thử](docs/test.log) · [Ảnh WinMain](docs/winmain.png)
 
 ## Bản phát hành
 
 | Phiên bản | Tính năng | Điểm kiểm tra |
 | --- | --- | ---: |
+| [v0.3.0](https://github.com/assnssters/sf-kernel/releases/tag/v0.3.0) | Khởi động Mây OS từ ảnh ext4 độc lập, cập nhật chỉ mục và cài gói Ubuntu bằng APT | 175 mặc định + 3 Docker và [bài thử APT riêng](docs/apt.log) |
 | [v0.2.0](https://github.com/assnssters/sf-kernel/releases/tag/v0.2.0) | Toàn bộ bản QEMU, thêm `sfrun` với ptrace và SIGSYS, dùng chung ảnh ext4 và kiểm thử Docker export | 175 mặc định + 3 Docker |
 | [v0.1.0](https://github.com/assnssters/sf-kernel/releases/tag/v0.1.0) | Kernel x86-64, ELF64, PE32+, `sfsh`, lưu trữ, mạng và sáu rootfs trong QEMU | 108 |
 
 Mỗi bản có mã nguồn theo tag, gói `.tar.gz` chứa ảnh đĩa đã dựng và `SHA256SUMS`. Giải nén gói `sf-kernel-…-x86_64.tar.gz`, vào thư mục vừa tạo và chạy `./run.sh` để mở `sfsh` hoặc `./run.sh test` để chạy 37 kiểm tra gốc. Hai lệnh cần QEMU x86-64 và Python 3 trên máy chủ.
 
 ![sfsh nhận lệnh từ bàn phím PS/2 trong QEMU](docs/sfsh.png)
+
+## Mây OS và APT
+
+[Mây OS](https://github.com/assnssters/may-os) là dự án filesystem riêng, dựa trên Ubuntu Base 24.04.4 LTS amd64. SF Kernel khởi động từ đĩa BIOS và gắn ảnh Mây OS làm `/` qua virtio-blk. Cả `apt` và `dpkg` chạy trong máy ảo.
+
+### Chạy hai gói phát hành
+
+Tải `sf-kernel-v0.3.0-x86_64.tar.gz` từ [SF Kernel](https://github.com/assnssters/sf-kernel/releases/tag/v0.3.0) và `may-os-v1.0.0-amd64.ext4.gz` từ [Mây OS](https://github.com/assnssters/may-os/releases/tag/v1.0.0). Đặt hai tệp cạnh nhau trên máy Linux có QEMU x86-64 và Python 3.
+
+```sh
+tar -xzf sf-kernel-v0.3.0-x86_64.tar.gz
+cd sf-kernel-v0.3.0-x86_64
+./run.sh may ../may-os-v1.0.0-amd64.ext4.gz
+```
+
+Tại dấu nhắc `may#`, thử cài và chạy ba chương trình.
+
+```sh
+apt update
+apt install -y hello bc file
+hello
+echo '6*7' | bc
+file /usr/bin/hello
+dpkg -s hello
+exit
+```
+
+`hello` in `Hello, world!`, `bc` trả về `42` và `file` nhận dạng tệp ELF x86-64. `exit` ghi dữ liệu rồi tắt máy. Dùng `./run.sh may` để mở lại cùng hệ thống. Đặt `MAY_DIR` trỏ tới cùng một thư mục tuyệt đối khi chuyển sang phiên bản kernel khác.
+
+![Cài hello bằng APT và chạy hello, dpkg, bc trong Mây OS](docs/may.png)
+
+### Dựng từ hai kho mã nguồn
+
+Sau khi cài [công cụ biên dịch](#biên-dịch-và-chạy-thử), đặt hai thư mục `sf-kernel/` và `may-os/` cạnh nhau. Từ thư mục `sf-kernel/`, chạy các lệnh sau.
+
+```sh
+make -C ../may-os
+make -j8 may-image
+make may
+```
+
+- `make -C ../may-os` tạo `../may-os/build/may.ext4` dung lượng 1 GiB. Đặt `MAY_FS=/path/to/may.ext4` hoặc `MAY_FS=/path/to/may.ext4.gz` khi dùng ảnh khác.
+- `make may-image` lấy `build/boot.bin` và `build/kernel.bin` của SF sau khi biên dịch, tạo `state/may/boot.img` chứa lệnh khởi động `/sbin/may-init`. Lần đầu nó tạo bản sao ghi được `state/may/rootfs.ext4`. Những lần sau SF dựng lại đĩa khởi động và dùng lại volume này. `make clean` giữ nguyên `state/may/`.
+- `make may` thực hiện bước trên rồi chạy QEMU với 896 MiB RAM và mạng IPv4. Để thử trên một bản sao mới, dùng `make may MAY_DIR=state/may-thu`. Chờ QEMU thoát trước khi mở lại cùng một volume hoặc chạy `e2fsck -fn state/may/rootfs.ext4`.
+- `make may CMD="/bin/sh -ec 'hello && dpkg -s hello'"` chỉ chạy lệnh đã chỉ định. Mặc định `OPTIONS=sf.quiet=1` ẩn các dòng nạp ELF và khởi chạy tiến trình. Dùng `OPTIONS=sf.strace=1` để xem đường dẫn thực thi và thống kê syscall thiếu.
+
+### Kiểm tra APT trực tuyến
+
+`make -s test-apt` cần Internet, dùng bản sao tạm của `MAY_FS` và ghi `build/apt.log`. [Bài thử](tools/apt_test.py) kiểm tra hai lần boot, gồm xác minh chỉ mục qua `gpgv`, cài gói kèm phụ thuộc, chạy chương trình, kiểm tra trạng thái `dpkg`, cập nhật lần nữa và cài lại `hello`. `e2fsck -fn` kiểm tra volume sau mỗi lần tắt máy. [Bài thử APT](docs/apt.log) chạy riêng và không tính vào 178 điểm hồi quy.
+
+Trong [lần thử thêm](docs/apt-tools.log), `apt install -y curl wget nano` cài 17 gói. Sau khi khởi động lại, `curl` và GNU `wget` tải qua HTTP cùng tệp `InRelease` với SHA256 trùng khớp. Đã kiểm tra `nano --version`. Các cảnh báo về trang `man` xuất hiện do Ubuntu Base lược bỏ tài liệu này.
 
 ## Biên dịch và chạy thử
 
@@ -48,6 +100,8 @@ hello.exe
 | `make` | Tạo ảnh đĩa raw `build/sf.img` dung lượng 49 MiB |
 | `make run` | Chạy PID 1 của bộ thử ELF và PE, truyền serial ra terminal |
 | `make shell` / `make shell-gui` | Chạy `build/shell.img` qua serial hoặc cửa sổ QEMU |
+| `make may` | Khởi động Mây OS từ `MAY_FS` lần đầu, dùng lại dữ liệu trong `MAY_DIR` các lần sau |
+| `make test-apt` | Thử cài gói qua Internet trên volume tạm và kiểm tra lại sau khi boot |
 | `make shell-screenshot` | Gõ lệnh bằng PS/2 qua QMP, lưu `build/sfsh.png` và `build/shell-capture.log` |
 | `make sfrun` | Biên dịch trình chạy native tĩnh với musl |
 | `make -s -j8 test` | Chạy bộ thử gốc và các kiểm tra mở rộng, lưu log trong `build/` |
@@ -55,7 +109,7 @@ hello.exe
 | `make gui` | Mở cửa sổ QEMU, giữ hình cuối sau khi PID 1 thoát |
 | `make clean` | Xóa `build/` và `sfrun`, giữ cache rootfs ngoài `build/` |
 
-QEMU chạy TCG với `-cpu max`, một CPU, RAM 128 MiB mặc định và 384 MiB khi boot rootfs ngoài. Các đích kiểm thử và chụp ảnh chạy được trên máy không có màn hình. Để dùng `make gui`, `make shell-gui` hoặc `make app-gui`, cần phiên đồ họa và QEMU có GTK hoặc SDL. Trên Ubuntu có thể cài thêm `qemu-system-gui`.
+QEMU chạy TCG với `-cpu max`, một CPU, RAM 128 MiB mặc định, 384 MiB cho `make boot` và 896 MiB cho `make may`. Các đích kiểm thử và chụp ảnh chạy được trên máy không có màn hình. Để dùng `make gui`, `make shell-gui` hoặc `make app-gui`, cần phiên đồ họa và QEMU có GTK hoặc SDL. Trên Ubuntu có thể cài thêm `qemu-system-gui`.
 
 ## Khởi động rootfs Linux trong QEMU
 
@@ -68,7 +122,7 @@ make boot ROOTFS=alpine.tar.gz OPTIONS=sf.strace=1 \
     CMD="/bin/sh -c 'uname -a && cat /etc/os-release && ls / && apk --version'"
 ```
 
-[`tools/mkrootfs.sh`](tools/mkrootfs.sh) nhận thư mục, tar phẳng, `.tar.gz`, `.tar.xz`, `.tar.zst`, tar từ `docker export` hoặc ảnh raw chứa trực tiếp ext2/3/4. Công cụ dùng `mke2fs -d` cho cây tệp và tự dùng `fakeroot` nếu có khi người dùng thường nhập archive. `fakeroot` giúp giữ UID, GID và mode đặc biệt của tệp, nhất là với Arch. `--fs ext2`, `--fs ext3` hoặc `--fs ext4` chọn định dạng khi tạo ảnh mới. Với ảnh raw, công cụ sao chép hệ thống tệp sẵn có.
+[`tools/mkrootfs.sh`](tools/mkrootfs.sh) nhận thư mục, tar phẳng, `.tar.gz`, `.tar.xz`, `.tar.zst`, tar từ `docker export`, ảnh raw chứa trực tiếp ext2/3/4 hoặc ảnh `.ext4.gz`. Công cụ dùng `mke2fs -d` cho cây tệp và tự dùng `fakeroot` nếu có khi người dùng thường nhập archive. `fakeroot` giúp giữ UID, GID và mode đặc biệt của tệp, nhất là với Arch. `--fs ext2`, `--fs ext3` hoặc `--fs ext4` chọn định dạng khi tạo ảnh mới. Với ảnh raw hoặc `.ext4.gz`, công cụ sao chép hoặc giải nén hệ thống tệp sẵn có.
 
 `make boot-image ROOTFS=…` tạo đĩa BIOS `boot.img` cùng `rootfs.ext4` trong `BOOT_DIR` (mặc định `build`). `make boot` còn gắn volume qua virtio-blk và khởi động QEMU. Nếu không đặt `CMD`, [kernel](kernel/task.c) lần lượt tìm `/bin/sh`, `/bin/bash`, `/bin/busybox sh`, `/sbin/init`, `/init`. `CMD` chỉ định chương trình và đối số, dùng `/bin/sh -c` cho câu lệnh có toán tử. Trình nạp theo `PT_INTERP` trong ELF và giải liên kết trong rootfs, kể cả `/bin → usr/bin`, symlink tuyệt đối và đường dẫn `#!`.
 
@@ -214,10 +268,11 @@ Trong 37 điểm kiểm tra gốc, PID 1 dùng musl tĩnh gọi `fork` và `exec
 
 ## Giới hạn hiện tại
 
-- Đã kiểm chứng trên QEMU PC x86-64, BIOS, một CPU, IDE, virtio PCI kiểu legacy và VBE 640×480×32. Chưa kiểm chứng trên phần cứng thật. Kernel có 24 vị trí cho tiến trình và luồng, 32 descriptor hoặc handle mỗi bảng, stack người dùng 512 KiB và 2.048 nút VFS. Đường dẫn tối đa 191 byte, tối đa 16 đối số và 16 biến môi trường, mỗi chuỗi tối đa 511 byte chưa tính NUL.
+- Đã kiểm chứng trên QEMU PC x86-64, BIOS, một CPU, IDE, virtio PCI kiểu legacy và VBE 640×480×32. Chưa kiểm chứng trên phần cứng thật. Kernel có 24 vị trí cho tiến trình và luồng, 32 descriptor hoặc handle mỗi bảng, stack người dùng 512 KiB và 2.048 nút VFS. Đường dẫn tối đa 191 byte. ELF nhận tối đa 64 đối số và 64 biến môi trường, PE nhận tối đa 16 mỗi loại. Mỗi chuỗi tối đa 511 byte chưa tính NUL.
 - Các syscall Linux, dịch vụ NT và hàm xuất từ DLL mới bao phủ một phần API. Tệp ELF cần đủ thư viện trong rootfs. Ứng dụng PE cần các DLL và hàm import tương thích. Chưa hỗ trợ PE 32-bit, export chuyển tiếp, SEH đầy đủ hoặc số syscall trực tiếp của từng bản Windows. Tối đa 12 module PE, kể cả EXE.
-- Ma trận kiểm tra việc chạy shell, tiện ích và in phiên bản trình quản lý gói. Cài đặt gói, khởi động toàn bộ dịch vụ hệ thống và `systemd` chưa được kiểm chứng. Kernel chỉ hỗ trợ `mmap` riêng tư, tối đa 64 MiB mỗi lần. Mạng SF hiện dùng IPv4, `AF_UNIX` hỗ trợ cặp socket stream. Kiểm tra DNS và HTTP dùng máy chủ cục bộ.
-- Bộ đọc ext2 của đĩa BIOS giới hạn initramfs ở `(12 + 1024) × 4096 = 4.243.456` byte. FAT32 hỗ trợ tên ngắn 8.3. Giới hạn này của initramfs không áp dụng cho volume rootfs ngoài. Mỗi tệp tmpfs tối đa 64 KiB. Dữ liệu tmpfs và Registry mất khi khởi động lại.
+- Mây OS dùng `main` của `noble`, `noble-updates` và `noble-security`. Trong hệ thống một người dùng này, APT tải bằng quyền root, xác minh chữ ký kho và mã băm gói. APT tắt PTY và mặc định bỏ qua `Recommends`. Chưa kiểm chứng nâng cấp toàn hệ thống, `systemd` hoặc các gói đòi hỏi dịch vụ chạy nền. Ma trận sáu rootfs vẫn chỉ truy vấn phiên bản trình quản lý gói.
+- SF hỗ trợ khóa `fcntl` toàn tệp, `mmap` riêng tư tối đa 128 MiB mỗi lần và ánh xạ `MAP_SHARED` tệp chỉ đọc dưới dạng bản sao tại thời điểm ánh xạ. `sync_file_range` đồng bộ cả volume. Đồng hồ realtime lấy mốc UTC từ RTC khi boot, đồng hồ monotonic dùng PIT 100 Hz. Mạng SF dùng IPv4, `AF_UNIX` hỗ trợ cặp socket stream. UDP nhận tùy chọn `IP_RECVERR` nhưng chưa xếp hàng lỗi ICMP.
+- Bộ đọc ext2 của đĩa BIOS giới hạn initramfs ở `(12 + 1024) × 4096 = 4.243.456` byte. FAT32 hỗ trợ tên ngắn 8.3. Giới hạn này của initramfs không áp dụng cho volume rootfs ngoài. Mỗi tệp tmpfs tối đa 32 MiB, cấp phát theo nhu cầu. Dữ liệu tmpfs và Registry mất khi khởi động lại.
 - SF dùng [lwext4](third_party/lwext4/LICENSE) tại `b2d8fe025940cf4091fc40334aedd64d56034cdc`, tắt journaling và xattr. Ảnh ext4 mới được tạo với `^metadata_csum_seed,^orphan_file`. Bộ thử kiểm tra tắt máy bình thường và `e2fsck -fn`. Độ bền khi mất điện chưa được kiểm tra. Ở chế độ ảnh native, chỉ tệp thường, thư mục và symlink được đưa vào cây tạm. UID/GID giả không thay thế cơ chế phân quyền của host.
 - `sfrun` cần Linux amd64 cho phép seccomp và các syscall `process_vm_readv`/`process_vm_writev`. Backend ptrace cần quyền theo dõi tiến trình con. Backend SIGSYS dành tín hiệu `SIGSYS` cho trình chạy. Trình chạy native nhận ELF và script `#!`, các ví dụ PE chạy trong SF qua QEMU.
 - Tên đường dẫn và khóa Registry phía NT giới hạn ở ASCII. Các callback cửa sổ chạy đồng bộ. `MessageBoxA` vẽ lên framebuffer rồi trả về ngay, chưa có tương tác chuột hoặc bàn phím.

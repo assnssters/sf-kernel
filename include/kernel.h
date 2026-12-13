@@ -84,13 +84,14 @@ void arch_activate(Vm *, u64, u64);
 void arch_reset_fp(void *);
 _Noreturn void resume(Frame *);
 extern u64 ticks;
+extern u64 boot_time;
 extern u64 preemptions;
 #define HZ 100
 
-enum { E_PERM=1, E_NOENT=2, E_SRCH=3, E_INTR=4, E_IO=5, E_NOEXEC=8, E_BADF=9,
+enum { E_PERM=1, E_NOENT=2, E_SRCH=3, E_INTR=4, E_IO=5, E_2BIG=7, E_NOEXEC=8, E_BADF=9,
        E_CHILD=10, E_AGAIN=11, E_NOMEM=12, E_ACCES=13, E_FAULT=14, E_BUSY=16, E_EXIST=17, E_XDEV=18,
        E_NOTDIR=20, E_ISDIR=21, E_INVAL=22, E_MFILE=24, E_NOTTY=25, E_FBIG=27,
-       E_ROFS=30, E_NOSYS=38, E_NOTEMPTY=39, E_OPNOTSUPP=95, E_TIMEDOUT=110 };
+       E_SPIPE=29, E_ROFS=30, E_NOLCK=37, E_NOSYS=38, E_NOTEMPTY=39, E_OPNOTSUPP=95, E_TIMEDOUT=110 };
 
 #define PATH_MAX 192
 #define MAX_FD 32
@@ -99,7 +100,7 @@ typedef struct Node {
     char path[PATH_MAX];
     enum NodeKind kind;
     const u8 *data;
-    size_t size;
+    size_t size,capacity;
     u32 mode;
     u32 ino,uid,gid,links,atime,mtime,opens;
     bool disk;
@@ -162,6 +163,8 @@ int install(enum ObjectKind, int);
 int open_file(const char *, unsigned, bool);
 int close_fd(int);
 i64 file_lock(int,unsigned);
+i64 record_lock(Object *,int,u64);
+void unlock_records(int,Node *);
 int pipe_create(u64,int);
 void net_init(void);
 void net_poll(void);
@@ -229,10 +232,10 @@ Frame *schedule(bool);
 void linux_call(Frame *);
 void nt_call(Frame *);
 
-#define MAX_ARGS 16
+#define MAX_ARGS 64
 #define ARG_SIZE 512
 typedef struct { char argv[MAX_ARGS][ARG_SIZE], env[MAX_ARGS][ARG_SIZE]; int argc, envc; } Args;
-extern bool strace_enabled;
+extern bool strace_enabled,quiet_exec;
 void strace_summary(void);
 typedef struct { Vm *vm; u64 entry, sp, gs; enum Abi abi; } Image;
 int exec_image(const char *, const Args *);

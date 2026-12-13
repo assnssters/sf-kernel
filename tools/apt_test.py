@@ -1,0 +1,66 @@
+"""Run Ubuntu apt/dpkg in Mây OS on a disposable persistent volume."""
+from pathlib import Path
+import shlex
+import subprocess
+import sys
+import tempfile
+from serial import Serial
+
+
+source = Path(sys.argv[1]).resolve(strict=True)
+log = Path('build/apt.log')
+
+
+def run(argv, timeout):
+    with log.open('ab') as out:
+        result = subprocess.run(['timeout', '-k', '5', str(timeout), *argv], stdout=out, stderr=subprocess.STDOUT)
+    if result.returncode:
+        raise SystemExit(f'Failed: {argv[0]}\n{log.read_text(errors="replace")[-2400:]}')
+
+
+def verify(text, expected):
+    for marker in expected:
+        if marker not in text:
+            raise SystemExit(f'Missing {marker!r}, see {log}')
+    for error in ('[exception]', 'Cannot mmap file', 'E: ', 'W: ', 'Err:'):
+        if error in text:
+            raise SystemExit(f'{error!r} in guest output, see {log}')
+
+
+log.write_text('')
+with tempfile.TemporaryDirectory(dir='build') as tmp:
+    work = Path(tmp)
+    make = ['make', '-s', '--no-print-directory', 'may', f'MAY_DIR={work}', f'MAY_FS={source}']
+    fsck = ['e2fsck', '-fn', work/'rootfs.ext4']
+    script = ('cat /etc/os-release; date -u; test ! -e /usr/bin/hello; '
+              'apt update; apt install -y hello bc file; hello; file /usr/bin/hello; echo 6*7 | bc')
+    command = shlex.join(['/bin/sh', '-ec', script])
+    run([*make, f'CMD={command}', 'OPTIONS='], 480)
+    verify(log.read_text(errors='replace'),
+           ['ID=may', 'noble InRelease', 'noble-updates InRelease', 'noble-security InRelease',
+            '/usr/bin/gpgv ', 'Setting up hello ', 'Setting up bc ', 'Setting up file ',
+            'Hello, world!', '/usr/bin/hello: ELF 64-bit', '\n42\n'])
+    run(fsck, 60)
+    print('Ubuntu indexes verified, packages installed, first e2fsck clean', flush=True)
+    # Rebuild the boot disk with the normal init and use its interactive shell.
+    tty = Serial(['timeout', '-k', '5', '480', *make], work/'reboot.log')
+    try:
+        verify(tty.expect('may# ', 30), ['May OS 1', 'external root mounted on /'])
+        for line, expected in [
+            ('dpkg -s hello bc file | grep ^Status', ['Status: install ok installed\n'*3]),
+            ('hello && file /usr/bin/hello && echo 7*8 | bc', ['Hello, world!', '/usr/bin/hello: ELF 64-bit', '\n56\n']),
+            ('apt update', ['noble InRelease', 'noble-updates InRelease', 'noble-security InRelease']),
+            ('apt install -y hello', ['hello is already the newest version']),
+            ('apt install -y --reinstall hello && hello', ['Setting up hello ', 'Hello, world!']),
+            ('dpkg --audit > /tmp/audit && test ! -s /tmp/audit', [])
+        ]:
+            tty.send(line+' && echo ok\n')
+            verify(tty.expect('may# ', 220).partition('\n')[2], [*expected, 'ok\n'])
+        tty.send('exit\n')
+        tty.expect(r'\[init\] status=0 .*\n')
+        if tty.guest.wait(timeout=5): raise SystemExit('Reboot failed')
+    finally:
+        tty.close()
+        with log.open('ab') as out: out.write(tty.log)
+    run(fsck, 60)
+    print(f'Packages verified after reboot, second e2fsck clean. See {log}')

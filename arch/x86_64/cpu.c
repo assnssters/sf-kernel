@@ -12,9 +12,37 @@ static u8 emergency[8192] __attribute__((aligned(16)));
 extern u64 gdt[], vectors[];
 extern char stack_end[], syscall_entry[];
 static u8 initial_fp[512] __attribute__((aligned(16)));
-u64 ticks;
+u64 ticks,boot_time;
+
+static u8 cmos(u8 reg) {
+    outb(0x70,reg);
+    return inb(0x71);
+}
+static bool leap(unsigned year) { return !(year%4) && (year%100 || !(year%400)); }
+/* PC RTC in UTC. Read a consistent snapshot even across a second rollover. */
+static u64 rtc_time(void) {
+    static const u8 regs[]={0,2,4,7,8,9,0x32};
+    static const u8 days[]={31,28,31,30,31,30,31,31,30,31,30,31};
+    u8 mode=cmos(11),v[COUNT(regs)];
+    for (int retry=0;retry<10000;retry++) {
+        if (cmos(10)&128) continue;
+        for (unsigned i=0;i<COUNT(regs);i++) v[i]=cmos(regs[i]);
+        if ((cmos(10)&128) || v[0]!=cmos(0)) continue;
+        bool pm=v[2]&128; v[2]&=127;
+        if (!(mode&4)) for (unsigned i=0;i<COUNT(v);i++) v[i]=(v[i]>>4)*10+(v[i]&15);
+        if (!(mode&2)) v[2]=v[2]%12+(pm?12:0);
+        unsigned year=(v[6]>=19 && v[6]<=21?v[6]:20)*100+v[5];
+        if (year<1970 || !v[4] || v[4]>12 || !v[3] || v[3]>31) return 0;
+        u64 d=v[3]-1;
+        for (unsigned y=1970;y<year;y++) d+=365+leap(y);
+        for (unsigned m=1;m<v[4];m++) d+=days[m-1]+(m==2 && leap(year));
+        return ((d*24+v[2])*60+v[1])*60+v[0];
+    }
+    return 0;
+}
 
 void arch_init(void) {
+    boot_time=rtc_time();
     tss.rsp[0] = (u64)stack_end;
     tss.ist[0] = (u64)(emergency + sizeof(emergency));
     tss.map = sizeof(tss);

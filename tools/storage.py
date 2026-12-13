@@ -23,6 +23,7 @@ for fs,bus in [('ext2','ide'),('ext3','virtio'),('ext4','virtio')]:
             expect='persistent write and sync' if action=='write' else '65536 bytes metadata links after reboot'
             assert '[pass] '+expect in result, result
             if action=='write':
+                assert '[pass] package locks, rename replacement, pipe, mmap, sync and RTC' in result, result
                 assert '[pass] flock hardlink dup release, statfs and prctl' in result, result
                 assert '[pass] tmpfs nested directories, open unlink, unmount restores disk' in result, result
             tty.send('exit\n')

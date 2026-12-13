@@ -1,5 +1,6 @@
 """Import an unpacked Linux tree, tar stream or raw ext filesystem, without mounting."""
 import argparse
+import gzip
 import os
 from pathlib import Path
 import shutil
@@ -39,6 +40,19 @@ def create(src, output, fs='ext4'):
         raise SystemExit('Input and output must be distinct')
     if src.is_dir() and output.resolve().is_relative_to(src.resolve()):
         raise SystemExit('Place the output outside the rootfs')
+    if src.is_file() and src.name.endswith('.ext4.gz'):
+        with tempfile.TemporaryDirectory(dir=output.parent) as work:
+            image=Path(work)/'image'
+            with gzip.open(src,'rb') as reader, image.open('wb') as writer:
+                while block:=reader.read(1024*1024):
+                    if block.count(0)==len(block):
+                        writer.seek(len(block),1)
+                    else:
+                        writer.write(block)
+                writer.truncate()
+            if not raw(image): raise SystemExit('Expected a compressed ext filesystem')
+            image.replace(output)
+        return
     # Preserve owners and execute-only modes in the image while allowing mke2fs
     # to read the temporary files under an unprivileged account.
     if os.geteuid() and src.is_file() and not raw(src) and shutil.which('fakeroot'):
