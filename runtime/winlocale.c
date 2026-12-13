@@ -220,6 +220,11 @@ EXPORT DWORD WINAPI FormatMessageW(DWORD flags,LPCVOID src,DWORD id,DWORD lang,L
     case ERROR_INVALID_PARAMETER: msg=L"The parameter is incorrect.\r\n"; break;
     case ERROR_HANDLE_EOF: msg=L"Reached the end of the file.\r\n"; break;
     case ERROR_ALREADY_EXISTS: msg=L"Cannot create a file when that file already exists.\r\n"; break;
+    case WSAEADDRINUSE: msg=L"The socket address is already in use.\r\n"; break;
+    case WSAECONNREFUSED: msg=L"The remote computer refused the connection.\r\n"; break;
+    case WSAECONNRESET: msg=L"The remote computer reset the connection.\r\n"; break;
+    case WSAETIMEDOUT: msg=L"The connection timed out.\r\n"; break;
+    case WSAEWOULDBLOCK: msg=L"The socket operation would block.\r\n"; break;
     }
     if (!msg || !dst) { SetLastError(ERROR_MR_MID_NOT_FOUND); return 0; }
     DWORD n=wlen(msg);

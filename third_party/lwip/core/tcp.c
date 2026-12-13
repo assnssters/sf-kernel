@@ -689,7 +689,9 @@ tcp_bind(struct tcp_pcb *pcb, const ip_addr_t *ipaddr, u16_t port)
      We do not dump TIME_WAIT pcb's; they can still be matched by incoming
      packets using both local and remote IP addresses and ports to distinguish.
    */
-  if (ip_get_option(pcb, SOF_REUSEADDR)) {
+  /* SF: allow a Winsock listener to restart while old connections drain.
+     The live binding check below still requires explicit SO_REUSEADDR. */
+  if (ip_get_option(pcb, SOF_REUSEADDR | SOF_REUSE_TIMEWAIT)) {
     max_pcb_list = NUM_TCP_PCB_LISTS_NO_TIME_WAIT;
   }
 #endif /* SO_REUSE */
@@ -1124,7 +1126,7 @@ tcp_connect(struct tcp_pcb *pcb, const ip_addr_t *ipaddr, u16_t port,
     }
   } else {
 #if SO_REUSE
-    if (ip_get_option(pcb, SOF_REUSEADDR)) {
+    if (ip_get_option(pcb, SOF_REUSEADDR | SOF_REUSE_TIMEWAIT)) {
       /* Since SOF_REUSEADDR allows reusing a local address, we have to make sure
          now that the 5-tuple is unique. */
       struct tcp_pcb *cpcb;

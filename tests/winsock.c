@@ -53,6 +53,23 @@ int main(int argc,char **argv) {
     CHECK(WSAPoll(&p,1,0)==1 && p.revents==POLLNVAL);
     puts("[pass] raw IPv4 loopback, IP_TTL, WSAPoll timeout, data and closed handle");
 
+    SOCKET server=socket(AF_INET,SOCK_STREAM,0),next=socket(AF_INET,SOCK_STREAM,0);
+    CHECK(!bind(server,(SOCKADDR *)&loop,sizeof(loop)) && !listen(server,2));
+    len=sizeof(loop);
+    CHECK(!getsockname(server,(SOCKADDR *)&loop,&len) && loop.sin_port);
+    int reuse=1;
+    len=sizeof(reuse);
+    CHECK(!getsockopt(next,SOL_SOCKET,SO_REUSEADDR,(char *)&reuse,&len) && !reuse);
+    CHECK(bind(next,(SOCKADDR *)&loop,sizeof(loop))==SOCKET_ERROR && WSAGetLastError()==WSAEADDRINUSE);
+    SOCKET client=socket(AF_INET,SOCK_STREAM,0);
+    CHECK(!connect(client,(SOCKADDR *)&loop,sizeof(loop)));
+    SOCKET peer=accept(server,NULL,NULL);
+    CHECK(peer!=INVALID_SOCKET && !closesocket(peer) && !closesocket(server));
+    CHECK(!recv(client,buf,1,0) && !closesocket(client));
+    Sleep(30);
+    CHECK(!bind(next,(SOCKADDR *)&loop,sizeof(loop)) && !listen(next,2) && !closesocket(next));
+    puts("[pass] live listener conflict and immediate TCP restart after FIN");
+
     SOCKET s=socket(info->ai_family,info->ai_socktype,info->ai_protocol);
     u_long nonblock=1;
     CHECK(s!=INVALID_SOCKET && !ioctlsocket(s,FIONBIO,&nonblock));

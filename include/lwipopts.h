@@ -23,3 +23,5 @@ extern unsigned short sf_dns_port;
 #define TCP_SND_BUF 32768
 #define TCP_LISTEN_BACKLOG 1
 #define SO_REUSE 1
+/* SF Winsock permits listener restarts without sharing active bindings. */
+#define SOF_REUSE_TIMEWAIT 0x40U

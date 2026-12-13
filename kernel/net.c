@@ -236,7 +236,11 @@ static int create_socket(int type,int flags,unsigned protocol) {
     s->type=type;
     s->pid=current->pid;
     if (type==STREAM) {
-        struct tcp_pcb *tcp=tcp_new(); if (tcp) attach(s,tcp);
+        struct tcp_pcb *tcp=tcp_new();
+        if (tcp) {
+            if (current->abi==WINDOWS) ip_set_option(tcp,SOF_REUSE_TIMEWAIT);
+            attach(s,tcp);
+        }
     } else if (type==DGRAM) {
         s->udp=udp_new(); if (s->udp) udp_recv(s->udp,datagram,s);
     } else if (type==RAW) {
@@ -472,6 +476,8 @@ i64 socket_call(Syscall *f) {
         if (nr==55) {
             if (b==0 && c==11 && s->udp) val=s->recverr;
             else if (b==0 && c==2 && s->raw) val=s->raw->ttl;
+            else if (b==1 && c==2 && s->tcp) val=!!ip_get_option(s->tcp,SOF_REUSEADDR);
+            else if (b==1 && c==2 && s->udp) val=!!ip_get_option(s->udp,SOF_REUSEADDR);
             else if (b==1 && c==4) { val=s->error; s->error=0; }
             else if (b==1 && c==3) val=s->type==LOCAL?STREAM:s->type;
             else if (b==1 && (c==7 || c==8)) val=32768;
@@ -498,7 +504,9 @@ i64 socket_call(Syscall *f) {
     }
     if (nr==50) {
         if (!s->tcp || s->listen) return -E_INVAL;
-        struct tcp_pcb *l=tcp_listen_with_backlog(s->tcp,MIN(b,32)); if (!l) return -E_NOMEM;
+        err_t err;
+        struct tcp_pcb *l=tcp_listen_with_backlog_and_err(s->tcp,MIN(b,32),&err);
+        if (!l) return err==ERR_USE?-98:-E_NOMEM;
         s->tcp=l; s->listen=true; tcp_arg(l,s); tcp_accept(l,accepted); return 0;
     }
     if (nr==43 || nr==288) {
@@ -511,6 +519,7 @@ i64 socket_call(Syscall *f) {
     if (dst.family!=2) return -97;
     ip_addr_t ip={dst.addr}; u16 port=lwip_ntohs(dst.port);
     if (nr==49) {
+        if (s->tcp && (s->tcp->local_port || s->listen)) return -E_INVAL;
         err_t err=s->udp?udp_bind(s->udp,&ip,port):s->tcp?tcp_bind(s->tcp,&ip,port):s->raw?raw_bind(s->raw,&ip):ERR_ARG;
         return err?-98:0;
     }
@@ -521,7 +530,8 @@ i64 socket_call(Syscall *f) {
     if (!s->tcp || s->listen) return -E_INVAL;
     if (s->connected) return 0;
     if (!s->pending) {
-        if (tcp_connect(s->tcp,&ip,port,connected)!=ERR_OK) return -101;
+        err_t err=tcp_connect(s->tcp,&ip,port,connected);
+        if (err!=ERR_OK) return err==ERR_USE?-98:-101;
         s->pending=true;
         if (o->flags&2048) return -115;
     }

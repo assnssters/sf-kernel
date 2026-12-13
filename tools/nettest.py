@@ -50,7 +50,7 @@ def windows(server,dns):
     print(result.stdout,end='')
     if result.returncode or not dns.answered or not dns.negative or body not in result.stdout or '[init] status=0 ' not in result.stdout:
         raise SystemExit('WinSock guest or local DNS/HTTP check failed')
-    print('WinSock verified DNS A, NXDOMAIN, raw IPv4 loopback, polling and HTTP')
+    print('WinSock verified DNS A, NXDOMAIN, raw IPv4 loopback, polling, TCP restart and HTTP')
 
 
 winsock=sys.argv[1:]==['--winsock']
