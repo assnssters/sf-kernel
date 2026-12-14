@@ -37,7 +37,7 @@ Sau khi đăng nhập, [bảng tài nguyên](docs/winmng.md#dashboard) hiển th
 
 Mở [File Manager](docs/winmng.md#file-manager) để duyệt ổ `C:\`, tìm và sửa văn bản UTF-8, tải tệp lên hoặc xuống, sao chép, di chuyển và xoá cả cây thư mục. Mục **Properties** hiển thị dung lượng thư mục và số byte còn trống trên ổ. WinMNG có thể nén và giải nén ZIP, TAR và TAR.GZ.
 
-Trang [Monitor](docs/winmng.md#monitor) hỗ trợ chụp ảnh JPEG của console 640×480 và desktop `xstart` 1024×768. Dịch vụ tự khởi động trên tty1 chỉ đọc được màn hình khi tty1 đang hiển thị. Chuyển sang tty2 sẽ chặn thao tác này đến khi quay về tty1. Quyền `screen-capture` áp dụng cho cả Linux và Windows. `make test-winmng WINMNG=./winmng.exe` so sánh ảnh JPEG đã giải mã với ảnh VGA lấy trực tiếp từ QEMU.
+Trang [Monitor](docs/winmng.md#monitor) hỗ trợ chụp ảnh JPEG của console 640×480 và xem trực tiếp desktop `xstart` 1024×768. Chuyển từ tty1 sang tty2 sẽ chặn cả yêu cầu chụp mới lẫn luồng đang mở của dịch vụ trên tty1. Quyền `screen-capture` áp dụng cho cả Linux và Windows. Cài `python3-websockets` phiên bản 15 trở lên để chạy bài thử. Bài thử ghép từng vùng ảnh JPEG từ WebSocket rồi đối chiếu [hình lúc mở menu](docs/winmng-launcher.png) và khi đóng menu với VGA của QEMU.
 
 Chạy `make test-winmng WINMNG=./winmng.exe` để kiểm tra trên volume tạm. Bài thử tạo mật khẩu cho lần chạy đầu, đăng nhập khi chạy từ Bash rồi đăng nhập lại sau khi dịch vụ tự khởi động. Cả hai lần đều đối chiếu tệp 262.148 byte, phần tải xuống qua HTTP 206 và nội dung của ba định dạng nén. Bài thử cũng kiểm tra thư mục `C:\SfFiles` đã được xoá sau lần khởi động thứ hai.
 

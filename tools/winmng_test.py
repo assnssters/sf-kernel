@@ -42,7 +42,8 @@ def dashboard(tty, port, password, service_pid=None):
     # Use the first-run password for this disposable volume. Each check gets
     # its own browser session, including after the automatic service start.
     base = f'http://127.0.0.1:{port}'
-    browser = build_opener(ProxyHandler({}), HTTPCookieProcessor(CookieJar()))
+    cookies = CookieJar()
+    browser = build_opener(ProxyHandler({}), HTTPCookieProcessor(cookies))
     with browser.open(base+'/login', urlencode({'password': password}).encode(), timeout=45) as response:
         html = response.read()
         if response.url != base+'/' or b'WinMNG' not in html or b'</html>' not in html:
@@ -94,7 +95,7 @@ def dashboard(tty, port, password, service_pid=None):
           f"C:\\ ext4 {metrics['disk']['total_gb']} GiB, "
           f"sf0 RX {nic['recv_kbps']} TX {nic['sent_kbps']} kbps", flush=True)
     files(browser, base, service_pid is not None)
-    monitor(tty, browser, base, Path(os.environ['SFOS_DIR']), service_pid is not None)
+    monitor(tty, browser, cookies, base, Path(os.environ['SFOS_DIR']), service_pid is not None)
     with browser.open(base+'/logout', timeout=10) as response:
         if response.url != base+'/login':
             raise RuntimeError('WinMNG logout did not return to the login page')

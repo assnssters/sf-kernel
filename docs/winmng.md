@@ -93,11 +93,17 @@ After login, open `/monitor`. The local display in `/api/monitor/list` follows t
 | `xstart` | 1024×768 | 717×538 |
 | tty2 while WinMNG belongs to tty1 | 640×480 | HTTP 503, Win32 access denied |
 
-The [monitor check](../tools/winmng_display.py) decodes each image and compares it with an independent QEMU `screendump` over a temporary Unix socket. It checks bright text separately from the background, changes terminals, returns to the desktop and exits back to Bash. `build/winmng-desktop.png` contains the decoded desktop image. `SF_QMP` selects the optional local QMP socket in `run.sh`.
+The [monitor check](../tools/winmng_display.py) decodes each image and compares it with an independent QEMU `screendump` over a temporary Unix socket. It checks bright text separately from the background, changes terminals, returns to the desktop and exits back to Bash. `SF_QMP` selects the optional local QMP socket in `run.sh`.
+
+The same signed-in client opens `/ws/rdp` in view-only mode with JPEG quality 70, scale 0.7, a target of four frames per second and frame acknowledgements. The first frame covers the desktop. Each subsequent packet carries a rectangle and a JPEG. The test applies each update to the previous frame, opens and closes Applications with the QEMU keyboard and compares the menu area separately. Switching to tty2 must return Win32 error 5 on the existing stream as well as HTTP 503 on a new screenshot request.
+
+The decoded [desktop screenshot](winmng-desktop.png) and [frame with Applications open](winmng-launcher.png) come from the supplied WinMNG build. A local run writes both PNGs to `build/`.
 
 GDI reads a rectangle of the visible framebuffer into a 32-bit `BI_RGB` DIB using `SRCCOPY` with optional `CAPTUREBLT`. `COLORONCOLOR` scaling uses nearest-neighbor samples. The [MinGW fixture](../tests/wingdi.c) also checks clipped monitor enumeration, bitmap selection, both row orders, overlap and invalid bounds. [Process policy](policy.md) can deny screen reads independently of terminal visibility. Remote input and audio capture are unsupported.
 
 ## Reproducing the check
+
+The optional WinMNG check also uses Python `websockets` 15 or newer. On Ubuntu 26.04 install `python3-websockets`.
 
 ```sh
 make -j8 test-services
@@ -117,4 +123,4 @@ Both boots exercise the console listener, Ctrl+C, service restarts, HTTP respons
 
 SFOS maps `C:\Users\root` to `/root`, so WinMNG can reuse `/root/.winmng` on existing volumes. The system DLLs are available at `C:\Windows\System32` and the legacy `C:\System32`. Both paths resolve to `/Windows/System32`. `C:\Program Files`, `C:\ProgramData` and the profile's `AppData` directories are writable on the guest volume.
 
-The WinMNG 2 release with SHA-256 `20fa0afd3e33a04e25c29b0e46a9f999cccbfe59cf6a610ca3ce301da09eca25` resolved 288 of 288 distinct imports. Requests to `/` before login returned 303 to `/login`. The login page returned 1,816 bytes. The authenticated dashboard returned 58,097 bytes, File Manager returned 105,099 bytes and Monitor returned 147,422 bytes, each with HTTP 200. Both boots showed six processes, including `winmng.exe` at PID 6 in Bash and PID 2 after automatic startup. PIDs and rates can vary. The live WebSocket stream remains unverified.
+The WinMNG 2 release with SHA-256 `20fa0afd3e33a04e25c29b0e46a9f999cccbfe59cf6a610ca3ce301da09eca25` resolved 288 of 288 distinct imports. Requests to `/` before login returned 303 to `/login`. The login page returned 1,816 bytes. The authenticated dashboard returned 58,097 bytes, File Manager returned 105,099 bytes and Monitor returned 147,422 bytes, each with HTTP 200. Both boots showed six processes, including `winmng.exe` at PID 6 in Bash and PID 2 after automatic startup. PIDs and rates can vary. In one service run the full WebSocket frame and the two launcher transitions had maximum per-channel mean absolute errors of 2.65, 2.78 and 2.64 on a scale of 0–255 against the scaled VGA reference.
