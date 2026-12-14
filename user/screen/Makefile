@@ -1,28 +1,19 @@
-GUI := build/screen
-SCREEN := $(addprefix $(GUI)/,sfscreen clock memory notes.exe sky.rgb keymap)
-GUI_CFLAGS := -std=gnu11 -O2 -Wall -Wextra -Werror -Wno-unused-parameter -Iinclude -I$(GUI) -s \
-              -Wl,--dynamic-linker=/.sfgui/ld-linux-x86-64.so.2,--disable-new-dtags,-rpath,/.sfgui
-XDG_XML ?= /usr/share/wayland-protocols/stable/xdg-shell/xdg-shell.xml
-$(GUI)/xdg-%.h: $(XDG_XML)
-	@mkdir -p $(@D)
-	wayland-scanner $*-header $< $@
-$(GUI)/xdg.c: $(XDG_XML)
-	@mkdir -p $(@D)
-	wayland-scanner private-code $< $@
-$(GUI)/glyphs.h $(GUI)/keymap $(GUI)/sky.rgb &: tools/desktop_art.py
-	@mkdir -p $(GUI)
-	python3 $< $(GUI)
-$(GUI)/sfscreen: user/screen/desktop.c user/screen/x11.c user/screen/wayland.c $(GUI)/xdg.c $(GUI)/xdg-server.h user/screen/desktop.h include/screen.h
-	$(KCC) $(GUI_CFLAGS) $(filter %.c,$^) -lwayland-server -o $@
-$(GUI)/clock: user/screen/clock.c
-	$(KCC) $(GUI_CFLAGS) $< -lxcb -lm -o $@
-$(GUI)/memory: user/screen/memory.c $(GUI)/xdg.c $(GUI)/xdg-client.h
-	$(KCC) $(GUI_CFLAGS) $(filter %.c,$^) -lwayland-client -o $@
-$(GUI)/notes.exe: user/screen/notes.c
-	@mkdir -p $(@D)
-	$(WINCC) $(WINFLAGS) -Wl,-e,start,--subsystem,windows $< -o $@ -lkernel32 -luser32
-$(GUI)/sfscreen $(GUI)/clock $(GUI)/memory: user/screen/draw.h $(GUI)/glyphs.h
-build/shell.img build/sfos/boot.img: $(SCREEN) third_party/winui/LICENSE
+DESKTOP_SRC ?= user/sf-desktop/native
+ifneq ($(wildcard $(DESKTOP_SRC)/desktop.mk),)
+include $(DESKTOP_SRC)/desktop.mk
+else
+# Only fetch SF Desktop when a graphical image is requested. The upstream
+# reference trees inside sf-desktop are optional and can stay uninitialized.
+SCREEN := desktop-bootstrap
+.PHONY: desktop-bootstrap
+desktop-bootstrap:
+	git submodule update --init --depth 1 -- user/sf-desktop
+	@test -f $(DESKTOP_SRC)/desktop.mk || { echo 'Missing $(DESKTOP_SRC)/desktop.mk' >&2; exit 1; }
+	$(MAKE) desktop
+endif
+.PHONY: desktop
+desktop: $(SCREEN)
+build/shell.img build/sfos/boot.img: $(SCREEN)
 ifneq ($(filter sfos sfos-image sfos-gui,$(MAKECMDGOALS)),)
 boot-disk: $(SCREEN)
 endif
@@ -38,6 +29,8 @@ test-screen-sfos: build/sfos/boot.img
 	@set -eu; work=$$(mktemp -d build/screen-XXXXXXXX); trap 'rm -rf -- "$$work"' EXIT; \
 	tools/mkrootfs.sh "$(SFOS_FS)" "$$work/rootfs.ext4"; \
 	python3 tools/screen_test.py $(MACHINE) -drive "if=none,id=root,format=raw,file=$$work/rootfs.ext4" -device virtio-blk-pci,drive=root,disable-modern=on; \
+	debugfs -R "dump /root/Documents/Notes.txt $$work/note" "$$work/rootfs.ext4"; \
+	printf '%s' 'hello from sf' | cmp - "$$work/note"; \
 	e2fsck -fn "$$work/rootfs.ext4"
 sfos-gui: IMAGE = $(SFOS_DIR)/boot.img
 sfos-gui: sfos-image

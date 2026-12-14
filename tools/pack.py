@@ -80,13 +80,13 @@ def desktop():
     # Keep the compositor's loader and libraries local, including on musl roots.
     gui=root.parent/'screen'
     add(800,'.sfgui',0o40555,b'')
-    files={name:gui/name for name in ('sfscreen','clock','memory','notes.exe','keymap','sky.rgb')}
+    files={name:gui/name for name in ('sfscreen','clock','memory','files','notes.exe','keymap','sky.rgb')}
     for name in ('xwininfo','wayland-info'):
         path=shutil.which(name)
         if not path:
             parser.error('Missing '+name+' (install x11-utils and wayland-utils)')
         files[name]=Path(path)
-    for name in ('sfscreen','clock','memory','xwininfo','wayland-info'):
+    for name in ('sfscreen','clock','memory','files','xwininfo','wayland-info'):
         deps=subprocess.check_output(['ldd',files[name]],text=True)
         for line in deps.splitlines():
             parts=line.split()
@@ -95,8 +95,8 @@ def desktop():
             if len(parts)>=3 and parts[1]=='=>' and parts[2].startswith('/') and '/' not in parts[0]:
                 files[parts[0]]=Path(parts[2])
     files['ld-linux-x86-64.so.2']=Path('/lib64/ld-linux-x86-64.so.2')
-    notices=[Path('third_party/winui/LICENSE').read_bytes()]
-    for package in ('fonts-dejavu-core','xkb-data','libwayland-client0','libwayland-server0',
+    notices=[(gui/'notices').read_bytes()]
+    for package in ('xkb-data','libwayland-client0','libwayland-server0',
                     'wayland-protocols','wayland-utils','libxcb1','libxcb-shape0','libxau6',
                     'libxdmcp6','libffi8','libdrm2','libc6','x11-utils'):
         copyright=Path('/usr/share/doc')/package/'copyright'

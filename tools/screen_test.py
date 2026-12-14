@@ -6,6 +6,7 @@ import sys
 import time
 
 from PIL import Image, ImageChops
+from desktop_pixels import desktop_visible, has_color
 from qmp import receive, command, press, type_line
 
 prefix='screen-sfos' if any('virtio-blk' in arg for arg in sys.argv) else 'screen'
@@ -37,15 +38,13 @@ def snap():
 
 
 def desktop():
-    image=snap()
-    return image.size==(1024,768) and all(image.getpixel(pos)==color for pos,color in [
-        ((186,158),(22,56,88)), ((566,380),(248,252,251)), ((164,556),(255,255,255))])
+    return desktop_visible(snap())
 
 
 def focused_client(remaining):
     image=snap()
-    for name,x,color in [('Clock',389,(23,101,158)),('Memory',511,(0,119,111))]:
-        if name in remaining and image.getpixel((x,748))==color:
+    for name,x in [('Clock',512),('Memory',570),('Notes',454),('Files',396)]:
+        if name in remaining and image.getpixel((x,741))==(205,192,255):
             return name
 
 
@@ -62,6 +61,47 @@ def move(dx,dy):
 def button(down):
     command(proc,'input-send-event',events=[{'type':'btn','data':{'button':'left','down':down}}])
     time.sleep(.13)
+
+
+mouse=(516,654)
+
+
+def point(x,y):
+    global mouse
+    move(x-mouse[0],y-mouse[1])
+    mouse=(x,y)
+
+
+def click(x,y):
+    point(x,y)
+    button(True)
+    button(False)
+
+
+def launch(name):
+    press(proc,'alt','spc')
+    wait(lambda: snap().getpixel((51,356))==(236,233,255),'Launcher did not open')
+    if name=='files':
+        snap().save(f'build/{prefix}-launcher.png')
+    type_line(proc,name)
+
+
+def note_at(x,y):
+    return has_color(snap(),(x,y,x+66,y+30),(255,196,79),1200)
+
+
+def notes_maximized():
+    return note_at(922,64)
+
+
+def cycle_to(target,clients):
+    active=wait(lambda: focused_client(clients),'No active task')
+    for _ in clients:
+        if active==target:
+            return
+        press(proc,'alt','tab')
+        active=wait(lambda: focused_client(clients-{active}),'Alt+Tab did not change focus')
+    raise RuntimeError('Could not focus '+target)
 
 
 def leave():
@@ -85,55 +125,121 @@ with subprocess.Popen(cmd,text=True,stdin=subprocess.PIPE,stdout=subprocess.PIPE
         initial=snap()
         initial.save(f'build/{prefix}.png')
         print(f'X11, Wayland shm and Win32 rendered in build/{prefix}.png',flush=True)
-        digits=(286,182,421,212)
+        digits=(284,150,460,193)
         wait(lambda: ImageChops.difference(initial.crop(digits),snap().crop(digits)).getbbox(),'Clock stopped')
-        toggle=(348,260,375,281)
-        move(-115,-385)
-        button(True)
-        button(False)
+        toggle=(367,236,426,257)
+        click(314,245)
         wait(lambda: ImageChops.difference(initial.crop(toggle),snap().crop(toggle)).getbbox(),'Clock click failed')
         press(proc,'spc')
         wait(lambda: not ImageChops.difference(initial.crop(toggle),snap().crop(toggle)).getbbox(),'Clock key failed')
+        press(proc,'alt','ret')
+        wait(lambda: has_color(snap(),(200,210,420,410),(86,64,199),30000),'Clock did not resize')
+        press(proc,'alt','ret')
+        wait(desktop,'Clock did not restore')
         press(proc,'ctrl','alt','f2')
         wait(lambda: '[tty] tty2' in serial() and snap().size==(640,480),'tty2 was not restored')
         type_line(proc,'sf-xwininfo -root >/tmp/xinfo')
         type_line(proc,'sf-wayland-info >/tmp/winfo')
         press(proc,'ctrl','alt','f1')
         wait(desktop,'Desktop redraw after VT switch failed')
-        move(-157,160)
+        point(684,156)
         button(True)
-        move(35,36)
+        point(663,190)
         button(False)
-        wait(lambda: snap().getpixel((189,474))==(105,82,191),'PS/2 drag failed')
-        area=(183,535,400,575)
-        for key in 'hello':
+        wait(lambda: note_at(837,223) and not note_at(858,189),'PS/2 drag failed')
+        area=(516,280,765,305)
+        for key in 'hello from sf':
             original=snap().crop(area)
-            press(proc,key)
+            press(proc,'spc' if key==' ' else key)
             wait(lambda: ImageChops.difference(snap().crop(area),original).getbbox(),'Missing WM_CHAR for '+key)
+        click(871,238)
+        wait(lambda: '[notes] saved' in serial(),'Notes could not save the document')
+        press(proc,'left')
+        press(proc,'s')
+        press(proc,'backspace')
+        press(proc,'right')
+        press(proc,'ctrl','s')
+        wait(lambda: serial().count('[notes] saved')==2,'Notes could not replace the document')
+        point(589,606)
         snap().save(f'build/{prefix}-input.png')
+        text=snap().crop(area)
+        press(proc,'alt','shift','2')
+        wait(lambda: note_at(837,223) and snap().getpixel((119,410))!=(253,253,255),'Move to desktop 2 failed')
+        press(proc,'alt','1')
+        wait(lambda: not note_at(837,223) and focused_client({'Clock'}),'Workspace isolation failed')
+        press(proc,'alt','2')
+        press(proc,'alt','shift','1')
+        wait(lambda: note_at(837,223) and focused_client({'Notes'}),'Move back to desktop 1 failed')
         press(proc,'alt','ret')
-        wait(lambda: snap().getpixel((27,60))==(105,82,191),'Maximize failed')
+        wait(notes_maximized,'Maximize failed')
+        enlarged=snap()
+        enlarged.save(f'build/{prefix}-maximized.png')
+        if ImageChops.difference(text,enlarged.crop((33,120,282,145))).getbbox():
+            raise RuntimeError('Notes text was stretched instead of redrawn')
+        press(proc,'alt','ret')
+        wait(lambda: note_at(837,223),'Notes did not repaint at restored size')
+        press(proc,'alt','ret')
+        wait(notes_maximized,'Second maximize failed')
         press(proc,'alt','m')
-        wait(lambda: snap().getpixel((27,60))!=(105,82,191) and snap().getpixel((189,474))!=(105,82,191),
-             'Minimize failed')
-        for _ in range(3):
-            press(proc,'alt','tab')
-            time.sleep(.15)
-            if snap().getpixel((27,60))==(105,82,191):
-                break
-        wait(lambda: snap().getpixel((27,60))==(105,82,191),'Alt+Tab did not restore Notes')
+        wait(lambda: not notes_maximized() and focused_client({'Clock'}),'Minimize failed')
+        press(proc,'alt','d')
+        wait(lambda: not focused_client({'Clock','Memory'}),'Show desktop failed')
+        press(proc,'alt','d')
+        wait(lambda: focused_client({'Clock'}) and not notes_maximized(),'Show desktop restored a previously minimized window')
+        cycle_to('Notes',{'Clock','Memory','Notes'})
+        wait(notes_maximized,'Alt+Tab did not restore Notes')
         press(proc,'alt','f4')
         wait(lambda: '[notes] WM_QUIT' in serial() and ' status=0\n' in serial(),'Win32 close failed')
+        launch('files')
+        wait(lambda: 'X11 mapped Files' in serial() and focused_client({'Files'}),'Search did not launch Files')
+        folder='Documents' if prefix=='screen-sfos' else 'Temporary'
+        click(286,152+82+(1 if folder=='Documents' else 4)*42)
+        path='/root/Documents' if prefix=='screen-sfos' else '/tmp'
+        wait(lambda: '[files] '+path+' (' in serial(),'Files did not browse '+path)
+        wait(lambda: snap().getpixel((234,152+82+(1 if folder=='Documents' else 4)*42))==(231,227,255),
+             'Missing Files selection')
+        snap().save(f'build/{prefix}-files.png')
+        press(proc,'alt','ret')
+        wait(lambda: has_color(snap(),(924,56,1000,88),(239,236,255),1700) and
+             has_color(snap(),(162,635,1000,636),(233,233,243),800),'Files did not resize')
+        press(proc,'alt','f4')
+        wait(lambda: serial().count(' status=0\n')>=2,'Files failed to exit')
+        launch('wallpaper')
+        wait(lambda: snap().getpixel((284,531))!=initial.getpixel((284,531)) and
+             snap().getpixel((283,529))==(102,73,223),'Missing appearance menu')
+        click(496,554)
+        wait(lambda: snap().getpixel((32,32))!=initial.getpixel((32,32)),'Wallpaper unchanged')
+        snap().save(f'build/{prefix}-wallpaper.png')
+        press(proc,'esc')
+        click(775,718)
+        online=prefix=='screen-sfos'
+        expected=(229,248,243) if online else (238,238,250)
+        wait(lambda: snap().getpixel((932,572))==expected,'Incorrect sf0 state')
+        press(proc,'esc')
+        click(867,716)
+        wait(lambda: has_color(snap(),(680,400,987,610),(102,73,223),330),'Calendar has no selected day')
+        press(proc,'esc')
+        print('Checked launcher, Files, workspace isolation, Show Desktop, wallpapers, sf0 and calendar',flush=True)
+        cycle_to('Memory',{'Clock','Memory'})
+        press(proc,'alt','ret')
+        wait(lambda: has_color(snap(),(39,63,155,185),(10,148,132),90) and
+             snap().getpixel((963,188))==(233,233,243),'Wayland did not resize')
+        snap().save(f'build/{prefix}-memory.png')
+        press(proc,'alt','ret')
+        wait(lambda: has_color(snap(),(96,375,218,497),(10,148,132),90),'Wayland did not restore')
+        print('Verified native redraw after resize on X11, Wayland and Win32',flush=True)
         # waitpid can report a child before the compositor processes its
         # socket disconnect. Wait for the dock to show the next focus too.
         remaining={'Clock','Memory'}
-        for i in (2,3):
+        for i in (3,4):
             client=wait(lambda: focused_client(remaining),'Focus did not move to the next client')
             remaining.remove(client)
             press(proc,'alt','f4')
             wait(lambda: serial().count(' status=0\n')>=i,client+' failed to exit')
         wait(lambda: 'WM_DELETE_WINDOW' in serial() and 'xdg_toplevel.close' in serial(),'Missing close events')
         leave()
+        type_line(proc,'cat '+path+'/Notes.txt')
+        wait(lambda: 'hello from sf' in serial(),'Saved Notes contents differed')
         type_line(proc,'cat /tmp/xinfo /tmp/winfo')
         wait(lambda: 'Width: 1024' in serial() and 'xdg_wm_base' in serial() and re.search(r'(?:sf|sfos)# $',serial()),
              'External clients on tty2 failed')
@@ -145,9 +251,22 @@ with subprocess.Popen(cmd,text=True,stdin=subprocess.PIPE,stdout=subprocess.PIPE
         base=len(serial())
         type_line(proc,'xstart')
         wait(desktop,'Desktop did not restart')
+        wait(lambda: '[notes] loaded' in serial()[base:],'Notes did not reopen the saved text')
         leave()
         if serial()[base:].count(' status=0\n')!=3:
             raise RuntimeError('Esc did not close all three clients cleanly\n'+serial()[base:])
+        base=len(serial())
+        type_line(proc,'xstart --empty')
+        wait(lambda: '[sfscreen] DISPLAY=' in serial()[base:] and
+             has_color(snap(),(201,704,239,735),(189,170,255),800),
+             'Panel-only session did not start')
+        mouse=(516,654)  # Each new compositor starts its own relative pointer here.
+        click(396,717)
+        wait(lambda: focused_client({'Files'}) and 'X11 mapped Files' in serial()[base:],
+             'Task button did not launch Files')
+        leave()
+        if serial()[base:].count(' mapped ')!=1 or serial()[base:].count(' status=0\n')!=1:
+            raise RuntimeError('Unexpected clients in panel-only session\n'+serial()[base:])
         type_line(proc,'exit')
         wait(lambda: '[init] status=0' in serial(),'Guest did not exit cleanly')
         command(proc,'quit')

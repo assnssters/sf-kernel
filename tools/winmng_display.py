@@ -5,6 +5,7 @@ import time
 from urllib.error import HTTPError
 
 from PIL import Image, ImageChops, ImageStat
+from desktop_pixels import desktop_visible
 from qmp import connect, framebuffer, press
 
 
@@ -56,10 +57,10 @@ def monitor(tty, browser, base, work, service):
         deadline = time.monotonic()+15
         while time.monotonic() < deadline:
             image = framebuffer(qemu, work)
-            if image.size == (1024, 768) and image.getpixel((164, 556)) == (255, 255, 255):
+            if desktop_visible(image):
                 return
             time.sleep(.1)
-        raise RuntimeError('The Notes window did not appear on the desktop')
+        raise RuntimeError('Missing X11, Wayland or Win32 client content on the desktop')
 
     with connect(work/'qmp') as qemu:
         screenshot((640, 480))

@@ -16,7 +16,8 @@ sudo apt-get install build-essential binutils linux-libc-dev python3 python3-pil
     musl-tools gcc-mingw-w64-x86-64 qemu-system-x86 qemu-system-gui e2fsprogs dosfstools \
     curl ca-certificates openssl file busybox-static tar gzip xz-utils zstd fakeroot \
     ncurses-base libwayland-dev libwayland-bin wayland-protocols libxcb1-dev \
-    libxkbcommon0 xkb-data fonts-dejavu-core x11-utils wayland-utils
+    libxkbcommon0 xkb-data git x11-utils wayland-utils
+git submodule update --init --depth 1 -- user/sf-desktop
 make -j8 all build/shell.img build/sfos/boot.img
 ./run.sh test
 ./run.sh gui
@@ -26,15 +27,18 @@ make -j8 all build/shell.img build/sfos/boot.img
 
 ### Desktop and terminals
 
-`xstart` runs [sfscreen](docs/desktop.md) with Clock (X11), Memory (Wayland) and Notes (Win32). Use `xstart --empty` for just the desktop or `xstart notes.exe` for a single client. Drag a title bar to move a window. Click Clock to switch between 12- and 24-hour time.
+`xstart` launches [SF Desktop](https://github.com/assnssters/sf-desktop) with Clock (X11), Memory (Wayland) and Notes (Win32). Use `xstart --empty` for the panel alone or `xstart files` to browse the guest filesystem. The [desktop guide](docs/desktop.md) covers the launcher, workspaces and KDE wallpapers. Click **Save** in Notes to write `~/Documents/Notes.txt` on SFOS or `/tmp/Notes.txt` on the offline Bash image.
 
 | Key | Action |
 | --- | --- |
-| Alt+Tab | Cycle through windows |
+| Alt+Space | Search applications and settings |
+| Alt+1 / Alt+2 | Switch desktops. Hold Shift to move the focused window too |
+| Alt+D | Show the desktop or restore the windows it hid |
+| Alt+Tab / Alt+Shift+Tab | Cycle through windows on this desktop |
 | Alt+Enter / Alt+M | Maximize or restore / minimize |
 | Alt+F4 | Close the focused window |
 | Ctrl+Alt+F1 through F4 | Switch between four independent terminals |
-| Esc | End the desktop session and return to Bash |
+| Esc | Dismiss a menu or return to Bash |
 
 Run `sf-xwininfo -root` and `sf-wayland-info` on tty2 to inspect a desktop running on tty1. The terminals share files. Type `exit` on tty1 to flush the volume and shut down.
 

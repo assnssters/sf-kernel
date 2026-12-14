@@ -37,11 +37,12 @@ jobs:
             apt-get install -y --no-install-recommends musl-tools gcc-mingw-w64-x86-64 qemu-system-x86 seabios \
               dosfstools curl openssl file busybox-static tar gzip xz-utils zstd fakeroot python3-pil ncurses-base \
               libwayland-dev libwayland-bin wayland-protocols libxcb1-dev libxkbcommon0 xkb-data \
-              fonts-dejavu-core x11-utils wayland-utils
+              x11-utils wayland-utils
           fi
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+          submodules: ${{ matrix.suite != 'arm64' }}
       - name: Build and run guests
         run: ./test-qemu.sh "${{ matrix.suite }}"
       - name: Save serial logs and framebuffer captures

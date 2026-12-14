@@ -20,30 +20,64 @@ output = Path('build/bash.png' if args.shell else f'build/{prefix}window.png')
 serial = Path(f'build/{prefix}capture.log')
 serial.unlink(missing_ok=True)
 target = output.with_suffix('.ppm').resolve()
+
+
+def exercise_shell(proc, deadline):
+    # Readline redisplays the prompt when Down clears the history entry.
+    # Wait for the command result and the next prompt before changing VTs.
+    cursor = 0
+
+    def expect(pattern):
+        nonlocal cursor
+        while time.monotonic() < deadline:
+            log = serial.read_text() if serial.exists() else ''
+            match = re.search(pattern, log[cursor:])
+            if match:
+                cursor += match.end()
+                return
+            if proc.poll() is not None or 'PANIC ' in log:
+                break
+            time.sleep(.02)
+        raise RuntimeError(f'Missing {pattern!r}\n{serial.read_text()}')
+
+    def switch(n):
+        press(proc, 'ctrl', 'alt', f'f{n}')
+        expect(rf'\[tty\] tty{n}\n')  # emitted after VGA redraw
+
+    expect('sf# ')
+    type_line(proc, 'uname -a')
+    expect('Linux sf 6.1.0-sf')
+    expect('sf# ')
+    type_line(proc, 'echo ac')
+    expect('\nac\n')
+    expect('sf# ')
+    for key in ('up','down','up','left','b','right','d','ret'):
+        press(proc,key)
+    expect('\nabcd\n')
+    expect('sf# ')
+    switch(2)
+    type_line(proc, 'touch /tmp/tty2')
+    expect(r'\[exec\] ELF64 /bin/busybox ')
+    for n in (3,4,1):
+        switch(n)
+    type_line(proc, 'ls /tmp')
+    expect('\ntty2\n')
+    expect('sf# ')
+    type_line(proc, 'cat /tmp/tty2')
+    expect('sf# ')
+    type_line(proc, 'exit')
+
+
 cmd = [*args.command, '-serial', 'file:' + str(serial), '-qmp', 'stdio', '-display', 'none']
 with subprocess.Popen(cmd, text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
     try:
         receive(proc)
         command(proc, 'qmp_capabilities')
         deadline = time.monotonic() + (50 if args.shell else 20)
-        pending=['uname -a','echo ac','arrows','sessions','cat /tmp/tty2','exit'] if args.shell else []
-        prompts=0
+        if args.shell:
+            exercise_shell(proc, deadline)
         while time.monotonic() < deadline:
             log = serial.read_text() if serial.exists() else ''
-            if pending and len(re.findall(r'^.*?sf# ',log,re.M))>prompts:
-                line=pending.pop(0)
-                if line=='arrows':
-                    for key in ('up','down','up','left','b','right','d','ret'):
-                        press(proc,key)
-                elif line=='sessions':
-                    press(proc,'ctrl','alt','f2')
-                    type_line(proc,'touch /tmp/tty2')
-                    for n in (3,4,1):
-                        press(proc,'ctrl','alt',f'f{n}')
-                    type_line(proc,'ls /tmp')
-                else:
-                    type_line(proc,line)
-                prompts=len(re.findall(r'^.*?sf# ',log,re.M))
             if re.search(r'\[init\] status=0 ticks=\d+ timer switches=\d+\n', log):
                 break
             if re.search(r'\[init\] (status=[1-9]|cannot execute)|PANIC ', log) or proc.poll() is not None:
@@ -51,9 +85,6 @@ with subprocess.Popen(cmd, text=True, stdin=subprocess.PIPE, stdout=subprocess.P
             time.sleep(0.05)
         else:
             raise TimeoutError('Guest did not complete\n'+log)
-        required=['Linux sf 6.1.0-sf','\nabcd\n','\ntty2\n',*(f'[tty] tty{i}' for i in (2,3,4,1))]
-        if args.shell and (pending or any(s not in log for s in required)):
-            raise RuntimeError(log)
         command(proc, 'screendump', filename=str(target))
         command(proc, 'quit')
         proc.wait(timeout=3)

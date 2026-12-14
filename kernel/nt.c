@@ -1141,19 +1141,50 @@ static u32 window_service(u32 nr, u64 *a) {
     }
     int fd = slot(a[0]);
     Object *o = object(fd,WINDOW_OBJ);
-    if (!o) return 0;
+    if (!o) return nr==SfWindowPixels?INVALID_HANDLE:0;
     Window *win = o->window;
     if (nr==SfWindowMessage) {
         if (!win->queued) return display_active(win->tty)?0:UINT32_MAX;
-        if (!copyout(a[1],&win->messages[win->first],sizeof(SfMessage))) return 0;
-        if (a[2]) { win->first=(win->first+1)%COUNT(win->messages); win->queued--; }
+        SfMessage *message=&win->messages[win->first];
+        if (!copyout(a[1],message,sizeof(*message))) return 0;
+        if (a[2]) {
+            if (message->msg==5) { /* WM_SIZE */
+                win->client_w=message->param&65535; win->client_h=message->param>>16;
+            }
+            win->first=(win->first+1)%COUNT(win->messages); win->queued--;
+        }
         return 1;
     }
     if (nr == NtUserDestroyWindow) return close_fd(fd) == 0;
     if (nr == NtUserShowWindow) return paint_window(win,(u32)a[1] != 0);
+    if (nr==SfWindowPixels) {
+        /* Keep the old surface available until the new client area is painted. */
+        if (!win->visible || !display_active(win->tty)) return UNSUPPORTED;
+        if (a[1]<160 || a[1]>SF_WIDTH || a[2]<120-SF_TITLE_HEIGHT || a[2]>SF_HEIGHT-SF_TITLE_HEIGHT ||
+            a[4]>1) return INVALID_PARAMETER;
+        bool resize=a[1]!=win->w || a[2]+SF_TITLE_HEIGHT!=win->h;
+        if (resize && (a[1]!=win->client_w || a[2]!=win->client_h)) return INVALID_PARAMETER;
+        size_t bytes=a[1]*a[2]*4;
+        if (!vm_check(current->vm,a[3],bytes,0)) return FAULT;
+        if (!win->pixels || resize) {
+            u32 *pixels=kmalloc(bytes);
+            if (!pixels) return NO_MEMORY;
+            kfree(win->pixels); win->pixels=pixels;
+            win->w=a[1]; win->h=a[2]+SF_TITLE_HEIGHT;
+        }
+        const u32 *data=(const u32 *)a[3];
+        for (unsigned y=0;y<a[2];y++) {
+            const u32 *row=data+(a[4]?a[2]-1-y:y)*win->w;
+            for (unsigned x=0;x<win->w;x++) win->pixels[y*win->w+x]=row[x]&0xffffff;
+        }
+        if (!++win->revision) win->revision=1;
+        display_input(win->tty,(SfInput){.type=SF_WINDOWS});
+        return SUCCESS;
+    }
     unsigned n = (u32)a[2];
     if (n >= sizeof(win->message) || !copyin(win->message,a[1],n)) return 0;
     win->message[n] = 0;
+    kfree(win->pixels); win->pixels=NULL; win->revision=0;
     return win->visible && paint_window(win,true) ? 16 : 0;
 }
 /* One immutable set of entries per snapshot, with independent enumeration
@@ -1456,7 +1487,8 @@ static u32 dispatch(u32 nr, u64 *a) {
         int rc=display_read(a[0],a[1]);
         return !rc?SUCCESS:rc==-E_ACCES?DENIED:rc==-E_FAULT?FAULT:rc==-E_NODEV?UNSUPPORTED:INVALID_PARAMETER;
     }
-    case NtUserCreateWindowEx: case NtUserShowWindow: case NtUserDrawText: case NtUserDestroyWindow: case SfWindowMessage:
+    case NtUserCreateWindowEx: case NtUserShowWindow: case NtUserDrawText: case NtUserDestroyWindow:
+    case SfWindowMessage: case SfWindowPixels:
         return window_service(nr,a);
     case NtUserMessageBox: {
         char title[96], message[256];

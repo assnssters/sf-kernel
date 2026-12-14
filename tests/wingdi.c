@@ -45,6 +45,12 @@ void display_operations(void) {
     CHECK(BitBlt(top,1,0,7,1,top,0,0,SRCCOPY));
     CHECK(StretchBlt(bottom,0,0,4,1,top,0,0,8,1,SRCCOPY));
     CHECK(flipped[56]==10 && flipped[57]==11 && flipped[58]==13 && flipped[59]==15);
+    BITMAPINFO info={.bmiHeader={.biSize=sizeof(BITMAPINFOHEADER),.biWidth=640,.biHeight=-480,
+                                 .biPlanes=1,.biBitCount=32,.biCompression=BI_RGB}};
+    CHECK(!SetDIBitsToDevice(NULL,0,0,640,480,0,0,0,480,pixels,&info,DIB_RGB_COLORS) &&
+          GetLastError()==ERROR_INVALID_HANDLE);
+    CHECK(!SetDIBitsToDevice(screen,0,0,640,480,0,0,0,1,pixels,&info,DIB_RGB_COLORS) &&
+          GetLastError()==ERROR_NOT_SUPPORTED);
     CHECK(SelectObject(top,old)==first && DeleteObject(first) && DeleteDC(top));
     CHECK(DeleteDC(bottom) && DeleteObject(second) && ReleaseDC(NULL,screen));
     puts("[pass] GDI screen capture, clipped monitor, top-down and bottom-up DIBs, scaling and overlap");

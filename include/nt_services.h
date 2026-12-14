@@ -78,4 +78,5 @@
     X(NtUserDrawText, 0x1004) \
     X(NtUserDestroyWindow, 0x1005) \
     X(SfWindowMessage, 0x1006) \
-    X(SfDisplay, 0x1007)
+    X(SfDisplay, 0x1007) \
+    X(SfWindowPixels, 0x1008)

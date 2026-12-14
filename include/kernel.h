@@ -209,6 +209,7 @@ typedef struct {
     bool visible;
     char title[96], message[256];
     unsigned tty,serial,first,queued;
+    u32 revision,*pixels,client_w,client_h;
     SfMessage messages[16];
 } Window;
 typedef struct { unsigned ends, head, used; u8 data[8192]; } Pipe;

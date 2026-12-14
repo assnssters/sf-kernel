@@ -196,18 +196,39 @@ int display_ioctl(unsigned tty,unsigned op,u64 arg) {
         unsigned n=0;
         for (unsigned i=0;i<SF_WIN_COUNT;i++) {
             Window *w=display.windows[i]; if (!w) continue;
-            SfWindow out={.id=w->serial,.x=w->x,.y=w->y,.w=w->w,.h=w->h};
+            SfWindow out={.id=w->serial,.x=w->x,.y=w->y,.w=w->w,.h=w->h,.revision=w->revision};
             strcopy(out.title,sizeof(out.title),w->title); strcopy(out.text,sizeof(out.text),w->message);
             if (!copyout(arg+n*sizeof(out),&out,sizeof(out))) return -E_FAULT;
             n++;
         }
         return n;
     }
+    case SF_DISPLAY_SURFACE: {
+        SfSurface s;
+        if (!copyin(&s,arg,sizeof(s))) return -E_FAULT;
+        for (unsigned i=0;i<SF_WIN_COUNT;i++) {
+            Window *w=display.windows[i];
+            if (!w || w->serial!=s.id) continue;
+            if (!w->pixels || s.revision!=w->revision) return -E_AGAIN;
+            if (s.w!=w->w || s.h!=w->h-SF_TITLE_HEIGHT) return -E_INVAL;
+            return copyout(s.pixels,w->pixels,(size_t)s.w*s.h*4)?0:-E_FAULT;
+        }
+        return -E_NOENT;
+    }
     case SF_DISPLAY_SEND: {
         SfMessage event;
         if (!copyin(&event,arg,sizeof(event))) return -E_FAULT;
         for (unsigned i=0;i<SF_WIN_COUNT;i++) {
             Window *w=display.windows[i]; if (!w || event.id!=w->serial) continue;
+            if (event.msg==5) { /* WM_SIZE carries the requested client dimensions. */
+                unsigned width=event.param&65535,height=event.param>>16;
+                if (width<160 || width>SF_WIDTH || height<120-SF_TITLE_HEIGHT ||
+                    height>SF_HEIGHT-SF_TITLE_HEIGHT) return -E_INVAL;
+            }
+            if (event.msg==0x200 && w->queued) {
+                SfMessage *last=&w->messages[(w->first+w->queued-1)%COUNT(w->messages)];
+                if (last->msg==event.msg) { *last=event; return 0; }
+            }
             if (w->queued==COUNT(w->messages)) return -E_AGAIN;
             w->messages[(w->first+w->queued++)%COUNT(w->messages)]=event;
             return 0;

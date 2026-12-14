@@ -2,6 +2,24 @@
 #include <windows.h>
 #include "display.h"
 #define EXPORT __declspec(dllexport)
+__declspec(dllimport) LONG SfWindowPixels(HDC,ULONG_PTR,ULONG_PTR,const void *,ULONG_PTR);
+
+EXPORT int WINAPI SetDIBitsToDevice(HDC dc,int x,int y,DWORD w,DWORD h,int sx,int sy,
+                                    UINT start,UINT lines,const void *data,const BITMAPINFO *info,UINT use) {
+    if (!data || !info || info->bmiHeader.biSize<sizeof(BITMAPINFOHEADER) || !w || !h || w>SF_WIDTH || h>SF_HEIGHT) {
+        SetLastError(ERROR_INVALID_PARAMETER); return 0;
+    }
+    const BITMAPINFOHEADER *b=&info->bmiHeader;
+    if (use!=DIB_RGB_COLORS || b->biPlanes!=1 || b->biBitCount!=32 || b->biCompression!=BI_RGB ||
+        x || y || sx || sy || start || lines!=h || b->biWidth!=(LONG)w ||
+        (b->biHeight!=(LONG)h && b->biHeight!=-(LONG)h)) {
+        SetLastError(ERROR_NOT_SUPPORTED); return 0;
+    }
+    LONG rc=SfWindowPixels(dc,w,h,data,b->biHeight>0);
+    if (rc) { SetLastError(RtlNtStatusToDosError(rc)); return 0; }
+    return lines;
+}
+
 typedef struct {
     DWORD kind;
     LONG w,h;

@@ -75,12 +75,12 @@ EXPORT HWND WINAPI CreateWindowExA(DWORD extra, LPCSTR cls, LPCSTR title, DWORD 
     for (int i=0; i<8; ++i) {
         Window *win = &windows[i];
         if (win->handle) continue;
-        if (w < 160 || w > 634) w = 400;
-        if (h < 120 || h > 474) h = 160;
+        if (w < 160 || w > SF_WIDTH) w = 400;
+        if (h < 120 || h > SF_HEIGHT) h = 160;
         int bounds[] = {x,y,w,h};
         HWND handle = NtUserCreateWindowEx(title ? title : "",bounds);
         if (!handle) return NULL;
-        *win = (Window){handle,proc,{0,0,w,h-36},FALSE};
+        *win = (Window){handle,proc,{0,0,w,h-SF_TITLE_HEIGHT},FALSE};
         CREATESTRUCTA cs = {arg,instance,menu,parent,h,w,y,x,style,title,cls,extra};
         if (proc(handle,WM_CREATE,0,(LPARAM)&cs) == -1) {
             NtUserDestroyWindow(handle);
@@ -170,11 +170,18 @@ EXPORT LRESULT WINAPI SendMessageA(HWND h,UINT msg,WPARAM w,LPARAM l) {
     return win?win->proc(h,msg,w,l):0;
 }
 EXPORT LRESULT WINAPI SendMessageW(HWND h,UINT msg,WPARAM w,LPARAM l) { return SendMessageA(h,msg,w,l); }
-EXPORT LRESULT WINAPI DispatchMessageA(const MSG *m) { return m?SendMessageA(m->hwnd,m->message,m->wParam,m->lParam):0; }
+EXPORT LRESULT WINAPI DispatchMessageA(const MSG *m) {
+    if (!m) return 0;
+    if (m->message==WM_SIZE && m->wParam!=SIZE_MINIMIZED) {
+        Window *win=find_window(m->hwnd);
+        if (win) win->client=(RECT){0,0,LOWORD(m->lParam),HIWORD(m->lParam)};
+    }
+    return SendMessageA(m->hwnd,m->message,m->wParam,m->lParam);
+}
 EXPORT LRESULT WINAPI DispatchMessageW(const MSG *m) { return DispatchMessageA(m); }
 EXPORT BOOL WINAPI TranslateMessage(const MSG *m) {
     if (!m || (m->message!=WM_KEYDOWN && m->message!=WM_KEYUP)) return FALSE;
-    if (m->message==WM_KEYDOWN) {
+    if (m->message==WM_KEYDOWN && !(m->lParam&(1<<24))) {
         UINT k=m->wParam;
         if (k>=65 && k<=90 && !(m->lParam&(1<<25))) k+=32;
         if (k>=32 && k<127) PostMessageA(m->hwnd,WM_CHAR,k,m->lParam);

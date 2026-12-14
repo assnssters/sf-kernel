@@ -57,6 +57,6 @@ def press(qemu,*keys):
 
 
 def type_line(qemu,line):
-    keys={' ':'spc','\n':'ret','-':'minus','/':'slash','>':'dot','_':'minus'}
+    keys={' ':'spc','\n':'ret','-':'minus','/':'slash','>':'dot','_':'minus','.':'dot'}
     for char in line+'\n':
-        press(qemu,*(['shift'] if char in '>_' else []),keys.get(char,char))
+        press(qemu,*(['shift'] if char in '>_' or char.isupper() else []),keys.get(char,char.lower()))
