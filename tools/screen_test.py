@@ -192,11 +192,18 @@ with subprocess.Popen(cmd,text=True,stdin=subprocess.PIPE,stdout=subprocess.PIPE
         wait(lambda: '[notes] WM_QUIT' in serial() and ' status=0\n' in serial(),'Win32 close failed')
         launch('files')
         wait(lambda: 'X11 mapped Files' in serial() and focused_client({'Files'}),'Search did not launch Files')
-        folder='Documents' if prefix=='screen-sfos' else 'Temporary'
-        click(286,152+82+(1 if folder=='Documents' else 4)*42)
+        place_y=234+(1 if prefix=='screen-sfos' else 4)*42
+        point(286,place_y)
+        # Start an X11 repaint and click while the client is sending the image.
+        # The last press must be delivered even if the socket then goes idle.
+        base=len(serial())
+        press(proc,'f5')
+        button(True)
+        button(False)
         path='/root/Documents' if prefix=='screen-sfos' else '/tmp'
-        wait(lambda: '[files] '+path+' (' in serial(),'Files did not browse '+path)
-        wait(lambda: snap().getpixel((234,152+82+(1 if folder=='Documents' else 4)*42))==(231,227,255),
+        wait(lambda: '[files] /root (' in serial()[base:] and '[files] '+path+' (' in serial()[base:],
+             'Files did not reload and browse '+path)
+        wait(lambda: snap().getpixel((234,place_y))==(231,227,255),
              'Missing Files selection')
         snap().save(f'build/{prefix}-files.png')
         press(proc,'alt','ret')
@@ -265,8 +272,10 @@ with subprocess.Popen(cmd,text=True,stdin=subprocess.PIPE,stdout=subprocess.PIPE
         wait(lambda: focused_client({'Files'}) and 'X11 mapped Files' in serial()[base:],
              'Task button did not launch Files')
         leave()
-        if serial()[base:].count(' mapped ')!=1 or serial()[base:].count(' status=0\n')!=1:
+        session=serial()[base:]
+        if session.count(' mapped ')!=1 or session.count(' status=0\n')!=1 or '[Files] WM_DELETE_WINDOW' not in session:
             raise RuntimeError('Unexpected clients in panel-only session\n'+serial()[base:])
+        print('Verified xstart --empty, launching Files from the panel and graceful close',flush=True)
         type_line(proc,'exit')
         wait(lambda: '[init] status=0' in serial(),'Guest did not exit cleanly')
         command(proc,'quit')
