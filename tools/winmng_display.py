@@ -8,8 +8,8 @@ from urllib.request import Request
 
 from PIL import Image, ImageChops, ImageStat
 from websockets.sync.client import connect as websocket
-from desktop_pixels import desktop_visible, launcher_visible
-from qmp import connect, framebuffer, press
+from desktop_pixels import desktop_visible, has_color, launcher_visible, terminal_prompt
+from qmp import connect, framebuffer, press, type_line
 
 
 def scaled_vga(reference):
@@ -110,32 +110,103 @@ def live_desktop(tty, qemu, cookies, base, work):
         print('Verified WinMNG live launcher updates and access denial on tty2', flush=True)
 
 
+def screenshot(browser, base, qemu, work, size):
+    with browser.open(base+'/api/monitor/list', timeout=15) as response:
+        monitors = [m for m in json.load(response) if m['type'] == 'local']
+    if (len(monitors) != 1 or monitors[0]['monitor'] != 1 or monitors[0]['left'] or monitors[0]['top'] or
+            (monitors[0]['width'], monitors[0]['height']) != size):
+        raise RuntimeError(f'Unexpected monitors {monitors}')
+    reference = framebuffer(qemu, work)
+    if reference.size != size:
+        raise RuntimeError(f'Unexpected VGA size {reference.size}')
+    with browser.open(base+'/api/rdp/screenshot', timeout=25) as response:
+        if response.headers.get_content_type() != 'image/jpeg' or response.status != 200:
+            raise RuntimeError('Expected a JPEG from WinMNG')
+        with Image.open(BytesIO(response.read())) as image:
+            if image.format != 'JPEG':
+                raise RuntimeError('Invalid WinMNG JPEG')
+            jpeg = image.convert('RGB')
+    compare(reference, jpeg)
+    return reference, jpeg
+
+
+def terminal(tty, work, check_server):
+    """Run the supplied EXE in a Bash PTY using only the graphical keyboard."""
+    tty.send('xstart terminal\n')
+    tty.expect('X11 mapped Terminal')
+    first, second = (60, 88), (262, 288)
+    directory = '/Windows/Apps'
+    with connect(work/'qmp') as qemu:
+        def wait(visible, label):
+            deadline = time.monotonic()+20
+            while time.monotonic() < deadline:
+                image = framebuffer(qemu, work)
+                result = visible(image)
+                if result:
+                    return result
+                time.sleep(.08)
+            image.save('build/winmng-terminal-failure.png')
+            raise RuntimeError('Missing '+label+' in Terminal')
+
+        def prompt(origin, line):
+            wait(lambda img: terminal_prompt(img, origin, line, directory), f'Bash prompt {origin} row {line}')
+
+        prompt(first, 0)
+        type_line(qemu, 'tty')
+        prompt(first, 2)
+        type_line(qemu, 'stty size')
+        prompt(first, 4)
+        type_line(qemu, './winmng.exe')
+        cursor = (131, 240, 210)
+        wait(lambda img: img.getpixel((60, 88+6*19+4)) == cursor and
+             has_color(img, (60, 88+5*19, 480, 88+6*19), (235, 238, 250), 80), 'listener output')
+        press(qemu, 'ctrl', 'alt', 't')
+        tty.expect('X11 mapped Terminal')
+        prompt(second, 0)
+        for i, cmd in enumerate(('tty', 'uname -a', 'ls /dev/pts')):
+            type_line(qemu, cmd)
+            prompt(second, 2*i+2)
+        type_line(qemu, 'cat')
+        wait(lambda img: img.getpixel((262, 288+7*19+4)) == cursor, 'second foreground job')
+        press(qemu, 'ctrl', 'c')
+        prompt(second, 8)
+        # A successful login and a matching screenshot prove that the other
+        # PTY's Ctrl+C left WinMNG running on the desktop's display VT.
+        check_server(qemu)
+        press(qemu, 'alt', 'tab')
+        wait(lambda img: img.getpixel((260, 265)) == (25, 26, 42), 'WinMNG window focus')
+        press(qemu, 'ctrl', 'c')
+        # A handled Ctrl+C can leave Bash immediately after the two echo cells.
+        def resumed(img):
+            if terminal_prompt(img, (first[0]+2*9, first[1]), 6, directory):
+                return 6
+            if terminal_prompt(img, first, 7, directory):
+                return 7
+
+        row = wait(resumed, 'Bash after stopping WinMNG')
+        type_line(qemu, 'tty')
+        prompt(first, row+2)
+        image = framebuffer(qemu, work)
+        def device(line):
+            x, y = first
+            y += 19*line
+            return image.crop((x, y, x+10*9, y+19))
+        if len(device(1).getcolors()) < 4 or ImageChops.difference(device(1), device(row+1)).getbbox():
+            raise RuntimeError('The original Bash PTY did not resume after WinMNG')
+        press(qemu, 'alt', 'esc')
+    session = tty.expect(r'\[sfscreen\] session ended')
+    tty.expect('sfos# ')
+    if session.count(' status=0\n') != 2 or 'WinMNG listening' in session:
+        raise RuntimeError(f'Unexpected Terminal session output: {session}')
+    print('Verified ./winmng.exe in graphical Bash, independent Ctrl+C and desktop capture', flush=True)
+
+
 def monitor(tty, browser, cookies, base, work, service):
     with browser.open(base+'/monitor', timeout=20) as response:
         page = response.read()
         if response.url != base+'/monitor' or b'</html>' not in page or b'/api/monitor/list' not in page:
             raise RuntimeError('Incomplete WinMNG monitor page')
         print(f'Monitor HTTP {response.status}, {len(page)} bytes', flush=True)
-
-    def screenshot(size, desktop=False):
-        with browser.open(base+'/api/monitor/list', timeout=15) as response:
-            monitors = [m for m in json.load(response) if m['type'] == 'local']
-        if (len(monitors) != 1 or monitors[0]['monitor'] != 1 or monitors[0]['left'] or monitors[0]['top'] or
-                (monitors[0]['width'], monitors[0]['height']) != size):
-            raise RuntimeError(f'Unexpected monitors {monitors}')
-        reference = framebuffer(qemu, work)
-        if reference.size != size:
-            raise RuntimeError(f'Unexpected VGA size {reference.size}')
-        with browser.open(base+'/api/rdp/screenshot', timeout=25) as response:
-            if response.headers.get_content_type() != 'image/jpeg' or response.status != 200:
-                raise RuntimeError('Expected a JPEG from WinMNG')
-            with Image.open(BytesIO(response.read())) as image:
-                if image.format != 'JPEG':
-                    raise RuntimeError('Invalid JPEG from WinMNG')
-                jpeg = image.convert('RGB')
-        compare(reference, jpeg)
-        if desktop:
-            jpeg.save('build/winmng-desktop.png')
 
     def desktop_ready():
         deadline = time.monotonic()+15
@@ -147,7 +218,7 @@ def monitor(tty, browser, cookies, base, work, service):
         raise RuntimeError('Missing X11, Wayland or Win32 client content on the desktop')
 
     with connect(work/'qmp') as qemu:
-        screenshot((640, 480))
+        screenshot(browser, base, qemu, work, (640, 480))
         if not service:
             return
         tty.send('xstart\n')
@@ -155,7 +226,8 @@ def monitor(tty, browser, cookies, base, work, service):
         for _ in range(3):
             tty.expect(r'\[sfscreen\] (X11|Wayland|Win32) mapped ')
         desktop_ready()
-        screenshot((1024, 768), desktop=True)
+        _, jpeg = screenshot(browser, base, qemu, work, (1024, 768))
+        jpeg.save('build/winmng-desktop.png')
         live_desktop(tty, qemu, cookies, base, work)
         try:
             with browser.open(base+'/api/rdp/screenshot', timeout=15):
@@ -166,9 +238,9 @@ def monitor(tty, browser, cookies, base, work, service):
         press(qemu, 'ctrl', 'alt', 'f1')
         tty.expect(r'\[tty\] tty1\n')
         desktop_ready()
-        screenshot((1024, 768))
+        screenshot(browser, base, qemu, work, (1024, 768))
         press(qemu, 'esc')
         tty.expect(r'\[sfscreen\] session ended')
         tty.expect('sfos# ')
-        screenshot((640, 480))
+        screenshot(browser, base, qemu, work, (640, 480))
         print('WinMNG service verified desktop capture, VT isolation and console restoration', flush=True)

@@ -6,7 +6,7 @@ import sys
 import time
 
 from PIL import Image, ImageChops
-from desktop_pixels import desktop_visible, has_color, launcher_visible
+from desktop_pixels import desktop_visible, has_color, launcher_visible, terminal_prompt
 from qmp import receive, command, press, type_line
 
 prefix='screen-sfos' if any('virtio-blk' in arg for arg in sys.argv) else 'screen'
@@ -122,16 +122,7 @@ def terminals():
     cursor=(131,240,210)
 
     def prompt(origin,line,path='/'):
-        # Require both the ANSI prompt and a complete caret on this row. A
-        # command's own echo can arrive well before its output under TCG.
-        x,y=origin
-        y+=19*line
-        col=x+9*(11+len(path))
-        def ready():
-            image=snap()
-            return (has_color(image,(col,y+1,col+2,y+18),cursor,34) and
-                    has_color(image,(x,y,x+64,y+19),cursor,20))
-        wait(ready,f'Missing Bash prompt in {origin} on row {line}')
+        wait(lambda: terminal_prompt(snap(),origin,line,path),f'Missing Bash prompt in {origin} on row {line}')
 
     prompt(first,0)
     point(832,545)

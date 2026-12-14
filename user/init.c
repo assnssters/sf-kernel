@@ -25,7 +25,7 @@ static void session(unsigned number,int sfos) {
         setenv("DISPLAY",":0",1);
         setenv("WAYLAND_DISPLAY","wayland-0",1);
         setenv("XDG_RUNTIME_DIR","/tmp",1);
-        puts("Start the desktop with xstart | Esc returns to Bash");
+        puts("Start with xstart | Esc returns to Bash (Alt+Esc in Terminal)");
     }
     setenv("PS1",sfos?"sfos# ":"sf# ",1);
     if (number!=1) setenv("HISTFILE","/dev/null",1);

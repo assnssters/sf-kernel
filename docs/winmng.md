@@ -18,6 +18,28 @@ Follow the first-run prompts, then open `http://127.0.0.1:8765/` on the host. `S
 
 For an existing installation with WinMNG on the volume, omit `WIN_APPS`. `SFOS_DIR` selects the directory containing `rootfs.ext4`. `SFOS_FS` selects the initial image for new volumes. The supplied program and guest data stay outside the repository.
 
+## Run WinMNG in SF Desktop
+
+Start the graphical session from the host with the same SFOS volume and profile. If the WinMNG service already owns port 8765, run `sc.exe stop WinMNG` in the guest before launching the interactive copy.
+
+```sh
+SF_GUI=1 SF_FORWARD=8765:8765 WIN_APPS=./winmng.exe ./run.sh sfos
+```
+
+At `sfos#` run `cd /Windows/Apps` followed by `xstart terminal`. The new Bash window inherits the directory. Run these commands in that window.
+
+```sh
+tty
+stty size
+./winmng.exe
+```
+
+Press **Ctrl+Alt+T** for a second window. Run `tty`, then `cat` and press **Ctrl+C**. The second shell should return to its prompt. On the host, sign in at `http://127.0.0.1:8765/` and open Monitor. Use **Alt+Tab** to return to the first window and **Ctrl+C** to stop WinMNG. `tty` should print the original PTY name. **Alt+Esc** returns to the text console.
+
+![QEMU VGA with WinMNG on /dev/pts/0 and the Bash prompt after interrupting cat on /dev/pts/1](winmng-terminal.png)
+
+The [graphical check](../tools/winmng_display.py) drives the QEMU keyboard on the second boot. After interrupting `cat` it logs in, compares the server's 717×538 JPEG with the 1024×768 VGA frame above and logs out. It then stops WinMNG, compares the rendered `tty` output before and after the run, and checks both Terminal clients exited successfully. The next console and service launches reuse port 8765.
+
 ## Run WinMNG as a Windows service
 
 Complete the first run in Bash, then stop the console instance with Ctrl+C to release port 8765. Register the service once, from the guest. Keep the space after `binPath=` and the single quotes around the Windows command line.
@@ -30,7 +52,7 @@ sc.exe interrogate WinMNG
 sc.exe query WinMNG
 ```
 
-`4 RUNNING` and a nonzero PID indicate that WinMNG reported readiness. Open `http://127.0.0.1:8765/` on the host. The service runs in a separate process with its own process group, `C:\Windows\System32` as the working directory and standard streams connected to `/dev/null`. See `/root/.winmng/winmng.log` for application errors. A second live listener on the same port can cause Winsock error 10048.
+`4 RUNNING` and a nonzero PID indicate that WinMNG reported readiness. Open `http://127.0.0.1:8765/` on the host. The service runs in a separate session with `C:\Windows\System32` as its working directory and standard streams connected to `/dev/null`. It has no controlling console, so it cannot open `CONIN$` to read your terminal. The display VT still determines which screen Monitor can capture. See `/root/.winmng/winmng.log` for application errors. A second live listener on the same port can cause Winsock error 10048.
 
 ```sh
 sc.exe stop WinMNG
@@ -97,7 +119,7 @@ The [monitor check](../tools/winmng_display.py) decodes each image and compares 
 
 The same signed-in client opens `/ws/rdp` in view-only mode with JPEG quality 70, scale 0.7, a target of four frames per second and frame acknowledgements. The first frame covers the desktop. Each subsequent packet carries a rectangle and a JPEG. The test applies each update to the previous frame, opens and closes Applications with the QEMU keyboard and compares the menu area separately. Switching to tty2 must return Win32 error 5 on the existing stream as well as HTTP 503 on a new screenshot request.
 
-The decoded [desktop screenshot](winmng-desktop.png) and [frame with Applications open](winmng-launcher.png) come from the supplied WinMNG build. A local run writes both PNGs to `build/`.
+The decoded [desktop screenshot](winmng-desktop.png) and [frame with Applications open](winmng-launcher.png) come from the supplied WinMNG build. The [two-terminal image](winmng-terminal.png) is the QEMU VGA reference from the interactive run. A local run writes all three PNGs to `build/`.
 
 GDI reads a rectangle of the visible framebuffer into a 32-bit `BI_RGB` DIB using `SRCCOPY` with optional `CAPTUREBLT`. `COLORONCOLOR` scaling uses nearest-neighbor samples. The [MinGW fixture](../tests/wingdi.c) also checks clipped monitor enumeration, bitmap selection, both row orders, overlap and invalid bounds. [Process policy](policy.md) can deny screen reads independently of terminal visibility. Remote input and audio capture are unsupported.
 
@@ -115,7 +137,7 @@ make -j8 test-winmng WINMNG=/path/to/winmng.exe SFOS_FS=../sfos/build/sfos.ext4
 
 You can also use `WINMNG=./winmng.exe ./test-qemu.sh all` to run the complete suite. The script accepts an `SFOS_FS` path to a raw image or an `.ext4.gz` archive. The public CI jobs exercise the MinGW tests. The WinMNG check runs locally when you provide the executable.
 
-`test-services` uses a [MinGW service and controller](../tests/services.c) and a temporary ext4 volume. The `core` CI job runs it without WinMNG. Six boots cover access rights, ANSI and Unicode calls, enumeration, control delivery, abnormal exits, timeouts, [policy inheritance](policy.md) and deletion. The automatic startup test fills all 16 registrations and checks shutdown and stop notifications. After unmount, `debugfs` checks the file written by the shutdown handler and the mapped bytes left by a service that timed out. The startup timeout test checks mapped writes again on a fresh file. Logs are in `build/services-*.log`.
+`test-services` uses a [MinGW service and controller](../tests/services.c) and a temporary ext4 volume. The `core` CI job runs it without WinMNG. Six boots cover console detachment, access rights, ANSI and Unicode calls, enumeration, control delivery, abnormal exits, timeouts, [policy inheritance](policy.md) and deletion. The automatic startup test fills all 16 registrations and checks shutdown and stop notifications. After unmount, `debugfs` checks the file written by the shutdown handler and the mapped bytes left by a service that timed out. The startup timeout test checks mapped writes again on a fresh file. Logs are in `build/services-*.log`.
 
 `test-winmng` uses a disposable SFOS volume and the executable you supply. It checks imports and `--help`, runs `./winmng.exe` in Bash and generates a temporary first-run password. The test signs in with a fresh cookie jar on each boot, first in console mode and then after automatic service startup. It checks `/api/processes`, two distinct samples from `/api/resource_manager`, traffic in both directions and the redirect back to login after logout. The second process check compares the dashboard PID with the running service.
 

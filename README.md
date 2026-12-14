@@ -23,7 +23,7 @@ make -j8 all build/shell.img build/sfos/boot.img
 ./run.sh gui
 ```
 
-`./run.sh test` boots the kernel and checks 38 serial markers and the exit status. `./run.sh gui` opens the small offline Bash image. For a serial terminal, use `./run.sh` or `make shell`. At the `sf#` prompt, try `uname -a`, `hello.exe | cat` and, in the QEMU window, `xstart`.
+`./run.sh test` boots the kernel and checks [39 serial markers](docs/serial.log) and the exit status. `./run.sh gui` opens the small offline Bash image. For a serial terminal, use `./run.sh` or `make shell`. At the `sf#` prompt, try `uname -a`, `hello.exe | cat` and, in the QEMU window, `xstart`.
 
 ### Desktop and terminals
 
@@ -79,6 +79,10 @@ cd /Windows/Apps
 
 Open `http://127.0.0.1:8765/` on the host. Press Ctrl+C to stop the console instance before starting the service on the same port.
 
+For a [graphical WinMNG session](docs/winmng.md#run-winmng-in-sf-desktop), add `SF_GUI=1` to the host command. In SFOS, run `cd /Windows/Apps`, then `xstart terminal`. Run `./winmng.exe` in the new window. Press **Ctrl+Alt+T** to open another shell. You can interrupt a command there while WinMNG continues serving requests in the first window.
+
+![QEMU showing WinMNG listening on port 8765 in one Terminal and an interrupted cat in another](docs/winmng-terminal.png)
+
 ### Windows services
 
 Register WinMNG once from the guest Bash prompt. Keep the single quotes and the space after `binPath=`.
@@ -93,7 +97,7 @@ sc.exe query WinMNG
 
 Run `sc.exe config WinMNG start= auto` to start the service on subsequent SFOS boots. Use `exit` on tty1 to notify running services and flush the volume. Reuse the same volume and pass `WIN_APPS` on each boot if that is how you provided the EXE. Check `sc.exe qc WinMNG` for `START_TYPE: 2` and `sc.exe query WinMNG` for readiness. Use `start= demand` for manual startup (the default), `start= disabled` to block starts or `sc.exe delete WinMNG` to remove the registration.
 
-The [local service manager](docs/winmng.md#run-winmng-as-a-windows-service) supports 16 separate-process service definitions. `make test-services` checks the Windows APIs, automatic startup, policy, shutdown writes and timeouts over six boots.
+The [local service manager](docs/winmng.md#run-winmng-as-a-windows-service) supports 16 separate-process service definitions. Services use `/dev/null` for standard streams and have no controlling console. `make test-services` checks the Windows APIs, automatic startup, policy, shutdown writes and timeouts over six boots.
 
 After login, the [WinMNG dashboard](docs/winmng.md#dashboard) shows Linux and Windows processes, CPU usage, RAM, the ext4 volume at `C:\` and traffic on `sf0`. Allow one refresh interval for rates. Open [File Manager](docs/winmng.md#file-manager) to browse `C:\`, edit UTF-8 text, transfer files, inspect folder sizes and work with ZIP, TAR and TAR.GZ archives.
 
@@ -126,6 +130,12 @@ The launcher uses the SFOS volume when available. Without a volume or seed, `exe
 `make winapi` lists exports in the built [runtime](runtime/). Run `python3 tools/winapi.py --check ./example.exe` to check imports by name and ordinal. An executable can resolve every import and still require unsupported behavior. The [Windows suite](tools/windows_test.py) runs the MinGW ABI tests, a software driver, jq, LZ4, Zstandard and three SQLite tools. It verifies file contents after reboot and exercises the host launcher.
 
 `CreateToolhelp32Snapshot` captures process and thread lists with independent cursors. `OpenProcess` on another process accepts query and synchronization rights. Image paths, times, resident and private memory, handle counts, I/O counters and the single-account `SF\root` identity are available through query handles. A wait requires `SYNCHRONIZE`. The [MinGW tests](tests/win11.c) cover both ELF and PE processes and verify that duplicating a handle cannot grant additional rights.
+
+### Windows console programs
+
+`CONIN$` and `CONOUT$` follow the controlling console or graphical PTY even when Bash redirects a standard stream. [Console handles](docs/desktop.md#windows-console-handles) retain their direction and access rights through duplication and inheritance. `ReadConsoleW` and `WriteConsoleW` convert between UTF-16 and the terminal's UTF-8 byte stream. `GetConsoleScreenBufferInfo` reports the current grid size.
+
+`CreateProcessW` supports `DETACHED_PROCESS` and `CREATE_NO_WINDOW` for running children without the parent's console. Use `STARTF_USESTDHANDLES` to redirect a child to files or pipes. Missing standard streams return `NULL` from `GetStdHandle`. The [PE regression](tests/windows.c) checks pipe output across Ctrl+C and verifies that Bash waits for the process even when its main thread exits first.
 
 ### Windows file operations
 

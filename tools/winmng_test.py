@@ -19,7 +19,7 @@ from urllib.request import build_opener, HTTPCookieProcessor, ProxyHandler
 
 from serial import Serial
 from winmng_files import files
-from winmng_display import monitor
+from winmng_display import monitor, screenshot, terminal
 
 
 def fetch(port, path):
@@ -38,7 +38,7 @@ def fetch(port, path):
         connection.close()
 
 
-def dashboard(tty, port, password, service_pid=None):
+def login(port, password):
     # Use the first-run password for this disposable volume. Each check gets
     # its own browser session, including after the automatic service start.
     base = f'http://127.0.0.1:{port}'
@@ -49,6 +49,21 @@ def dashboard(tty, port, password, service_pid=None):
         if response.url != base+'/' or b'WinMNG' not in html or b'</html>' not in html:
             raise RuntimeError('Missing WinMNG dashboard after login')
         print(f'Dashboard HTTP {response.status}, {len(html)} bytes', flush=True)
+    return browser, cookies, base
+
+
+def logout(browser, base):
+    with browser.open(base+'/logout', timeout=10) as response:
+        if response.url != base+'/login':
+            raise RuntimeError('WinMNG logout did not return to the login page')
+    with browser.open(base+'/', timeout=10) as response:
+        if response.url != base+'/login':
+            raise RuntimeError('Dashboard still accessible after logout')
+
+
+def dashboard(tty, port, password, service_pid=None):
+    browser, cookies, base = login(port, password)
+
     def resources():
         with browser.open(base+'/api/resource_manager', timeout=15) as response:
             metrics = json.load(response)
@@ -96,12 +111,7 @@ def dashboard(tty, port, password, service_pid=None):
           f"sf0 RX {nic['recv_kbps']} TX {nic['sent_kbps']} kbps", flush=True)
     files(browser, base, service_pid is not None)
     monitor(tty, browser, cookies, base, Path(os.environ['SFOS_DIR']), service_pid is not None)
-    with browser.open(base+'/logout', timeout=10) as response:
-        if response.url != base+'/login':
-            raise RuntimeError('WinMNG logout did not return to the login page')
-    with browser.open(base+'/', timeout=10) as response:
-        if response.url != base+'/login':
-            raise RuntimeError('Dashboard still accessible after logout')
+    logout(browser, base)
 
 
 def run(work, seed, program):
@@ -185,6 +195,13 @@ def boot(app, reboot, password):
             automatic(tty, port, password)
         tty.send('cd /Windows/Apps\n')
         tty.expect('sfos# ')
+        if reboot:
+            def check_server(qemu):
+                browser, _, base = login(port, password)
+                vga, _ = screenshot(browser, base, qemu, app.parent, (1024, 768))
+                vga.save('build/winmng-terminal.png')
+                logout(browser, base)
+            terminal(tty, app.parent, check_server)
         tty.send('./winmng.exe\n')
         prompt = r'Create WinMNG password .*: |WinMNG listening on http://0\.0\.0\.0:8765'
         tty.expect(prompt)

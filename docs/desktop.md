@@ -27,6 +27,25 @@ Start with `xstart terminal` or choose **Applications → Terminal**. Press **Ct
 
 Terminal uses libvterm, DejaVu Sans Mono and `TERM=xterm-256color`. Bash starts with `--noprofile --norc -i` and keeps history in memory. The grid changes from 80 columns by 18 rows to 107 by 30 on maximize. `TIOCSWINSZ` updates the PTY and signals the foreground group with `SIGWINCH`. The font covers printable ASCII and precomposed Vietnamese characters. The client has no scrollback or clipboard support.
 
+### Windows console handles
+
+On x86-64 a PE program started from Bash can open `CONIN$` and `CONOUT$` with `CreateFileA/W`. Both names resolve through `/dev/tty` in the calling session. `CON` and `\Device\Console` also use the controlling terminal. Redirecting stdout to a file leaves `CONOUT$` available for interactive messages. Use `WriteFile` for the redirected stream and `WriteConsoleA/W` for the console.
+
+| Operation | Required access |
+| --- | --- |
+| `ReadConsoleA/W` | Read access on the input handle |
+| `WriteConsoleA/W` | Write access on the output handle |
+| `GetConsoleMode` and `SetConsoleMode` | Read access on the selected handle |
+| `GetConsoleScreenBufferInfo` | Read access on the output handle |
+| `FlushConsoleInputBuffer` | Write access on the input handle |
+| Wait for input to become readable | `SYNCHRONIZE` on the input handle |
+
+The input mode controls line editing, echo and processed Ctrl+C. Echo requires line mode. The graphical PTY accepts `ENABLE_VIRTUAL_TERMINAL_PROCESSING` on output. Handles for the same terminal share mode changes. Duplicates and inherited handles keep their direction even when a child uses a different standard stream for them.
+
+With processed input enabled, Ctrl+C invokes a registered handler on one new thread per foreground Windows process. A blocked synchronous console `ReadFile` completes with zero bytes and `ERROR_OPERATION_ABORTED`. An unrelated wait, such as a thread waiting for an event, continues. Bash waits for the last thread of the process to exit. A service or a child started with `DETACHED_PROCESS` or `CREATE_NO_WINDOW` runs in a separate session without the parent's controlling terminal. An explicit pipe in `STARTUPINFO` still works.
+
+`./run.sh test` connects [a Linux PTY master](../tests/init.c) to [a Windows program](../tests/windows.c). The test round-trips `Việt 🌏` through UTF-16, verifies all 9,000 bytes of a write larger than the PTY queue and checks the resize from 93×27 to 107×30. It also checks reduced access on inherited handles, a detached child writing to a pipe across Ctrl+C, and a worker receiving Ctrl+C after the main thread has exited. The [WinMNG test](winmng.md#run-winmng-in-sf-desktop) exercises the same path through the graphical keyboard.
+
 ## Controls
 
 | Action | Input |

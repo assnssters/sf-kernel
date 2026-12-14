@@ -26,6 +26,10 @@ Kéo thanh tiêu đề để di chuyển cửa sổ. Alt+1 và Alt+2 chuyển gi
 
 Để chạy `./winmng.exe` với SFOS đã có sẵn, dùng `make -j8 build/sfos/boot.img`, sau đó chạy `SF_FORWARD=8765:8765 WIN_APPS=./winmng.exe ./run.sh sfos`. Nếu tệp đã nằm sẵn trong `/Windows/Apps` trên volume, bỏ `WIN_APPS`. Trong máy ảo, gõ `cd /Windows/Apps` rồi `./winmng.exe`. Làm theo hướng dẫn khởi tạo và mở `http://127.0.0.1:8765/` trên máy chủ. Nhấn Ctrl+C để dừng chương trình và giải phóng cổng 8765 trước khi chạy dịch vụ.
 
+Để chạy trong **SF Desktop**, thêm `SF_GUI=1` vào lệnh khởi động trên máy chủ. Tại dấu nhắc `sfos#`, gõ `cd /Windows/Apps` rồi `xstart terminal`. Gõ `./winmng.exe` trong cửa sổ vừa mở. Nhấn **Ctrl+Alt+T** để mở cửa sổ thứ hai, chạy `cat` rồi nhấn Ctrl+C. WinMNG ở cửa sổ đầu vẫn phục vụ yêu cầu đăng nhập và chụp màn hình. Nhấn **Alt+Tab** để quay lại cửa sổ đầu và Ctrl+C để trở về Bash trên cùng PTY.
+
+![WinMNG trên /dev/pts/0 vẫn lắng nghe cổng 8765 sau khi ngắt cat trên /dev/pts/1 trong QEMU](docs/winmng-terminal.png)
+
 Đăng ký WinMNG một lần trong Bash của máy ảo. Giữ nguyên dấu nháy đơn và khoảng trắng sau `binPath=`.
 
 ```sh
@@ -35,7 +39,7 @@ sc.exe start WinMNG
 sc.exe query WinMNG
 ```
 
-Khi WinMNG báo `4 RUNNING` và PID khác 0, mở lại địa chỉ trên máy chủ. `sc.exe stop WinMNG` chờ dịch vụ dừng hẳn. Khi thấy `1 STOPPED` và PID 0, bạn có thể chạy ngay `sc.exe start WinMNG`.
+Khi WinMNG báo `4 RUNNING` và PID khác 0, mở lại địa chỉ trên máy chủ. Dịch vụ chạy trong phiên riêng, nối ba luồng chuẩn với `/dev/null` và không nhận Ctrl+C từ Terminal. `sc.exe stop WinMNG` chờ dịch vụ dừng hẳn. Khi thấy `1 STOPPED` và PID 0, bạn có thể chạy ngay `sc.exe start WinMNG`.
 
 Sau khi đăng nhập, [bảng tài nguyên](docs/winmng.md#dashboard) hiển thị tiến trình Linux và Windows, tải CPU, RAM, ổ `C:\` dùng ext4 và lưu lượng trên `sf0`. Chờ một lần cập nhật để xem tốc độ đọc ghi và truyền nhận. Xung nhịp hiển thị là tần số tham chiếu của CPU ảo do SF đo khi khởi động.
 
@@ -43,7 +47,7 @@ Mở [File Manager](docs/winmng.md#file-manager) để duyệt ổ `C:\`, tìm v
 
 Trang [Monitor](docs/winmng.md#monitor) hỗ trợ chụp ảnh JPEG của console 640×480 và xem trực tiếp desktop `xstart` 1024×768. Chuyển từ tty1 sang tty2 sẽ chặn cả yêu cầu chụp mới lẫn luồng đang mở của dịch vụ trên tty1. Quyền `screen-capture` áp dụng cho cả Linux và Windows. Cài `python3-websockets` phiên bản 15 trở lên để chạy bài thử. Bài thử ghép từng vùng ảnh JPEG từ WebSocket rồi đối chiếu [hình lúc mở menu](docs/winmng-launcher.png) và khi đóng menu với VGA của QEMU.
 
-Chạy `make test-winmng WINMNG=./winmng.exe` để kiểm tra trên volume tạm. Bài thử tạo mật khẩu cho lần chạy đầu, đăng nhập khi chạy từ Bash rồi đăng nhập lại sau khi dịch vụ tự khởi động. Cả hai lần đều đối chiếu tệp 262.148 byte, phần tải xuống qua HTTP 206 và nội dung của ba định dạng nén. Bài thử cũng kiểm tra thư mục `C:\SfFiles` đã được xoá sau lần khởi động thứ hai.
+Chạy `make test-winmng WINMNG=./winmng.exe` để kiểm tra trên volume tạm. Bài thử tạo mật khẩu cho lần chạy đầu, đăng nhập khi chạy từ Bash rồi đăng nhập lại sau khi dịch vụ tự khởi động. Cả hai lần đều đối chiếu tệp 262.148 byte, phần tải xuống qua HTTP 206 và nội dung của ba định dạng nén. Sau lần khởi động thứ hai, bài thử kiểm tra việc xoá `C:\SfFiles`, dừng dịch vụ rồi dùng bàn phím QEMU để chạy WinMNG trong Terminal và đối chiếu ảnh JPEG với VGA.
 
 Để WinMNG tự chạy từ lần khởi động SFOS tiếp theo, dùng `sc.exe config WinMNG start= auto`. Kiểm tra `sc.exe qc WinMNG` để thấy `START_TYPE: 2`. SFOS lưu cấu hình tại `/Windows/System32/config/SFServices`. Nếu dùng `WIN_APPS` để đưa tệp EXE vào máy ảo, truyền lại biến này mỗi lần khởi động. Sau khi khởi động lại, dùng `sc.exe query WinMNG` để kiểm tra trạng thái trước khi mở trang web. Chạy trực tiếp bằng `./run.sh exe` hoặc đặt `CMD` sang chương trình khác sẽ bỏ qua bước tự khởi động dịch vụ.
 
@@ -351,6 +355,12 @@ Bạn có thể đổi tên tệp đang ánh xạ hoặc thư mục chứa tệp
 
 ![Ảnh VGA sau khi native.exe gọi MessageBoxA](docs/window.png)
 
+### Console Windows trong Bash
+
+`CONIN$` và `CONOUT$` mở thiết bị của phiên hiện tại, kể cả khi Bash đã chuyển đầu ra chuẩn vào tệp. `ReadConsoleW` và `WriteConsoleW` chuyển đổi giữa UTF-16 và UTF-8. `GetConsoleScreenBufferInfo` trả về kích thước mới sau khi phóng to hoặc khôi phục cửa sổ. Khi nhân bản hoặc kế thừa handle, SF giữ hướng nhập, xuất và quyền của từng handle.
+
+`CreateProcessW` nhận `DETACHED_PROCESS` và `CREATE_NO_WINDOW` để chạy tiến trình con tách khỏi console của cha. `STARTF_USESTDHANDLES` cho phép truyền tệp hoặc pipe. `GetStdHandle` trả về `NULL` cho luồng bị bỏ trống. [Bài thử PE](tests/windows.c) xác nhận tiến trình con vẫn ghi được vào pipe sau khi nhấn Ctrl+C ở cửa sổ cha. Nếu luồng chính thoát sớm, Bash chờ đến khi toàn bộ tiến trình kết thúc.
+
 ## Chạy lại bộ kiểm thử
 
 `./test-qemu.sh` chạy ba nhóm `core`, `arm64` và `sfos`. Chọn một nhóm bằng `./test-qemu.sh core`, `./test-qemu.sh arm64` hoặc `./test-qemu.sh sfos`. Cài thêm `gcc-aarch64-linux-gnu libc6-dev-arm64-cross binutils-aarch64-linux-gnu qemu-system-arm` cho ARM64. Khi thiếu `SFOS_FS` và `../sfos/build/sfos.ext4`, script tải SFOS 1.1 và kiểm tra SHA-256. Đặt `WINMNG=/đường/dẫn/winmng.exe` để kiểm tra thêm tệp riêng trên máy cá nhân. Log nằm trong `build/qemu-*.log`. [GitHub Actions](.github/workflows/qemu.yml) chạy từng nhóm và lưu ảnh chụp cùng log trong 14 ngày.
@@ -385,7 +395,7 @@ make -s -j8 test DOCKER_EXPORT="$PWD/export.tar"
 
 | Bộ thử | Số điểm kiểm tra | Bằng chứng |
 | --- | ---: | --- |
-| Kernel, ELF, PE, bộ nhớ, luồng, tín hiệu và PTY | 38 | [Serial](docs/serial.log), [VGA](docs/capture.log) |
+| Kernel, ELF, PE, bộ nhớ, luồng và tín hiệu | 37 | [Log v0.5.0](docs/test.log), [VGA](docs/capture.log) |
 | `test-shell` và `shell-screenshot` | 16 + 2 | [Serial qua PTY](docs/shell.log), [PS/2 và VGA](docs/shell-capture.log) |
 | `test-storage` | 15 | [ext2/ATA, ext3 và ext4/virtio qua hai lần boot](docs/storage.log) |
 | `test-formats` | 6 | [Thư mục, tar, gzip, xz, zstd, raw](docs/formats.log) |
@@ -395,9 +405,11 @@ make -s -j8 test DOCKER_EXPORT="$PWD/export.tar"
 | `test-interop` | 3 | [Một ảnh Alpine lần lượt qua ptrace, QEMU và SIGSYS](docs/interop.log) |
 | `test-docker-export` khi đặt `DOCKER_EXPORT` | 3 | [Cùng một bản xuất trên ba cách chạy](docs/docker-export.log) |
 
+### Kiểm thử trên nhánh main
+
 `make test-windows` kiểm tra hai lần khởi động SFOS, các ứng dụng Windows nguyên bản, runtime, driver thử nghiệm và `./run.sh exe`. Tiến trình con ghi đầu tệp qua vùng nhớ dùng chung. Tiến trình cha ghi 7 byte cuối sau khi đóng các handle. Bài thử đọc lại cả hai phần trên ext4 ngay sau khi khởi động lại, trước khi chạy lại chương trình tạo tệp. Xem [log Windows](docs/windows.log), [ảnh console](docs/windows.png) và [log APT](docs/apt.log) để đối chiếu các lượt kiểm tra riêng.
 
-Trong 38 điểm kiểm tra, PID 1 dùng musl tĩnh gọi `fork` và `execve` để chạy lần lượt các chương trình ELF và PE. Chương trình Windows cuối cùng ghi `win32` vào `\Device\HarddiskVolume1\Tmp\shared.txt`. PID 1 đọc lại đúng 5 byte từ `/tmp/shared.txt` trước khi báo thành công.
+`./run.sh test` kiểm tra [39 mốc trên cổng serial](docs/serial.log) và mã thoát. PID 1 dùng musl tĩnh gọi `fork` và `execve` để chạy lần lượt các chương trình ELF và PE. Chương trình Windows cuối cùng ghi `win32` vào `\Device\HarddiskVolume1\Tmp\shared.txt`. PID 1 đọc lại đúng 5 byte từ `/tmp/shared.txt` trước khi báo thành công.
 
 Cả x86-64 và ARM64 hỗ trợ tối đa 16 cặp PTY qua `/dev/ptmx` và `/dev/pts`. [Bài thử chung](tests/pty.h) kiểm tra hàng đợi riêng, chế độ nhập theo dòng và nhập thô, đổi kích thước, Ctrl+C và đóng kết nối.
 

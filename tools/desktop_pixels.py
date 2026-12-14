@@ -18,3 +18,14 @@ def launcher_visible(image):
     # Check the selection background across the row, clear of any single icon edge.
     return (image.size == (1024, 768) and
             has_color(image, (42, 338, 378, 382), (236, 233, 255), 10000))
+
+
+def terminal_prompt(image, origin, line, path='/'):
+    # Wait for both the ANSI prompt and the caret at its end. A command's
+    # own echo can arrive well before its output under TCG.
+    x, y = origin
+    y += 19*line
+    col = x+9*(11+len(path))
+    color = (131, 240, 210)
+    return (has_color(image, (col, y+1, col+2, y+18), color, 34) and
+            has_color(image, (x, y, x+64, y+19), color, 20))
