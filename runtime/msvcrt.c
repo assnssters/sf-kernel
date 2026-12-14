@@ -1,4 +1,4 @@
-/* Small C runtime for the 64-bit MinGW MSVCRT startup ABI. */
+/* Small C runtime for the MinGW MSVCRT startup ABI. */
 #define _CRTBLD
 #include <locale.h>
 #include <limits.h>
@@ -8,7 +8,7 @@
 #include "pe_start.h"
 
 #define EXPORT __declspec(dllexport)
-#define IMPORT __declspec(dllimport)
+#define IMPORT __declspec(dllimport) __stdcall
 IMPORT void *VirtualAlloc(void *, size_t, unsigned, unsigned);
 IMPORT int VirtualFree(void *, size_t, unsigned);
 IMPORT void *GetStdHandle(unsigned);
@@ -32,7 +32,11 @@ EXPORT void _lock(unsigned id) { EnterCriticalSection(locks[id % 64]); }
 EXPORT void _unlock(unsigned id) { LeaveCriticalSection(locks[id % 64]); }
 EXPORT int *_errno(void) {
     char *teb;
+#ifdef __i386__
+    __asm__("movl %%fs:0x18,%0" : "=r"(teb));
+#else
     __asm__("movq %%gs:0x30,%0" : "=r"(teb));
+#endif
     return (int *)(teb+0x300);
 }
 EXPORT char *strerror(int err) {
@@ -66,8 +70,13 @@ EXPORT int __getmainargs(int *argc, char ***argv, char ***env, int expand, void 
     (void)expand; (void)startup;
     _acmdln = GetCommandLineA();
     char *peb;
+#ifdef __i386__
+    __asm__("movl %%fs:0x30,%0" : "=r"(peb));
+    char *params=*(char **)(peb+0x10);
+#else
     __asm__("movq %%gs:0x60,%0" : "=r"(peb));
     char *params = *(char **)(peb+0x20);
+#endif
     *argv = (char **)(params+PE_ARGV);
     *env = (char **)(params+PE_ENVP);
     *argc = 0;

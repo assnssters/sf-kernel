@@ -6,6 +6,22 @@ static bool rotate;
 Task *current;
 bool host_stdio;
 u64 preemptions;
+unsigned load_average[3];
+int last_task_id(void) { return next_id-1; }
+static void sample_load(void) {
+    static u64 next=5*HZ;
+    static u64 scaled[3];
+    if (ticks<next) return;
+    unsigned running=0;
+    for (int i=0;i<MAX_TASK;i++) if (tasks[i].state==READY && !tasks[i].suspended) running++;
+    /* exp(-5s / {1,5,15} minutes), in Q16. */
+    static const unsigned decay[]={60296,64453,65173};
+    for (unsigned i=0;i<3;i++) {
+        scaled[i]=(scaled[i]*decay[i]+32768)/65536+running*(65536-decay[i]);
+        load_average[i]=(scaled[i]*100+32768)/65536;
+    }
+    next=ticks+5*HZ;
+}
 
 int process_list(char *out, size_t size) {
     size_t n=0;
@@ -59,7 +75,7 @@ Task *process_find(int pid) {
 void process_times(Vm *vm,u64 *times,bool exited) {
     const u64 epoch=(boot_time+11644473600ull)*10000000;
     times[0]=epoch+vm->created*(10000000/HZ);
-    times[1]=exited?epoch+ticks*(10000000/HZ):0;
+    times[1]=exited?epoch+uptime_ticks()*(10000000/HZ):0;
     times[2]=vm->kernel_time;
     times[3]=vm->user_time;
 }
@@ -151,6 +167,7 @@ _Noreturn void run_init(void) {
     tasks=kmalloc(MAX_TASK*sizeof(*tasks));
     CHECK(tasks);
     current = new_task();
+    current->cred=(Credentials){.ngroups=1,.effective=ID_CAPS,.permitted=ID_CAPS};
     current->pgid=current->sid=1;
     current->umask=022;
     strcopy(current->cwd,PATH_MAX,"/");
@@ -177,7 +194,7 @@ _Noreturn void run_init(void) {
             }
         }
         p+=strlen(p)+1;
-        const char *env[]={"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/Windows/Apps","HOME=/root","TERM=linux","LC_ALL=C","USER=root"};
+        const char *env[]={"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/Windows/Apps:/Windows/System32:/.sfbin","HOME=/root","TERM=linux","LC_ALL=C","USER=root"};
         for (unsigned i=0;i<COUNT(env);i++) CHECK(strcopy(args->env[args->envc++],ARG_SIZE,env[i]));
         while (p<end && args->argc<MAX_ARGS) {
             CHECK(strcopy(args->argv[args->argc++],ARG_SIZE,p)); p+=strlen(p)+1;
@@ -239,6 +256,7 @@ int task_clone(u64 flags, u64 stack, u64 ptid, u64 ctid, u64 tls) {
     Task *t = new_task();
     if (!t) return -E_AGAIN;
     t->ppid = current->pid;
+    t->cred=current->cred;
     t->pgid=current->pgid; t->sid=current->sid;
     t->tty=current->tty;
     t->detached_console=current->detached_console;
@@ -284,11 +302,15 @@ int nt_thread(u64 start, u64 arg, u64 wrapper) {
     vm->thread_top -= STACK_SIZE + 2*PAGE;
     Task *t = task_find(tid);
     t->thread_stack = base;
-    t->gs = top;
     CHECK(setup_teb(vm, top, top, tid));
     t->frame.rip = wrapper;
-    t->frame.rcx = start;
-    t->frame.rdx = arg;
+    if (vm->pe32) {
+        u32 stack[5]={0,start,arg};
+        t->fs=top; t->frame.rsp=top-sizeof(stack);
+        CHECK(vm_put(vm,t->frame.rsp,stack,sizeof(stack)));
+    } else {
+        t->gs=top; t->frame.rcx=start; t->frame.rdx=arg;
+    }
     return tid;
 }
 /* Build an independent image and initialize child DLLs on the child's stack. */
@@ -296,6 +318,7 @@ int nt_spawn(const char *path,const char *cwd,const Args *args,const NtSpawn *op
     Task *parent=current,*t=new_task();
     if (!t) return -E_AGAIN;
     t->ppid=parent->pid;
+    t->cred=parent->cred;
     t->pgid=opts->detached?t->pid:parent->pgid;
     t->sid=opts->detached?t->pid:parent->sid;
     t->tty=parent->tty;
@@ -402,6 +425,7 @@ static void finish_code(Task *t, int status,u32 code) {
     }
     if (last) unlock_records(t->pid,NULL);
     if (last && t->pid==t->sid) tty_end_session(t->sid);
+    if (last && t->abi==LINUX && linux_sync_views(t,0,USER_TOP,false)) logstr("[section] Linux writeback failed\n");
 #ifndef __aarch64__
     if (last && t->abi==WINDOWS) nt_flush_views(t);
     if (last) display_detach(t->pid);
@@ -590,11 +614,13 @@ int signal_return(void) {
 }
 #endif
 Frame *schedule(bool timer) {
+    vfs_reclaim();
     Task *previous = current;
     int start = current - tasks;
     if (rotate || timer || current->state != READY) ++start;
     rotate = false;
     for (;;) {
+        sample_load();
 #ifndef __aarch64__
         scm_tick();
         if (tasks[0].state==WAIT_SHUTDOWN && !scm_shutdown()) finish(tasks,tasks[0].status);

@@ -29,6 +29,7 @@ static inline BOOL success(LONG status) {
     case 0xc0000101: SetLastError(ERROR_DIR_NOT_EMPTY); break;
     case 0xc0000103: SetLastError(ERROR_DIRECTORY); break;
     case 0xc0000034: SetLastError(ERROR_FILE_NOT_FOUND); break;
+    case 0xc000007b: SetLastError(ERROR_BAD_EXE_FORMAT); break;
     case 0xc0000035: SetLastError(ERROR_ALREADY_EXISTS); break;
     case 0xc0000043: SetLastError(ERROR_SHARING_VIOLATION); break;
     case 0xc0000008: case 0xc0000024: SetLastError(ERROR_INVALID_HANDLE); break;

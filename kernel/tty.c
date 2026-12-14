@@ -128,7 +128,7 @@ void tty_close(Object *o) {
     unsigned id=o->tty-TTY_COUNT;
     Pty *p=pairs[id];
     if (o->node->kind==PTMX) {
-        p->hung_up=true; p->slave->path[0]=0;
+        p->hung_up=true; vfs_name(p->slave,"");
         notify(o->tty,1); /* SIGHUP to the foreground job */
     }
     if (p->hung_up && !p->slave->opened) { pairs[id]=NULL; kfree(p); }
@@ -359,7 +359,7 @@ int tty_ioctl(int fd,unsigned request,u64 ptr) {
 #ifndef __aarch64__
     if (!p && (request==SF_DISPLAY_INFO || request==SF_DISPLAY_CAPTURE))
         return current->tty==o->tty?display_read(request,ptr):-E_ACCES;
-    if (!p && ((request>=SF_DISPLAY_OPEN && request<=SF_DISPLAY_CLOSE) || request==SF_DISPLAY_SURFACE)) {
+    if (!p && ((request>=SF_DISPLAY_OPEN && request<=SF_DISPLAY_CLOSE) || request==SF_DISPLAY_SURFACE || request==SF_DISPLAY_MODE)) {
         if (current->tty!=o->tty || (request==SF_DISPLAY_OPEN && t->foreground!=current->pgid)) return -E_ACCES;
         return display_ioctl(o->tty,request,ptr);
     }

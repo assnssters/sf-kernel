@@ -4,7 +4,7 @@
 
 SF chạy rootfs Linux **amd64** dùng musl hoặc glibc theo hai cách. `make boot ROOTFS=…` khởi động kernel SF trong QEMU. `./sfrun -r … -- /bin/sh` chạy trực tiếp trên Linux x86-64 với quyền người dùng thường, dùng CPU và mạng của máy chủ.
 
-Trên PC x86-64, SF khởi động qua BIOS và chạy cả **ELF64 Linux** lẫn **PE32+ Windows** ở Ring 3. Hai ABI dùng chung bộ lập lịch, bộ nhớ, VFS và mạng IPv4. Trên [ARM64](docs/arm64.md), SF khởi động trên bo mạch `virt` của QEMU và chạy chương trình Linux AArch64 ở EL0.
+Trên PC x86-64, SF khởi động qua BIOS và chạy **ELF64 Linux**, **PE32+ Windows (AMD64)** và **PE32 Windows (i386)** ở Ring 3. Các tiến trình dùng chung bộ lập lịch, bộ nhớ, VFS và mạng IPv4. Trên [ARM64](docs/arm64.md), SF khởi động trên bo mạch `virt` của QEMU và chạy chương trình Linux AArch64 ở EL0.
 
 [Biên dịch](#biên-dịch-và-chạy-thử) · [Chạy EXE](#chạy-pe-từ-terminal-linux) · [SFOS và APT](#sfos-và-apt) · [WinMNG](docs/winmng.md) · [Mạng](docs/network.md) · [Chính sách](docs/policy.md) · [Kiểm thử](#chạy-lại-bộ-kiểm-thử)
 
@@ -14,7 +14,9 @@ Sau khi cài các gói [bên dưới](#biên-dịch-và-chạy-thử), chạy `m
 
 ![Ba ứng dụng trong ảnh chụp SFOS từ QEMU](docs/desktop.png)
 
-Nhấn **Alt+Space** để tìm ứng dụng. Gõ `wallpaper` rồi nhấn Enter để chọn hình nền KDE. Trong Notes, nhấn **Ctrl+S** để lưu vào `~/Documents/Notes.txt` trên SFOS hoặc `/tmp/Notes.txt` trên ảnh Bash. Trên ảnh Bash, tệp mất khi tắt máy.
+Nhấn **Alt+Space** để tìm ứng dụng hoặc chọn nhóm **Windows**. Mở **Settings** để chỉnh độ phân giải, tỷ lệ, hiệu ứng và hình nền KDE. Bấm **Apply** để lưu vào `/root/.sf-display` trên SFOS hoặc `/tmp/.sf-display` trên ảnh Bash. Thử `xstart --resolution 1280x800 --scale 125` để mở một phiên có vùng làm việc 1024×640. Xem [hướng dẫn desktop](https://github.com/assnssters/sf-desktop/blob/main/README.vi.md) để biết thêm phím tắt.
+
+Trong Notes, nhấn **Ctrl+S** để lưu vào `~/Documents/Notes.txt` trên SFOS hoặc `/tmp/Notes.txt` trên ảnh Bash. Trên ảnh Bash, tệp mất khi tắt máy.
 
 Gõ `xstart terminal` để mở một cửa sổ Bash. Nhấn **Ctrl+Alt+T** để mở thêm cửa sổ. Mỗi cửa sổ có thư mục làm việc, lịch sử lệnh và nhóm tiến trình riêng. Gõ `tty` để xem tên thiết bị và `stty size` để xem số dòng, số cột. Ctrl+C chỉ ngắt lệnh ở cửa sổ đang dùng. `exit` đóng riêng cửa sổ đó.
 
@@ -45,7 +47,7 @@ Sau khi đăng nhập, [bảng tài nguyên](docs/winmng.md#dashboard) hiển th
 
 Mở [File Manager](docs/winmng.md#file-manager) để duyệt ổ `C:\`, tìm và sửa văn bản UTF-8, tải tệp lên hoặc xuống, sao chép, di chuyển và xoá cả cây thư mục. Mục **Properties** hiển thị dung lượng thư mục và số byte còn trống trên ổ. WinMNG có thể nén và giải nén ZIP, TAR và TAR.GZ.
 
-Trang [Monitor](docs/winmng.md#monitor) hỗ trợ chụp ảnh JPEG của console 640×480 và xem trực tiếp desktop `xstart` 1024×768. Chuyển từ tty1 sang tty2 sẽ chặn cả yêu cầu chụp mới lẫn luồng đang mở của dịch vụ trên tty1. Quyền `screen-capture` áp dụng cho cả Linux và Windows. Cài `python3-websockets` phiên bản 15 trở lên để chạy bài thử. Bài thử ghép từng vùng ảnh JPEG từ WebSocket rồi đối chiếu [hình lúc mở menu](docs/winmng-launcher.png) và khi đóng menu với VGA của QEMU.
+Trang [Monitor](docs/winmng.md#monitor) hỗ trợ chụp ảnh JPEG của console 640×480 và xem trực tiếp desktop `xstart`. Khi desktop ở 1280×800 với tỷ lệ 125%, WinMNG chụp toàn bộ màn hình và trả ảnh 896×560 ở mức thu nhỏ mặc định 70%. Chuyển từ tty1 sang tty2 sẽ chặn cả yêu cầu chụp mới lẫn luồng đang mở của dịch vụ trên tty1. Quyền `screen-capture` áp dụng cho cả Linux và Windows. Cài `python3-websockets` phiên bản 15 trở lên để chạy bài thử. Bài thử ghép từng vùng ảnh JPEG từ WebSocket rồi đối chiếu [hình lúc mở menu](docs/winmng-launcher.png) và khi đóng menu với VGA của QEMU.
 
 Chạy `make test-winmng WINMNG=./winmng.exe` để kiểm tra trên volume tạm. Bài thử tạo mật khẩu cho lần chạy đầu, đăng nhập khi chạy từ Bash rồi đăng nhập lại sau khi dịch vụ tự khởi động. Cả hai lần đều đối chiếu tệp 262.148 byte, phần tải xuống qua HTTP 206 và nội dung của ba định dạng nén. Sau lần khởi động thứ hai, bài thử kiểm tra việc xoá `C:\SfFiles`, dừng dịch vụ rồi dùng bàn phím QEMU để chạy WinMNG trong Terminal và đối chiếu ảnh JPEG với VGA.
 
@@ -61,7 +63,7 @@ Khi gõ `exit` trên tty1, SFOS gửi `SERVICE_CONTROL_SHUTDOWN` cho các dịch
 
 | Phiên bản | Tính năng | Điểm kiểm tra |
 | --- | --- | ---: |
-| [v0.5.0](https://github.com/assnssters/sf-kernel/releases/tag/v0.5.0) | `./run.sh exe`, runtime Windows x64, tiến trình con và ánh xạ tệp chia sẻ | 175 mặc định + 3 Docker, [Windows](docs/windows.log) và [APT](docs/apt.log) chạy riêng |
+| [v0.5.0](https://github.com/assnssters/sf-kernel/releases/tag/v0.5.0) | `./run.sh exe`, runtime Windows x64, tiến trình con và ánh xạ tệp chia sẻ | 175 mặc định + 3 Docker, [Windows](docs/windows.log) và [APT](https://github.com/assnssters/sf-kernel/blob/v0.5.0/docs/apt.log) chạy riêng |
 | [v0.4.0](https://github.com/assnssters/sf-kernel/releases/tag/v0.4.0) | Khởi động [SFOS v1.1.0](https://github.com/assnssters/sfos/releases/tag/v1.1.0) bằng `make sfos` hoặc `./run.sh sfos` | 175 mặc định + 3 Docker và [bài thử APT riêng](https://github.com/assnssters/sfos/blob/v1.1.0/docs/apt.log) |
 | [v0.3.0](https://github.com/assnssters/sf-kernel/releases/tag/v0.3.0) | Khởi động ảnh ext4 độc lập, cập nhật chỉ mục và cài gói Ubuntu bằng APT | 175 mặc định + 3 Docker và [bài thử APT riêng](https://github.com/assnssters/sf-kernel/blob/v0.3.0/docs/apt.log) |
 | [v0.2.0](https://github.com/assnssters/sf-kernel/releases/tag/v0.2.0) | Toàn bộ bản QEMU, thêm `sfrun` với ptrace và SIGSYS, dùng chung ảnh ext4 và kiểm thử Docker export | 175 mặc định + 3 Docker |
@@ -121,7 +123,22 @@ Khi chuyển từ SF Kernel v0.3.0, dữ liệu cũ nằm ở `state/may/`. Sau 
 
 ### Kiểm tra APT trực tuyến
 
-`make -s test-apt` cần Internet, dùng bản sao tạm của `SFOS_FS` và ghi `build/apt.log`. [Bài thử](tools/apt_test.py) kiểm tra hai lần boot, gồm xác minh chỉ mục qua `gpgv`, cài gói kèm phụ thuộc, chạy chương trình, kiểm tra trạng thái `dpkg`, cập nhật lần nữa và cài lại `hello`. `e2fsck -fn` kiểm tra volume sau mỗi lần tắt máy. [Bài thử APT](docs/apt.log) chạy riêng và không tính vào 178 điểm hồi quy.
+`make -s test-apt SFOS_FS=/đường/dẫn/sfos.ext4.gz` cần Internet, dùng bản sao tạm của `SFOS_FS` và ghi `build/apt.log`. [Bài thử](tools/apt_test.py) xác minh chỉ mục qua `gpgv`, cài gói và các phụ thuộc, kiểm tra `dpkg --audit` và quyền sở hữu chỉ mục `man-db`. Sau khi khởi động lại, bài thử chạy các lệnh kiểm tra phần cứng, cập nhật chỉ mục và cài lại `hello`. [Nhật ký hai lần khởi động](docs/apt.log) có kết quả `e2fsck -fn` sau mỗi lần tắt máy.
+
+Trong SFOS, bạn có thể kiểm tra các thiết bị của máy ảo bằng các lệnh sau.
+
+```sh
+apt install -y x11-apps iproute2 pciutils net-tools
+dpkg --audit
+ip -br a
+ip route
+lsblk -f
+lspci -n
+lscpu -ye
+ps aux
+```
+
+Trước khi cài gói, `ip`, `ifconfig` và một số lệnh khác có bản BusyBox trong `/.sfbin`. Thư mục này nằm cuối `PATH` để ưu tiên công cụ của Ubuntu. [procfs](kernel/proc.c) cung cấp dữ liệu về tiến trình, luồng, descriptor và bộ nhớ. [sysfs](kernel/sysfs.c) cung cấp thông tin CPU, đĩa, PCI, mạng và framebuffer. Bài thử `x11-apps` kiểm tra việc cài gói. Khả năng chạy ứng dụng phụ thuộc vào [các chức năng X11 đã có](docs/desktop.md#implementation-and-limits).
 
 Trong [lần thử thêm](https://github.com/assnssters/sfos/blob/v1.1.0/docs/apt-tools.log), `apt install -y curl wget nano` cài 17 gói. Sau khi khởi động lại, `curl` và GNU `wget` tải qua HTTP cùng tệp `InRelease` với SHA256 trùng khớp. Đã kiểm tra `nano --version`. Các cảnh báo về trang `man` xuất hiện do Ubuntu Base lược bỏ tài liệu này.
 
@@ -131,7 +148,7 @@ Trên Debian hoặc Ubuntu x86-64, dùng GNU Make ≥ 4.3, Python ≥ 3.11 và G
 
 ```sh
 sudo apt-get install build-essential binutils linux-libc-dev python3 python3-pil \
-    musl-tools gcc-mingw-w64-x86-64 qemu-system-x86 e2fsprogs dosfstools \
+    musl-tools gcc-mingw-w64-x86-64 gcc-mingw-w64-i686 qemu-system-x86 e2fsprogs dosfstools \
     curl ca-certificates openssl file busybox-static tar gzip xz-utils zstd fakeroot \
     ncurses-base libwayland-dev libwayland-bin wayland-protocols libxcb1-dev \
     libxkbcommon0 xkb-data git x11-utils wayland-utils qemu-system-gui \
@@ -210,7 +227,7 @@ Trên x86-64, `make boot`, `make sfos`, `./run.sh sfos` và `./run.sh exe` dùng
 
 SF dùng một card `sf0`. Khi có nhiều card, kernel ưu tiên VirtIO, tiếp theo là Intel rồi Realtek. [Mã mạng](kernel/net.c) dùng [lwIP 2.2.1](third_party/lwip/) cho Ethernet, ARP, IPv4, ICMP, UDP, TCP, DHCP và DNS. DHCP cấp `10.0.2.15`, gateway `10.0.2.2` và DNS `10.0.2.3` trong cấu hình thử. SF cập nhật `/etc/resolv.conf` từ DHCP. Khi không có phản hồi DHCP, kernel tiếp tục khởi động sau tối đa ba giây và thử lại ở chế độ nền.
 
-Trên Alpine, chạy `busybox ifconfig -a` và `busybox route -n` để xem `lo`, `sf0`, MAC, MTU, lưu lượng và bảng định tuyến IPv4. Linux đọc các thông tin này qua `ioctl`, `/proc/net/dev` và `/proc/net/route`. Khi không có card, chỉ còn `lo`. SF chưa hỗ trợ thay đổi cấu hình qua `ioctl` hoặc truy vấn qua netlink. Trên Windows, `GetAdaptersAddresses` và `GetIfTable2` trả về thông tin của `sf0`.
+Trên Alpine, chạy `busybox ifconfig -a` và `busybox route -n` để xem `lo`, `sf0`, MAC, MTU, lưu lượng và bảng định tuyến IPv4. Linux đọc các thông tin này qua `ioctl`, `/proc/net/dev` và `/proc/net/route`. Khi không có card, chỉ còn `lo`. [NETLINK_ROUTE](kernel/rtnetlink.c) hỗ trợ truy vấn liên kết, địa chỉ và tuyến IPv4 ở chế độ chỉ đọc. Trên Windows, `GetAdaptersAddresses` và `GetIfTable2` trả về thông tin của `sf0`.
 
 Linux và Winsock hỗ trợ `FIONBIO`, `FIONREAD` và gửi nhận một gói UDP qua nhiều vùng đệm. Với datagram, `FIONREAD` trên Linux trả về độ dài gói đầu tiên, còn Winsock trả về tổng số byte đang chờ. `WSASend`, `WSASendTo`, `WSARecv` và `WSARecvFrom` hỗ trợ thao tác đồng bộ. Socket `AF_UNIX` trên Linux hỗ trợ stream, datagram, tên dạng đường dẫn hoặc tên trừu tượng và truyền descriptor qua `SCM_RIGHTS`. Xem thêm [giới hạn kích thước gói và hàng đợi](docs/network.md#socket-io).
 
@@ -264,13 +281,38 @@ make app-screenshot APP=build/root/bin/window.exe
 make app-gui APP=build/root/bin/window.exe
 ```
 
-- `DLLS="path/a.dll path/b.dll"` đặt các DLL cạnh `/init`. Trình nạp tìm trong `/Windows/System32` trước, sau đó tìm trong thư mục chứa tệp thực thi. Mỗi DLL cần có tên riêng, kể cả khi bỏ qua hoa thường.
+- `DLLS="path/a.dll path/b.dll"` đặt các DLL cạnh `/init`. Trình nạp tìm trong `/Windows/System32` cho AMD64 hoặc `/Windows/SysWOW64` cho i386 trước, sau đó tìm trong thư mục chứa tệp thực thi. Mỗi DLL cần có tên riêng, kể cả khi bỏ qua hoa thường.
 - `make app-image APP=...` chỉ tạo ảnh đĩa. Mỗi lần chạy một đích `app*` sẽ tạo lại `build/app.img`.
 - `make app-screenshot` chụp framebuffer sau khi PID 1 thoát thành công và ghi `build/app-window.png` cùng `build/app-capture.log`. Có thể xem [ảnh WinMain chạy riêng](docs/winmain.png) và [log khởi động](docs/winmain.log).
 
 ## Chạy PE từ terminal Linux
 
-`./run.sh exe file.exe [đối số…]` khởi động SF Kernel trong QEMU/TCG và nạp trực tiếp PE32+ x86-64 ở Ring 3 bằng runtime của SF, không cần Wine. Trên Debian hoặc Ubuntu, gói phát hành cần `qemu-system-x86`, `python3`, `e2fsprogs` và `dosfstools`. Khi dùng mã nguồn, chạy `make -j8 build/sfos/boot.img` trước.
+Tại Bash trong máy ảo, `winrun` tìm chương trình Windows và trả về mã thoát của nó. `cmd.exe` mở Command Prompt. Bạn có thể bỏ đuôi `.exe` khi dùng hai lệnh này. Trình nạp kiểm tra đầu tệp và trả về lỗi Windows 193 cho ELF, kể cả khi đổi tên thành `.exe`, và DLL. Khi không chỉ định thư mục, thứ tự tìm là thư mục ứng dụng, thư mục hiện tại, System32, Windows và `PATH` của Windows.
+
+```sh
+winrun cmd /c ver
+cmd.exe /c 'set Greeting=hello world && echo %Greeting%'
+winrun tasklist
+winrun reg add 'HKCU\Software\SF' /v Theme /d Blue
+winrun reg query 'HKCU\Software\SF'
+winrun calc '6*7'
+xstart terminal --cmd
+```
+
+Trong Command Prompt, gõ `help` để xem lệnh có sẵn. `/c` chạy lệnh rồi thoát, `/k` tiếp tục phiên tương tác, `/q` ẩn dấu nhắc. Có thể dùng `%NAME%`, `%CD%`, `%ERRORLEVEL%`, `&`, `&&` và `||`. Dùng Bash cho đường ống và chuyển hướng tệp.
+
+| Nhóm | Tiện ích |
+| --- | --- |
+| Hệ thống và dịch vụ | `taskmgr`, `tasklist`, `systeminfo`, `hostname`, `whoami`, `sc` |
+| Registry và mạng | `regedit`, `reg`, `ipconfig`, `getmac` |
+| Tệp và văn bản | `explorer`, `tree`, `more`, `find`, `findstr`, `fc`, `attrib`, `xcopy`, `where`, `notepad` |
+| Khác | `timeout`, `calc` |
+
+Các tiện ích hỗ trợ một phần tùy chọn Windows. `findstr` tìm chuỗi cố định, `more` in nội dung, `xcopy` chép một tệp và `calc` tính một phép toán với hai số nguyên. Registry tồn tại đến lúc khởi động lại. Trong desktop, `taskmgr`, `regedit`, `explorer` và `calc` không có tham số sẽ mở cửa sổ Win32. `notepad.exe FILE` mở trình soạn thảo Notes trong desktop hoặc in nội dung trên console.
+
+[Runtime i386](runtime/i386/) gồm `ntdll`, `kernel32` và `msvcrt` cho một số ứng dụng console 32-bit. Dùng `python3 tools/winapi.py build/root/Windows/SysWOW64 --check ./example32.exe` để đối chiếu hàm import. `make test-wincli` kiểm tra relocation HIGHLOW, đối số và tệp Unicode, callback TLS, luồng tạm dừng và tiến trình con 64-bit.
+
+Trên máy chủ, `./run.sh exe file.exe [đối số…]` khởi động SF Kernel trong QEMU/TCG và nạp trực tiếp PE32+ AMD64 hoặc PE32 i386 ở Ring 3 bằng runtime của SF. Trên Debian hoặc Ubuntu, gói phát hành cần `qemu-system-x86`, `python3`, `e2fsprogs` và `dosfstools`. Khi dùng mã nguồn, chạy `make -j8 build/sfos/boot.img` trước.
 
 Lệnh đầu chạy chương trình mẫu có sẵn trong gói và in `Hello from a MinGW main() on SF`. Các lệnh tiếp theo dùng tệp của bạn trên máy chủ. Với `jq.exe` x64, lệnh thứ hai in `42`.
 
@@ -288,6 +330,7 @@ Launcher phân biệt stdout và stderr, giữ cả byte NUL và trả 8 bit th�
 | `Z:/root` | `/root` | Dữ liệu của người dùng trong máy ảo |
 | `C:/` | `/Windows` | Thư mục Windows trên volume ghi được |
 | `C:/Windows/System32` và `C:/System32` | `/Windows/System32` | Các module runtime do SF biên dịch |
+| `C:/Windows/SysWOW64` và `C:/SysWOW64` | `/Windows/SysWOW64` | Runtime i386 |
 | `C:/Users/root` | `/root` | Hồ sơ của root, gồm `AppData` và `.winmng` |
 | `C:/Program Files` và `C:/ProgramData` | `/Windows/Program Files` và `/Windows/ProgramData` | Chương trình và dữ liệu dùng chung |
 | `C:/Apps` | `/Windows/Apps` | EXE đang chạy và các tệp trong `WIN_APPS` |
@@ -349,7 +392,7 @@ Bạn có thể đổi tên tệp đang ánh xạ hoặc thư mục chứa tệp
 
 **Linux.** [Trình nạp ELF](kernel/exec.c) hỗ trợ `ET_EXEC`, PIE, `PT_LOAD`, `PT_INTERP`, `argv`, `envp` và `auxv`. Với ảnh nội bộ, Makefile chép trình liên kết động musl, trình liên kết động glibc và `libc.so.6` từ máy biên dịch. Có thể đặt `MUSL_LOADER`, `GLIBC_LOADER` và `GLIBC` nếu các tệp nằm ở vị trí khác. Rootfs ngoài dùng loader và thư viện của chính nó. [Bộ xử lý syscall Linux](kernel/linux.c) thực hiện một phần ABI x86-64 cho tệp, bộ nhớ, tiến trình, luồng, tín hiệu, thời gian và mạng.
 
-**Windows.** [Trình nạp PE](kernel/pe.c) ánh xạ các section, áp dụng relocation `DIR64`, điền IAT theo tên hoặc ordinal và tạo PEB, TEB cùng thông tin TLS. `ntdll.dll` chạy callback TLS và `DllMain` ở Ring 3. Các lệnh `syscall` của DLL đi vào [phân hệ NT](kernel/nt.c) theo [bảng số dịch vụ của SF](include/nt_services.h). Kernel quản lý handle, tệp, bộ nhớ ảo, tiến trình, luồng, đối tượng đồng bộ, Registry và trạng thái cửa sổ.
+**Windows.** [Trình nạp PE](kernel/pe.c) ánh xạ các section, áp dụng relocation `DIR64` hoặc `HIGHLOW`, điền IAT theo tên hoặc ordinal và tạo PEB, TEB cùng thông tin TLS. `ntdll.dll` chạy callback TLS và `DllMain` ở Ring 3. Các DLL gọi [phân hệ NT](kernel/nt.c) theo [bảng số dịch vụ của SF](include/nt_services.h). Kernel quản lý handle, tệp, bộ nhớ ảo, tiến trình, luồng, đối tượng đồng bộ, Registry và trạng thái cửa sổ.
 
 `make winapi` thống kê các module và hàm xuất từ [runtime SF](runtime/). `shell32.dll` dùng [mã `CommandLineToArgvW` của Wine 11.0](third_party/wine/). [Bộ thử Windows 10](tests/win10.c) dùng MSVCRT và [bộ thử Windows 11](tests/win11.c) dùng UCRT. Chúng kiểm tra `LoadLibrary`, TLS, `CreateProcessW`, handle kế thừa, sự kiện, mutex và semaphore có tên. Các view của cùng một section dùng chung trang vật lý qua handle kế thừa hoặc nhân bản. `FlushViewOfFile` ghi các trang được chọn về tệp. [Driver phần mềm thử nghiệm](tests/sfdevice.c) chạy `DriverEntry` và xử lý IOCTL đồng bộ ở Ring 3 trong tiến trình nạp driver.
 
@@ -423,12 +466,12 @@ Cả x86-64 và ARM64 hỗ trợ tối đa 16 cặp PTY qua `/dev/ptmx` và `/de
 
 ## Giới hạn hiện tại
 
-- Đã kiểm chứng trên QEMU PC x86-64 với BIOS, IDE, virtio PCI kiểu legacy, console 640×480 và desktop 1024×768, cùng QEMU `virt` ARM64 với console serial. Cả hai dùng một CPU. Kernel có 64 vị trí cho tiến trình và luồng, 32 descriptor hoặc handle mỗi bảng, stack người dùng 512 KiB và 2.048 nút VFS. Đường dẫn tối đa 191 byte. ELF và PE nhận tối đa 64 đối số cùng 64 biến môi trường, mỗi chuỗi tối đa 511 byte chưa tính NUL.
-- Các syscall Linux, dịch vụ NT và hàm xuất từ DLL mới bao phủ một phần API. Tệp ELF cần đủ thư viện trong rootfs. Ứng dụng PE cần các DLL và hàm import tương thích. Chưa hỗ trợ PE 32-bit, SEH đầy đủ hoặc số syscall trực tiếp của từng bản Windows. Tối đa 32 module PE.
+- Đã kiểm chứng trên QEMU PC x86-64 với BIOS, IDE, virtio PCI kiểu legacy, console 640×480 và desktop đến 1920×1080, cùng QEMU `virt` ARM64 với console serial. Desktop mặc định là 1024×768 và hỗ trợ tỷ lệ 100–200% theo bước 25 điểm phần trăm, với vùng làm việc tối thiểu 800×540. Cả hai kiến trúc dùng một CPU. Kernel có 64 vị trí cho tiến trình và luồng, 32 descriptor hoặc handle mỗi bảng, stack người dùng 512 KiB và bộ nhớ đệm 2.048 nút VFS. Đường dẫn tối đa 191 byte. ELF và PE nhận tối đa 64 đối số cùng 64 biến môi trường, mỗi chuỗi tối đa 511 byte chưa tính NUL.
+- Các syscall Linux, dịch vụ NT và hàm xuất từ DLL mới bao phủ một phần API. Tệp ELF cần đủ thư viện trong rootfs. Ứng dụng PE cần các DLL và hàm import tương thích. Giao diện Win32 và driver phần mềm yêu cầu AMD64. Chưa hỗ trợ SEH đầy đủ hoặc số syscall trực tiếp của từng bản Windows. Tối đa 32 module PE.
 - SFOS dùng `main` của `noble`, `noble-updates` và `noble-security`. Trong hệ thống một người dùng này, APT tải bằng quyền root, xác minh chữ ký kho và mã băm gói. APT tắt PTY và mặc định bỏ qua `Recommends`. Chưa kiểm chứng nâng cấp toàn hệ thống, `systemd` hoặc các gói đòi hỏi dịch vụ chạy nền. Ma trận sáu rootfs vẫn chỉ truy vấn phiên bản trình quản lý gói.
 - SF hỗ trợ khóa `fcntl` toàn tệp và `mmap` riêng tư tối đa 128 MiB mỗi lần. Linux chia sẻ trang `memfd` qua `MAP_SHARED` và truyền descriptor qua `SCM_RIGHTS` trên socket Unix stream và datagram. `sync_file_range` đồng bộ cả volume. Mạng dùng IPv4. UDP nhận tùy chọn `IP_RECVERR` nhưng chưa xếp hàng lỗi ICMP.
 - Win32 hỗ trợ `SEC_COMMIT` với `PAGE_READONLY`, `PAGE_READWRITE` và `PAGE_WRITECOPY` tối đa 128 MiB mỗi section. Độ lệch trong tệp và địa chỉ cố định của `MapViewOfFileEx` phải là bội số của 64 KiB. Chưa hỗ trợ ánh xạ có quyền thực thi, `SEC_IMAGE` và security descriptor.
 - Bộ đọc ext2 của đĩa BIOS hỗ trợ block gián tiếp hai cấp. Initramfs tối đa 64 MiB, độc lập với dung lượng rootfs ngoài. FAT32 hỗ trợ tên ngắn 8.3. Mỗi tệp tmpfs tối đa 32 MiB, cấp phát theo nhu cầu. Dữ liệu tmpfs và Registry mất khi khởi động lại.
 - SF dùng [lwext4](third_party/lwext4/LICENSE) tại `b2d8fe025940cf4091fc40334aedd64d56034cdc` và các hàm toán học musl có thông báo bản quyền trong [`third_party/musl-math/COPYRIGHT`](third_party/musl-math/COPYRIGHT); nanoprintf kèm điều khoản trong đầu/cuối [`third_party/nanoprintf.h`](third_party/nanoprintf.h). lwext4 build tắt journaling và xattr. Ảnh ext4 mới được tạo với `^metadata_csum_seed,^orphan_file`. Bộ thử kiểm tra tắt máy bình thường và `e2fsck -fn`. Độ bền khi mất điện chưa được kiểm tra. Ở chế độ ảnh native, chỉ tệp thường, thư mục và symlink được đưa vào cây tạm. UID/GID giả không thay thế cơ chế phân quyền của host.
 - `sfrun` cần Linux amd64 cho phép seccomp và các syscall `process_vm_readv`/`process_vm_writev`. Backend ptrace cần quyền theo dõi tiến trình con. Backend SIGSYS dành tín hiệu `SIGSYS` cho trình chạy. Trình chạy native nhận ELF và script `#!`, các ví dụ PE chạy trong SF qua QEMU.
-- SF chuyển tên UTF-16 của NT sang UTF-8 và chỉ bỏ qua khác biệt hoa thường với chữ cái ASCII khi tra đường dẫn và khóa Registry. Desktop xử lý sự kiện chuột và bàn phím, hiện chỉ vẽ chữ ASCII. Hỗ trợ WDM giới hạn ở một số thao tác với thiết bị phần mềm trong tiến trình. Driver phần cứng Windows ở Ring 0 chưa được hỗ trợ.
+- SF chuyển tên UTF-16 của NT sang UTF-8 và chỉ bỏ qua khác biệt hoa thường với chữ cái ASCII khi tra đường dẫn và khóa Registry. Terminal hiển thị được các ký tự tiếng Việt dựng sẵn. Notes chỉ nhận ký tự ASCII in được và dấu xuống dòng, tối đa 4 KiB. Hỗ trợ WDM giới hạn ở một số thao tác với thiết bị phần mềm trong tiến trình. Driver phần cứng Windows ở Ring 0 chưa được hỗ trợ.

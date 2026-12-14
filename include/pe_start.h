@@ -16,6 +16,6 @@ typedef struct {
 } PeModule;
 typedef struct {
     uint64_t executable;
-    uint32_t count;
+    uint32_t count, reserved;
     PeModule modules[PE_MODULES];
 } PeStart;

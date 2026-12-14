@@ -109,6 +109,7 @@ components:
             strcopy(full+pos,PATH_MAX-pos,actual);
             node=lookup(full,false);
         }
+        if (node && node->kind==DIRECTORY && *p && !node_access(node,1)) return -E_ACCES;
         if (node && node->kind==SYMLINK && !(mode&WIN_LEXICAL) && (*p || !(mode&WIN_OPEN_LINK))) {
             if (mode&WIN_NO_REPARSE) return -E_OPNOTSUPP;
             int rc=resolve_path("/",node->path,out,true);
@@ -121,6 +122,48 @@ components:
     return 0;
 }
 int win_path(const char *name,char *out) { return win_open_path(name,out,NULL,WIN_FOLD,NULL); }
+/* Return the canonical VFS path. Explicit names never fall back to another
+ * directory, even when a different program has the same basename. */
+int win_search(const char *name,const char *path,char *out) {
+    const char *leaf=name;
+    bool extension=false;
+    for (const char *p=name;*p;p++) {
+        if (*p=='/' || *p=='\\' || *p==':') { leaf=p+1; extension=false; }
+        else if (*p=='.') extension=true;
+    }
+    if (!*leaf) return -E_NOENT;
+    size_t len=strlen(name),dir=strlen(current->name);
+    while (dir && current->name[dir-1]!='/') dir--;
+    const char *dirs[]={current->name,"","C:\\Windows\\System32","C:\\Windows",path};
+    for (unsigned i=leaf==name?0:1;i<COUNT(dirs);i++) {
+        const char *p=dirs[i];
+        do {
+            const char *part=p;
+            if (i==0) p+=dir;
+            else while (*p && *p!=';') p++;
+            size_t n=p-part;
+            if (n>=2 && part[0]=='"' && part[n-1]=='"') { part++; n-=2; }
+            char full[PATH_MAX];
+            if (n+len+!!n<sizeof(full) && (i==1 || n)) {
+                memcpy(full,part,n);
+                if (n && full[n-1]!='/' && full[n-1]!='\\') full[n++]='\\';
+                memcpy(full+n,name,len+1);
+                for (int suffix=0;suffix<2;suffix++) {
+                    if (!win_path(full,out)) {
+                        Node *node=lookup(out,false);
+                        if (node && (node->kind==REGULAR || node->kind==TMPFILE)) return 0;
+                    }
+                    if (extension || n+len+4>=sizeof(full)) break;
+                    memcpy(full+n+len,".exe",5);
+                }
+            }
+            if (i!=4 || !*p) break;
+            p++;
+        } while (*p);
+        if (leaf!=name) break;
+    }
+    return -E_NOENT;
+}
 int win_full_path(const char *name,char *out) {
     char path[PATH_MAX];
     return win_open_path(name,path,NULL,WIN_FOLD|WIN_LEXICAL,NULL) || !dos_path(path,out) ? -E_INVAL : 0;

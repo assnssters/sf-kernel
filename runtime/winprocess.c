@@ -46,6 +46,7 @@ static void lock_environment(void) {
     char **vars=(char **)(*(char **)(peb+0x20)+PE_ENVP);
     static char *defaults[]={
         "SystemRoot=C:\\Windows", "windir=C:\\Windows", "SystemDrive=C:", "OS=Windows_NT",
+        "COMSPEC=C:\\Windows\\System32\\cmd.exe", "COMPUTERNAME=SF",
         "ProgramFiles=C:\\Program Files", "ProgramW6432=C:\\Program Files",
         "ProgramFiles(x86)=C:\\Program Files (x86)", "CommonProgramFiles=C:\\Program Files\\Common Files",
         "ProgramData=C:\\ProgramData", "ALLUSERSPROFILE=C:\\ProgramData", "PUBLIC=C:\\Users\\Public",
@@ -103,6 +104,33 @@ EXPORT LPWCH WINAPI GetEnvironmentStringsW(void) {
 EXPORT BOOL WINAPI FreeEnvironmentStringsW(LPWCH p) { return HeapFree(GetProcessHeap(),0,p); }
 EXPORT BOOL WINAPI GetExitCodeProcess(HANDLE h,LPDWORD status) { return success(SfExitCode(h,status)); }
 
+EXPORT BOOL WINAPI GetBinaryTypeA(LPCSTR path,LPDWORD type) {
+    if (!path || !type) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    return success(SfPath(SF_BINARY,path,(ULONG_PTR)type,0));
+}
+EXPORT BOOL WINAPI GetBinaryTypeW(LPCWSTR path,LPDWORD type) {
+    char name[PATH_CAP]; return narrow(path,name) && GetBinaryTypeA(name,type);
+}
+static BOOL executable(const char *name,char *full) {
+    char path[512]={0};
+    if (GetEnvironmentVariableA("PATH",path,sizeof(path))>=sizeof(path)) {
+        SetLastError(ERROR_BAD_ENVIRONMENT); return FALSE;
+    }
+    return success(SfPath(SF_SEARCH,name,(ULONG_PTR)full,(ULONG_PTR)path));
+}
+EXPORT DWORD WINAPI SearchPathA(LPCSTR path,LPCSTR name,LPCSTR suffix,DWORD n,LPSTR result,LPSTR *file) {
+    char full[PATH_CAP];
+    if (!name || path || (suffix && (length(suffix)!=4 || *suffix!='.' || (suffix[1]|32)!='e' ||
+            (suffix[2]|32)!='x' || (suffix[3]|32)!='e'))) { SetLastError(ERROR_NOT_SUPPORTED); return 0; }
+    if (!executable(name,full)) return 0;
+    DWORD len=copy_text(full,result,n,FALSE);
+    if (file && result && len<n) {
+        *file=result;
+        for (DWORD i=0;i<len;i++) if (result[i]=='\\') *file=result+i+1;
+    }
+    return len;
+}
+
 EXPORT BOOL WINAPI CreateProcessW(LPCWSTR app,LPWSTR cmd,LPSECURITY_ATTRIBUTES pa,LPSECURITY_ATTRIBUTES ta,
         BOOL inherit,DWORD flags,LPVOID environment,LPCWSTR dir,LPSTARTUPINFOW si,LPPROCESS_INFORMATION out) {
     if (!si || !out || (!app && !cmd)) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
@@ -132,24 +160,30 @@ EXPORT BOOL WINAPI CreateProcessW(LPCWSTR app,LPWSTR cmd,LPSECURITY_ATTRIBUTES p
         if (!detached) GetStartupInfoW(&defaults);
         si=&defaults;
     }
-    SfSpawnInfo req={.path=(ULONG_PTR)(app?name:argv[0]),.cwd=dir?(ULONG_PTR)cwd:0,
+    char full[PATH_CAP];
+    if (!executable(app?name:argv[0],full)) goto end;
+    SfSpawnInfo req={.path=(ULONG_PTR)full,.cwd=dir?(ULONG_PTR)cwd:0,
         .argv=(ULONG_PTR)argv,.env=(ULONG_PTR)env,.inherit=inherit,
         .flags=(flags&CREATE_SUSPENDED?SF_SPAWN_SUSPENDED:0)|(detached?SF_SPAWN_DETACHED:0)|
                (explicit_stdio?SF_SPAWN_EXPLICIT_STDIO:0),
         .stdio={(ULONG_PTR)si->hStdInput,(ULONG_PTR)si->hStdOutput,(ULONG_PTR)si->hStdError}};
-    LONG rc=SfSpawn(&req,out);
-    if ((DWORD)rc==0xc0000034) {
-        const char *leaf=(const char *)req.path;
-        char full[PATH_CAP]="C:\\Apps\\";
-        BOOL bare=TRUE;
-        for (const char *p=leaf;*p;p++) if (*p=='/' || *p=='\\' || *p==':') bare=FALSE;
-        if (bare && length(leaf)<PATH_CAP-8) {
-            copy_text(leaf,full+8,PATH_CAP-8,FALSE); req.path=(ULONG_PTR)full; rc=SfSpawn(&req,out);
-        }
-    }
-    ok=success(rc);
+    ok=success(SfSpawn(&req,out));
 end:
     for (unsigned j=0;env[j];j++) HeapFree(GetProcessHeap(),0,env[j]);
     if (!environment) FreeEnvironmentStringsW(block);
+    HeapFree(GetProcessHeap(),0,line); return ok;
+}
+EXPORT BOOL WINAPI CreateProcessA(LPCSTR app,LPSTR cmd,LPSECURITY_ATTRIBUTES pa,LPSECURITY_ATTRIBUTES ta,
+        BOOL inherit,DWORD flags,LPVOID environment,LPCSTR dir,LPSTARTUPINFOA si,LPPROCESS_INFORMATION out) {
+    WCHAR name[PATH_CAP],cwd[PATH_CAP],*line=NULL;
+    if ((app && !MultiByteToWideChar(CP_UTF8,0,app,-1,name,PATH_CAP)) ||
+        (dir && !MultiByteToWideChar(CP_UTF8,0,dir,-1,cwd,PATH_CAP))) return FALSE;
+    if (cmd) {
+        int n=MultiByteToWideChar(CP_UTF8,0,cmd,-1,NULL,0);
+        if (n<=0 || !(line=HeapAlloc(GetProcessHeap(),0,n*sizeof(WCHAR)))) return FALSE;
+        MultiByteToWideChar(CP_UTF8,0,cmd,-1,line,n);
+    }
+    /* Only the layout-compatible flags and stdio fields are consumed. */
+    BOOL ok=CreateProcessW(app?name:NULL,line,pa,ta,inherit,flags,environment,dir?cwd:NULL,(void *)si,out);
     HeapFree(GetProcessHeap(),0,line); return ok;
 }

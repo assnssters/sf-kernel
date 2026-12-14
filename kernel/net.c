@@ -171,14 +171,16 @@ typedef struct Socket {
     Addr dst;
     int pid,peer_pid;
     unsigned backlog,queued;
+    u32 portid;
     struct Socket *bound;
     LocalName local;
 } Socket;
-enum { STREAM=1,DGRAM=2,RAW=3,LOCAL=4 };
+enum { STREAM=1,DGRAM=2,RAW=3,LOCAL=4,ROUTE=5 };
+typedef struct { u16 family,pad; u32 pid,groups; } NetlinkAddress;
 static bool allowed(const Socket *s) {
     return s->type==LOCAL || (permitted(NETWORK) && (!s->raw || permitted(RAW_SOCKET)));
 }
-static bool message_socket(const Socket *s) { return s->udp || s->raw || s->local_dgram; }
+static bool message_socket(const Socket *s) { return s->udp || s->raw || s->local_dgram || s->type==ROUTE; }
 int socket_ioctl(Object *o,unsigned request,u64 ptr) {
     Socket *s=o->private;
     if (!allowed(s)) return -E_ACCES;
@@ -304,14 +306,22 @@ static int create_socket(int type,int flags,unsigned protocol) {
     } else if (type==RAW) {
         s->raw=raw_new(protocol); if (s->raw) raw_recv(s->raw,raw_received,s);
     }
-    if (type!=LOCAL && !s->tcp && !s->udp && !s->raw) { kfree(s); return -E_NOMEM; }
+    if (type==ROUTE) s->portid=current->pid;
+    else if (type!=LOCAL && !s->tcp && !s->udp && !s->raw) { kfree(s); return -E_NOMEM; }
     return store(s,flags);
 }
-static int put_address(u64 ptr,u64 length,Addr addr) {
+static int put_name(u64 ptr,u64 length,const void *name,u32 len) {
     if (!ptr) return 0;
     u32 size;
-    if (!copyin(&size,length,4) || !copyout(ptr,&addr,MIN(size,sizeof(addr)))) return -E_FAULT;
-    size=sizeof(addr); return copyout(length,&size,4)?0:-E_FAULT;
+    if (!copyin(&size,length,4) || !copyout(ptr,name,MIN(size,len))) return -E_FAULT;
+    return copyout(length,&len,4)?0:-E_FAULT;
+}
+static int put_address(u64 ptr,u64 length,Addr addr) {
+    return put_name(ptr,length,&addr,sizeof(addr));
+}
+static int netlink_address(u64 addr,u64 length,u32 pid) {
+    NetlinkAddress name={.family=16,.pid=pid};
+    return put_name(addr,length,&name,sizeof(name));
 }
 unsigned socket_events(Object *o) {
     Socket *s=o->private;
@@ -456,6 +466,27 @@ static i64 send_ip(Socket *s,const SfIoVec *iov,unsigned count,size_t size,u64 a
     err_t err=s->udp?udp_sendto(s->udp,p,&ip,lwip_ntohs(dst.port)):raw_sendto(s->raw,p,&ip);
     pbuf_free(p); return err?-101:(i64)size;
 }
+static i64 send_route(Socket *s,const SfIoVec *v,unsigned count,size_t size,u64 addr,u64 length) {
+    if (addr) {
+        NetlinkAddress dest;
+        if (length<sizeof(dest) || !copyin(&dest,addr,sizeof(dest))) return -E_FAULT;
+        if (dest.family!=16 || dest.pid || dest.groups) return -E_OPNOTSUPP;
+    }
+    if (!size || size>4096) return -E_INVAL;
+    if (s->queued>=32) return -E_AGAIN;
+    u8 *req=kmalloc(size);
+    Packet *reply=kmalloc(sizeof(*reply)+2048);
+    if (!req || !reply) { kfree(req); kfree(reply); return -E_NOMEM; }
+    size_t pos=0;
+    for (unsigned i=0;i<count;i++) {
+        memcpy(req+pos,(void *)v[i].base,v[i].len); pos+=v[i].len;
+    }
+    int rc=route_request(req,size,s->portid,reply->data,2048);
+    kfree(req);
+    if (rc<0) { kfree(reply); return rc; }
+    reply->len=rc; queue_packet(s,reply);
+    return size;
+}
 /* A single datagram spans the entire iovec, including zero-length messages. */
 static i64 packet_io(Object *o,bool write,int flags,const SfIoVec *iov,unsigned count,u64 addr,u64 length,SfSocketMessage *msg,u64 ptr) {
     Socket *s=o->private,*dst=s->peer;
@@ -470,6 +501,7 @@ static i64 packet_io(Object *o,bool write,int flags,const SfIoVec *iov,unsigned 
     Packet *p;
     if (write) {
         if (s->shutdown) return -32;
+        if (s->type==ROUTE) return send_route(s,iov,count,size,addr,length);
         if (!s->local_dgram) {
             if (msg && msg->clen) return -E_OPNOTSUPP;
             return send_ip(s,iov,count,size,addr,length);
@@ -498,7 +530,8 @@ static i64 packet_io(Object *o,bool write,int flags,const SfIoVec *iov,unsigned 
             if (s->error) { int err=s->error; s->error=0; return -err; }
             return s->eof?0:io_wait(nonblock);
         }
-        int rc=s->local_dgram?local_address(p->sender.len?&p->sender:NULL,addr,length):put_address(addr,length,p->from);
+        int rc=s->type==ROUTE?netlink_address(addr,length,0):
+               s->local_dgram?local_address(p->sender.len?&p->sender:NULL,addr,length):put_address(addr,length,p->from);
         if (rc) return rc;
     }
     size_t copied=0;
@@ -572,6 +605,8 @@ i64 socket_call(Syscall *f) {
     int nr=f->rax; u64 a=f->rdi,b=f->rsi,c=f->rdx,d=f->r10,e=f->r8,g=f->r9;
     if (nr==41) {
         if (a==1 && ((b&15)==STREAM || (b&15)==DGRAM) && !c) return create_socket(LOCAL,b,0);
+        if (a==16 && current->abi==LINUX && !c && ((b&15)==RAW || (b&15)==DGRAM))
+            return permitted(NETWORK)?create_socket(ROUTE,b,0):-E_ACCES;
         if (a!=2) return -97;
         int type=b&15;
         if (!permitted(NETWORK) || (type==RAW && !permitted(RAW_SOCKET))) return -E_ACCES;
@@ -598,6 +633,16 @@ i64 socket_call(Syscall *f) {
         if (nr==47 && (!vm_check(current->vm,b,sizeof(msg),RW) ||
             (msg.control && !vm_check(current->vm,msg.control,MIN(msg.clen,sizeof(Control)),RW)))) return -E_FAULT;
         return message_io(o,nr==46,msg,b,c);
+    }
+    if (s->type==ROUTE) {
+        if (nr==51 || nr==52) return netlink_address(b,c,nr==51?s->portid:0);
+        if (nr==42 || nr==49) {
+            NetlinkAddress name;
+            if (c<sizeof(name) || !copyin(&name,b,sizeof(name))) return -E_FAULT;
+            if (name.family!=16 || name.groups || (name.pid && (nr==42 || name.pid!=s->portid))) return -E_OPNOTSUPP;
+            return 0;
+        }
+        if (nr!=54 && nr!=55) return -E_OPNOTSUPP;
     }
     if (s->type==LOCAL) {
         if (nr==42 || nr==49) return local_connect(s,nr==49,b,c);

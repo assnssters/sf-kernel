@@ -6,6 +6,7 @@
 
 /* Separate from the boot disk. lwext4's physical I/O buffers must be DMA-able. */
 bool external_root,volume_ready;
+u64 volume_sectors;
 static struct ext4_mountpoint *mounted;
 static int noop(struct ext4_blockdev *dev) { (void)dev; return 0; }
 #ifndef __aarch64__
@@ -42,7 +43,7 @@ static int bwrite(struct ext4_blockdev *dev,const void *buf,u64 lba,u32 n) {
 }
 EXT4_BLOCKDEV_STATIC_INSTANCE(device,512,0,noop,bread,bwrite,noop,NULL,NULL);
 void volume_init(void) {
-    u64 size=block_init();
+    u64 size=volume_sectors=block_init();
     if (!size) return;
     device.bdif->ph_bcnt=size;
     device.part_size=size*512;
@@ -222,12 +223,12 @@ static int rename_disk(const char *src,const char *dst,const char *path,const ch
         if (rc) return ext4_frename(backup,other)?E_IO:rc;
         rc=ext4_fremove(backup);
         unlink_disk(to);
-        if (rc) { strcopy(from->path,PATH_MAX,dst); return rc; }
+        if (rc) { vfs_name(from,dst); return rc; }
     } else {
         int rc=ext4_frename(path,other);
         if (rc) return rc;
     }
-    strcopy(from->path,PATH_MAX,dst);
+    vfs_name(from,dst);
     return 0;
 }
 int volume_change(enum Mutation op,const char *src,const char *dst,u64 mode) {
@@ -263,7 +264,9 @@ int volume_change(enum Mutation op,const char *src,const char *dst,u64 mode) {
     }
     if (!rc && (op==CREATE_FILE || op==MKDIR)) {
         u32 now=boot_time+ticks/HZ;
-        rc=ext4_atime_set(path,now);
+        if (current && (current->cred.uid[1] || current->cred.gid[1]))
+            rc=ext4_owner_set(path,current->cred.uid[1],current->cred.gid[1]);
+        if (!rc) rc=ext4_atime_set(path,now);
         if (!rc) rc=ext4_mtime_set(path,now);
     }
     if (!rc && node) {

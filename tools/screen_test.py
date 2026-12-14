@@ -111,6 +111,121 @@ def leave(*keys):
          re.search(r'(?:sf|sfos)# $',serial()) and snap().size==(640,480),'Bash was not restored')
 
 
+def windows_tools():
+    global mouse
+    mouse=(516,654)
+    start=len(serial())
+    type_line(proc,'xstart --empty')
+    wait(lambda: '[sfscreen] DISPLAY=' in serial()[start:] and snap().size==(1024,768),'Missing desktop')
+    for name,title in [('taskmgr','Task Manager'),('explorer','Explorer'),('regedit','Registry Editor'),('calc','Calculator')]:
+        base=len(serial())
+        launch(name)
+        wait(lambda: 'Win32 mapped '+title in serial()[base:],title+' failed to open')
+        if name=='calc':
+            wait(lambda: has_color(snap(),(355,181,669,245),(23,37,62),16000),'Missing calculator display')
+            result=(570,195,655,238)
+            # Record the reference first. Wait for the second digit on VGA,
+            # since a command can still be on screen when Enter is released.
+            type_line(proc,'42')
+            wait(lambda: has_color(snap(),(624,195,639,238),(253,253,255),20),'Missing second digit')
+            answer=snap().crop(result)
+            press(proc,'c')
+            wait(lambda: not has_color(snap(),(624,195,639,238),(253,253,255),1),'Calculator did not clear')
+            type_line(proc,'6*7')
+            wait(lambda: not ImageChops.difference(answer,snap().crop(result)).getbbox(),'Calculator result differs from 42')
+        else:
+            wait(lambda: has_color(snap(),(734,177,808,209),(40,108,199),1500),'Missing '+title+' toolbar')
+            if name=='regedit':
+                type_line(proc,'desktop=verified')
+            wait(lambda: has_color(snap(),(210,226,814,254),(220,236,255),12000),'Missing '+title+' entries')
+            if name=='explorer':
+                path=(270,178,520,205)
+                before=snap().crop(path)
+                click(693,192)
+                wait(lambda: ImageChops.difference(before,snap().crop(path)).getbbox(),'Explorer did not switch drives')
+        snap().save(f'build/{prefix}-{name}.png')
+        if name=='taskmgr':
+            # The running tool adds a task button after Settings. It must
+            # remain available while its only window is minimized.
+            def task_visible():
+                return has_color(snap(),(734,177,808,209),(40,108,199),1500)
+            click(695,717)
+            wait(lambda: not task_visible(),'Task Manager did not minimize from the panel')
+            click(695,717)
+            wait(task_visible,'Task Manager did not restore from the panel')
+            if serial()[base:].count('Win32 mapped '+title)!=1:
+                raise RuntimeError('Restoring Task Manager launched another window')
+            point(516,654)
+        press(proc,'alt','f4')
+        wait(lambda: ' status=0\n' in serial()[base:],title+' failed to close')
+    base=len(serial())
+    click(35,219)
+    wait(lambda: 'X11 mapped Command Prompt' in serial()[base:],'Command Prompt shortcut failed')
+    type_line(proc,'ver')
+    type_line(proc,'reg add HKCU /v shell /d command')
+    type_line(proc,'exit')
+    wait(lambda: ' status=0\n' in serial()[base:],'Command Prompt did not exit')
+    leave('alt','esc')
+    base=len(serial())
+    type_line(proc,'reg.exe query HKCU')
+    wait(lambda: 'REG_SZ    verified' in serial()[base:] and 'REG_SZ    command' in serial()[base:],
+         'Registry changes from the Win32 editor and cmd did not reach Bash')
+    print('Verified Windows utilities, cmd PTY, registry edits and calculator pixels',flush=True)
+
+
+def display_settings():
+    global mouse
+    mouse=(516,654)
+    start=len(serial())
+    path='/root/Documents/scaled.txt' if prefix=='screen-sfos' else '/tmp/scaled.txt'
+    type_line(proc,'xstart notepad.exe Z:'+path)
+    wait(lambda: 'Win32 mapped Notes' in serial()[start:] and note_at(858,189),'No Win32 client before resize')
+    press(proc,'alt','ret')
+    wait(notes_maximized,'Missing maximized client before resize')
+    launch('display')
+    wait(lambda: snap().getpixel((283,529))==(102,73,223),'Missing display controls')
+    click(712,340)
+    click(712,340)
+    click(712,385)
+    click(330,433)
+    click(678,430)
+    wait(lambda: 'mode 1280x800 at 125%, workspace 1024x640' in serial()[start:] and snap().size==(1280,800),
+         'Live resolution/scale change failed')
+    press(proc,'esc')
+
+    def scaled():
+        image=snap()
+        return image.size==(1280,800) and has_color(image,(1148,77,1237,121),(255,196,79),2100)
+
+    wait(scaled,'Win32 client did not repaint at 125%')
+    # The compositor keeps the pointer in the same relative position on resize.
+    mouse=(678*125//100,(430*640//768)*125//100)
+    before=serial().count('[notes] saved')
+    for key in 'scale':
+        press(proc,key)
+    click(1190,95)
+    wait(lambda: serial().count('[notes] saved')>before,'Scaled pointer missed the save button')
+    press(proc,'ctrl','alt','f2')
+    wait(lambda: snap().size==(640,480),'No text console after mode switch')
+    press(proc,'ctrl','alt','f1')
+    wait(scaled,'Mode or client lost on VT restore')
+    snap().save(f'build/{prefix}-scaled.png')
+    leave()
+    base=len(serial())
+    type_line(proc,'cat '+path+'; echo')
+    wait(lambda: 'scale\n' in serial()[base:] and re.search(r'(?:sf|sfos)# $',serial()[base:]),
+         'Notepad did not save the specified path')
+    for cmd,output,size in [('sf-xwininfo -root','Height: 640',(1280,800)),
+                            ('sf-wayland-info','1024x640',(1280,800)),
+                            ('--resolution 1920x1080 --scale 100 --no-effects sf-xwininfo -root','Width: 1920',(1920,1080))]:
+        base=len(serial())
+        type_line(proc,'xstart '+cmd)
+        wait(lambda: output in serial()[base:] and ' status=0\n' in serial()[base:] and snap().size==size,
+             'Display mode, persistence or logical geometry failed for '+cmd)
+        leave()
+    print('Verified live mode change, persistence, scaled mouse input, VT restore and 1080p',flush=True)
+
+
 def terminals():
     global mouse
     mouse=(516,654)
@@ -196,9 +311,9 @@ def terminals():
          'PTY names, shell directories, Ctrl+C isolation or window sizes differed')
     base=len(serial())
     type_line(proc,'echo /dev/pts/*')
-    # Bash echoes the command, then prints the unexpanded glob only when
-    # no slave is left. Readline can emit a reset sequence between them.
-    wait(lambda: serial()[base:].count('/dev/pts/*\n')==2 and re.search(r'(?:sf|sfos)# $',serial()[base:]),
+    # The multiplexer remains present. No numbered slave may outlive its PTY.
+    wait(lambda: '/dev/pts/ptmx\n' in serial()[base:] and not re.search(r'/dev/pts/\d',serial()[base:])
+         and re.search(r'(?:sf|sfos)# $',serial()[base:]),
          'Leaked PTY after closing Terminal')
     print('Verified two Bash PTYs, ANSI, Readline, resize, isolated Ctrl+C, reopen and shutdown',flush=True)
 
@@ -307,7 +422,7 @@ with subprocess.Popen(cmd,text=True,stdin=subprocess.PIPE,stdout=subprocess.PIPE
         wait(lambda: serial().count(' status=0\n')>=2,'Files failed to exit')
         launch('wallpaper')
         wait(lambda: snap().getpixel((284,531))!=initial.getpixel((284,531)) and
-             snap().getpixel((283,529))==(102,73,223),'Missing appearance menu')
+             snap().getpixel((283,529))==(102,73,223),'Missing display settings')
         click(496,554)
         wait(lambda: snap().getpixel((32,32))!=initial.getpixel((32,32)),'Wallpaper unchanged')
         snap().save(f'build/{prefix}-wallpaper.png')
@@ -359,7 +474,7 @@ with subprocess.Popen(cmd,text=True,stdin=subprocess.PIPE,stdout=subprocess.PIPE
         base=len(serial())
         type_line(proc,'xstart --empty')
         wait(lambda: '[sfscreen] DISPLAY=' in serial()[base:] and
-             has_color(snap(),(201,704,239,735),(189,170,255),800),
+             has_color(snap(),(194,704,232,735),(189,170,255),800),
              'Panel-only session did not start')
         mouse=(516,654)  # Each new compositor starts its own relative pointer here.
         click(376,717)
@@ -371,6 +486,8 @@ with subprocess.Popen(cmd,text=True,stdin=subprocess.PIPE,stdout=subprocess.PIPE
             raise RuntimeError('Unexpected clients in panel-only session\n'+serial()[base:])
         print('Verified xstart --empty, launching Files from the panel and graceful close',flush=True)
         terminals()
+        windows_tools()
+        display_settings()
         type_line(proc,'exit')
         wait(lambda: '[init] status=0' in serial(),'Guest did not exit cleanly')
         command(proc,'quit')

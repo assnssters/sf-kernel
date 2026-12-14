@@ -19,7 +19,7 @@ static void session(unsigned number,int sfos) {
     setenv("USER","root",1);
     char path[512];
     int desktop=!access("/.sfgui/xstart",X_OK);
-    snprintf(path,sizeof(path),"%s:/Windows/System32%s",getenv("PATH")?getenv("PATH"):"/bin",desktop?":/.sfgui":"");
+    snprintf(path,sizeof(path),"%s%s%s",getenv("PATH")?getenv("PATH"):"/bin",sfos?"":":/Windows/System32",desktop?":/.sfgui":"");
     setenv("PATH",path,1);
     if (desktop) {
         setenv("DISPLAY",":0",1);

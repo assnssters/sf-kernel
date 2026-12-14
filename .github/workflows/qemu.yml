@@ -34,7 +34,7 @@ jobs:
           if [ "$SUITE" = arm64 ]; then
             apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross binutils-aarch64-linux-gnu qemu-system-arm
           else
-            apt-get install -y --no-install-recommends musl-tools gcc-mingw-w64-x86-64 qemu-system-x86 seabios \
+            apt-get install -y --no-install-recommends musl-tools gcc-mingw-w64-x86-64 gcc-mingw-w64-i686 qemu-system-x86 seabios \
               dosfstools curl openssl file busybox-static tar gzip xz-utils zstd fakeroot python3-pil ncurses-base \
               libwayland-dev libwayland-bin wayland-protocols libxcb1-dev libxkbcommon0 xkb-data \
               x11-utils wayland-utils x11proto-dev libvterm-dev fonts-dejavu-mono

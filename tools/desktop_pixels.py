@@ -15,9 +15,10 @@ def desktop_visible(image):
 
 
 def launcher_visible(image):
-    # Check the selection background across the row, clear of any single icon edge.
+    # Both the category and the selected app must have arrived on VGA.
     return (image.size == (1024, 768) and
-            has_color(image, (42, 338, 378, 382), (236, 233, 255), 10000))
+            has_color(image, (26, 324, 162, 364), (220, 236, 255), 4100) and
+            has_color(image, (174, 323, 280, 413), (220, 236, 255), 7000))
 
 
 def terminal_prompt(image, origin, line, path='/'):

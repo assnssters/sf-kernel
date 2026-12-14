@@ -35,7 +35,8 @@ static bool initial_stack(Image *img, const Args *args, const struct ElfInfo *ap
     sp -= sizeof(seed);
     if (!vm_put(img->vm, sp, seed, sizeof(seed))) return false;
     u64 aux[] = {3,app->phdr, 4,sizeof(struct Program), 5,app->count, 6,PAGE, 7,interp, 9,app->entry,
-                 11,0, 12,0, 13,0, 14,0, 17,HZ, 23,0, 25,sp, 31,words[1], 0,0};
+                 11,current->cred.uid[0], 12,current->cred.uid[1], 13,current->cred.gid[0], 14,current->cred.gid[1],
+                 17,HZ, 23,0, 25,sp, 31,words[1], 0,0};
     memcpy(words+n, aux, sizeof(aux));
     size_t len = n*8 + sizeof(aux);
     img->sp = (sp-len) & ~15ull;
@@ -95,7 +96,12 @@ bool load_elf(Node *file, Image *img, const Args *args) {
 static int load_image(const char *path, const Args *args,int depth) {
     Node *file = lookup(path, false);
     if (!file) return -E_NOENT;
-    if (!node_load(file) || !(file->mode & 0111)) return -E_ACCES;
+    if (current->nt_child) {
+        if (!node_access(file,4)) return -E_ACCES;
+    } else if (!node_access(file,1) || !(file->mode&0111)) return -E_ACCES;
+    if (!node_load(file)) return -E_ACCES;
+    bool pe = file->size >= 2 && !memcmp(file->data, "MZ", 2);
+    if ((current->nt_child || host_stdio) && !pe) return -E_NOEXEC;
     unsigned saved=current->denied;
     if (file->size>2 && !memcmp(file->data,"#!",2)) {
         if (depth>=4) return -40;
@@ -129,7 +135,6 @@ static int load_image(const char *path, const Args *args,int depth) {
     if (current->pid != current->tid || (current->vm && current->vm->refs > 1)) return -E_AGAIN;
     Image img = {.vm = vm_create()};
     if (!img.vm) return -E_NOMEM;
-    bool pe = file->size >= 2 && !memcmp(file->data, "MZ", 2);
     current->denied=policy_exec(file->path);
     bool loaded=vm_map(img.vm, STACK_TOP - STACK_SIZE, STACK_SIZE, RW | NX);
 #ifdef __aarch64__
@@ -145,6 +150,9 @@ static int load_image(const char *path, const Args *args,int depth) {
         current->denied=saved;
         return -E_NOEXEC;
     }
+    if (current->vm && current->abi==LINUX && linux_sync_views(current,0,USER_TOP,false)) {
+        vm_release(img.vm); current->denied=saved; return -E_IO;
+    }
     for (int i = 0; i < MAX_FD; ++i)
         if (current->files->cloexec & (1u << i)) close_fd(i);
 #ifndef __aarch64__
@@ -156,18 +164,23 @@ static int load_image(const char *path, const Args *args,int depth) {
 #ifdef __aarch64__
     current->frame = (Frame){.rip=img.entry,.rsp=img.sp};
 #else
-    current->frame = (Frame){.cs=0x23, .ss=0x1b, .rip=img.entry, .rsp=img.sp, .flags=0x202};
+    current->frame = (Frame){.cs=img.vm->pe32?0x3b:0x23, .ss=0x1b, .rip=img.entry, .rsp=img.sp, .flags=0x202};
 #endif
     current->fs = current->clear_tid = current->robust = 0;
-    current->gs = img.gs;
+    if (img.vm->pe32) current->fs=img.gs;
+    current->gs = img.vm->pe32?0:img.gs;
     current->abi = img.abi;
+    current->cred.keep_caps=false;
+    if (current->cred.uid[1]) current->cred.permitted=current->cred.effective=0;
     current->pending = 0;
     for (unsigned i=0;i<COUNT(current->actions);i++)
         if (current->actions[i].handler!=1) current->actions[i]=(Action){0};
     arch_reset_fp(current->fp);
     strcopy(current->name, sizeof(current->name), path);
     memset(current->comm,0,sizeof(current->comm));
-    memcpy(current->comm,path,MIN(strlen(path),sizeof(current->comm)-1));
+    const char *leaf=path;
+    for (const char *p=path;*p;p++) if (*p=='/') leaf=p+1;
+    memcpy(current->comm,leaf,MIN(strlen(leaf),sizeof(current->comm)-1));
     current->cmdlen=0;
     for (int i=0;i<args->argc;i++) {
         size_t len=strlen(args->argv[i])+1;
@@ -175,7 +188,7 @@ static int load_image(const char *path, const Args *args,int depth) {
         memcpy(current->cmdline+current->cmdlen,args->argv[i],len); current->cmdlen+=len;
     }
     if (!quiet_exec) {
-        logstr(pe ? "[exec] PE32+ " : "[exec] ELF64 "); logstr(path);
+        logstr(img.vm->pe32 ? "[exec] PE32 " : pe ? "[exec] PE32+ " : "[exec] ELF64 "); logstr(path);
         logstr(" pid="); number(current->pid);
 #ifdef __aarch64__
         logstr(" EL0 entry=");

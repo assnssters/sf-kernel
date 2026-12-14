@@ -6,6 +6,7 @@
 #include <sys/prctl.h>
 #include <sys/mount.h>
 #include <sys/mman.h>
+#include <sys/ioctl.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -18,6 +19,52 @@
 #include <errno.h>
 #define CHECK(x) do { if (!(x)) { perror(#x); return 1; } } while (0)
 static char data[65536],copy[sizeof(data)];
+static int discovery(void) {
+    int fd=open("/dev/vda",O_RDONLY);
+    unsigned long long bytes;
+    unsigned sector;
+    CHECK(fd>=0 && !ioctl(fd,0x80081272,&bytes) && bytes==8192*4096);
+    CHECK(!ioctl(fd,0x1268,&sector) && sector==512);
+    CHECK(pread(fd,copy,2,1024+56)==2 && !memcmp(copy,"\x53\xef",2));
+    char path[80]; snprintf(path,sizeof(path),"/proc/self/fd/%d",fd);
+    CHECK(readlink(path,copy,sizeof(copy))==8 && !memcmp(copy,"/dev/vda",8));
+    CHECK(!close(fd) && readlink(path,copy,sizeof(copy))==-1 && errno==ENOENT);
+    CHECK(open("/dev/vda",O_WRONLY)==-1);
+    fd=open("/dev/fb0",O_RDONLY);
+    unsigned v[40],f[20];
+    CHECK(fd>=0 && !ioctl(fd,0x4600,v) && !ioctl(fd,0x4602,f));
+    CHECK(v[0]>=480 && v[1]>=320 && v[6]==32 && f[12]==4*v[2] && f[6]==f[12]*v[1]);
+    CHECK(read(fd,copy,16)==16 && !close(fd) && open("/dev/fb0",O_RDWR)==-1);
+    int channel[2]; CHECK(!pipe(channel));
+    int child=fork(); CHECK(child>=0);
+    if (!child) { close(channel[1]); _exit(read(channel[0],copy,1)!=0); }
+    snprintf(path,sizeof(path),"/proc/%d/task/%d/status",child,child);
+    fd=open(path,O_RDONLY); CHECK(fd>=0 && read(fd,copy,16)==16);
+    int status; CHECK(!close(channel[1]) && waitpid(child,&status,0)==child && !status);
+    CHECK(access(path,F_OK)<0 && errno==ENOENT && read(fd,copy,16)<0);
+    CHECK(!close(fd) && !close(channel[0]));
+    return 0;
+}
+static int mappings(void) {
+    int fd=open("pages",O_CREAT|O_RDWR,0600);
+    CHECK(fd>=0 && !ftruncate(fd,16384));
+    char *p=mmap(NULL,12288,PROT_READ|PROT_WRITE,MAP_SHARED,fd,4096);
+    CHECK(p!=MAP_FAILED && !munmap(p+4096,4096));
+    p[0]='A'; p[8192]='B';
+    CHECK(!munmap(p,4096) && !msync(p+8192,4096,MS_SYNC));
+    CHECK(pread(fd,copy,1,4096)==1 && copy[0]=='A');
+    CHECK(pread(fd,copy,1,12288)==1 && copy[0]=='B' && !close(fd));
+    fd=open("pages.new",O_CREAT|O_RDWR,0600);
+    CHECK(fd>=0 && write(fd,"new",3)==3 && !rename("pages.new","pages"));
+    p[8192]='C'; CHECK(!munmap(p+8192,4096));
+    CHECK(pread(fd,copy,3,0)==3 && !memcmp(copy,"new",3) && !close(fd) && !unlink("pages"));
+    p=mmap(NULL,4096,PROT_READ|PROT_WRITE,MAP_SHARED|MAP_ANONYMOUS,-1,0);
+    CHECK(p!=MAP_FAILED && !p[0]);
+    int status,child=fork(); CHECK(child>=0);
+    if (!child) { p[0]='Z'; _exit(0); }
+    CHECK(waitpid(child,&status,0)==child && !status && p[0]=='Z' && !munmap(p,4096));
+    return 0;
+}
 static int temporary(void) {
     struct statfs fs;
     struct stat st;
@@ -92,7 +139,15 @@ static int package_files(void) {
     CHECK(!close(ram) && !unlink("/tmp/status"));
     void *map=mmap(NULL,3,PROT_READ,MAP_SHARED,fd,0);
     CHECK(map!=MAP_FAILED && !memcmp(map,"new",3) && !munmap(map,3));
-    CHECK(mmap(NULL,3,PROT_WRITE,MAP_SHARED,fd,0)==MAP_FAILED && errno==EOPNOTSUPP);
+    char *shared=mmap(NULL,7,PROT_READ|PROT_WRITE,MAP_SHARED,fd,0);
+    CHECK(shared!=MAP_FAILED);
+    int writer=fork(); CHECK(writer>=0);
+    if (!writer) { shared[1]='X'; _exit(0); }
+    int status;
+    CHECK(waitpid(writer,&status,0)==writer && !status && shared[1]=='X');
+    shared[6]='Y';
+    CHECK(!msync(shared,7,MS_SYNC) && !munmap(shared,7));
+    CHECK(pread(fd,copy,7,0)==7 && !memcmp(copy,"nXweweY",7));
     struct flock lock={.l_type=F_WRLCK,.l_whence=SEEK_SET};
     CHECK(!fcntl(fd,F_SETLK,&lock));
     int pid=fork(); CHECK(pid>=0);
@@ -121,6 +176,7 @@ int main(int argc,char **argv) {
     for (unsigned i=0;i<sizeof(data);i++) data[i]=i*17+i/512;
     CHECK(chdir("/vol")==0);
     if (!strcmp(argv[1],"write")) {
+        CHECK(!discovery() && !mappings());
         CHECK(!temporary());
         CHECK(mkdir("test",0750)==0);
         CHECK(chdir("test")==0);

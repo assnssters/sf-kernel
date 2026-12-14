@@ -12,6 +12,7 @@ typedef struct {
 void net_receive(const void *,unsigned);
 const SfNic *net_interface(bool loopback);
 int interface_ioctl(unsigned,u64);
+int route_request(const void *,size_t,u32,void *,size_t);
 bool virtio_net_init(Ethernet *);
 #ifndef __aarch64__
 bool e1000_init(Ethernet *);

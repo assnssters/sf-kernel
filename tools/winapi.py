@@ -1,4 +1,4 @@
-"""Inspect PE32+ exports in the actual SF runtime binaries."""
+"""Inspect i386 PE32 and AMD64 PE32+ exports in the SF runtime binaries."""
 import argparse
 from pathlib import Path
 from struct import unpack_from
@@ -12,8 +12,8 @@ def image(path):
 
     pe, = read('I', 60)
     signature, machine, count, size, magic = read('4sHH12xH2xH', pe)
-    if (signature, machine, magic) != (b'PE\0\0', 0x8664, 0x20b):
-        raise ValueError(f'Expected AMD64 PE32+ in {path}')
+    if signature != b'PE\0\0' or (machine, magic) not in ((0x8664, 0x20b), (0x14c, 0x10b)):
+        raise ValueError(f'Expected i386 PE32 or AMD64 PE32+ in {path}')
     sections = [read('8xIIII12xI', pe + 24 + size + 40*i) for i in range(count)]
 
     def section(rva):
@@ -29,12 +29,12 @@ def image(path):
         pos = offset(rva)
         return data[pos:data.index(b'\0', pos)].decode('ascii')
 
-    return read, offset, section, string, pe
+    return read, offset, section, string, pe + (120 if magic == 0x10b else 136), machine
 
 
 def exports(path, ordinals=None):
-    read, offset, section, string, pe = image(path)
-    address, length = read('II', pe+136)
+    read, offset, section, string, directory, _ = image(path)
+    address, length = read('II', directory)
     if not length:
         return
     base, count, names, table, strings, indices = read('IIIIII', offset(address)+16)
@@ -55,8 +55,9 @@ def exports(path, ordinals=None):
 
 
 def imports(path):
-    read, offset, _, string, pe = image(path)
-    address, length = read('II', pe+144)
+    read, offset, _, string, directory, machine = image(path)
+    width = 4 if machine == 0x14c else 8
+    address, length = read('II', directory+8)
     for i in range(length//20):
         table, dll, iat = read('I8xII', offset(address)+20*i)
         if not dll:
@@ -70,11 +71,11 @@ def imports(path):
             name = 'advapi32.dll'
         pos = offset(table or iat)
         while True:
-            thunk, = read('Q', pos)
+            thunk, = read('I' if width == 4 else 'Q', pos)
             if not thunk:
                 break
-            yield name, f'#{thunk & 65535}' if thunk >> 63 else string(thunk+2)
-            pos += 8
+            yield name, f'#{thunk & 65535}' if thunk >> (8*width-1) else string(thunk+2)
+            pos += width
 
 
 def forward(path, target):
@@ -99,7 +100,10 @@ if __name__ == '__main__':
     if not files:
         parser.error('No DLLs found. Run make winapi first.')
     total, available = [], set()
+    machine = image(files[0])[-1]
     for path in files:
+        if image(path)[-1] != machine:
+            parser.error(f'Mixed runtime architectures in {args.directory}')
         rows = list(exports(path,available))
         total.extend(rows)
         available.update((path.name.lower(), name) for name, _ in rows)
@@ -113,9 +117,11 @@ if __name__ == '__main__':
           f'{sum(k=="data" for _,k in total)} data, {sum(k=="forward" for _,k in total)} forwards')
     failed = False
     for exe in args.check or []:
+        if image(exe)[-1] != machine:
+            parser.error(f'{exe} does not match {args.directory} architecture')
         needed = set(imports(exe))
         missing = sorted(needed-available)
-        print(f'{exe.name}: {len(needed)-len(missing)}/{len(needed)} distinct imports in System32')
+        print(f'{exe.name}: {len(needed)-len(missing)}/{len(needed)} distinct imports in {args.directory.name}')
         for dll, symbol in missing:
             print(f'  {dll}!{symbol}')
         failed |= bool(missing)

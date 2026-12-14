@@ -62,7 +62,7 @@ def ca_bundle():
 
 def windows_dirs():
     # /Windows is also the backing store for C: on existing SFOS volumes.
-    # Both junctions keep the original System32 and Linux home accessible.
+    # Keep both Windows runtime directories and the Linux home accessible.
     folders = ['Windows/Windows', 'Windows/Windows/Temp', 'Windows/Windows/Fonts',
                'Windows/System32/drivers', 'Windows/System32/config',
                'Windows/Program Files', 'Windows/Program Files/Common Files',
@@ -74,6 +74,7 @@ def windows_dirs():
         add(i, name, 0o40700 if name.startswith('root') else 0o40755, b'')
     add(700, 'Windows/Windows/System32', 0o120777, b'/Windows/System32')
     add(701, 'Windows/Users/root', 0o120777, b'/root')
+    add(710, 'Windows/Windows/SysWOW64', 0o120777, b'/Windows/SysWOW64')
 
 
 def desktop():
@@ -81,7 +82,7 @@ def desktop():
     gui=root.parent/'screen'
     add(800,'.sfgui',0o40555,b'')
     clients=('sfscreen','clock','memory','files','terminal')
-    files={name:gui/name for name in (*clients,'notes.exe','keymap','sky.rgb')}
+    files={name:gui/name for name in (*clients,'notes.exe','winpanel.exe','keymap','sky.rgb')}
     for name in ('xwininfo','wayland-info'):
         path=shutil.which(name)
         if not path:
@@ -192,6 +193,12 @@ if args.external:
         add(0,'TRAILER!!!',0,b'')
         args.output.write_bytes(archive)
         raise SystemExit
+    # Installed distribution commands take priority over the fallback applets.
+    if words[:2]==['/.sfinit','sfos'] or os.getenv('SF_TOOLS')=='1':
+        add(910,'.sfbin',0o40555,b'')
+        add(911,'.sfbin/busybox',0o100555,(root.parent/'busybox').read_bytes())
+        for i,name in enumerate(('ip','ifconfig','route','free','ps','top','df','uptime','nproc'),912):
+            add(i,'.sfbin/'+name,0o120777,b'/.sfbin/busybox')
     if not words or words[0]=='/.sfinit':
         add(500,'.sfinit',0o100555,(root.parent/'sfinit').read_bytes())
         if os.getenv('SF_DESKTOP')=='1':
@@ -200,8 +207,11 @@ if args.external:
     add(3,'Windows/System32',0o40555,b'')
     add(4,'Windows/Apps',0o40555,b'')
     windows_dirs()
+    add(702,'Windows/SysWOW64',0o40755,b'')
+    for i,path in enumerate(sorted((root/'Windows/SysWOW64').glob('*.dll')),703):
+        add(i,'Windows/SysWOW64/'+path.name,0o100555,path.read_bytes())
     system=root/'Windows/System32'
-    files=[*sorted(system.glob('*.dll')),system/'ntoskrnl.exe',system/'sc.exe']
+    files=[*sorted(system.glob('*.dll')),*sorted(system.glob('*.exe')),system/'winrun']
     if len(apps)>256:
         parser.error('Too many files in /Windows/Apps (maximum 256)')
     seen=set()
@@ -247,6 +257,10 @@ if args.app:
 elif args.bash:
     ca_bundle()
     desktop()
+    if args.win_app:
+        add(4,'Windows/Apps',0o40555,b'')
+        for i,app in enumerate(args.win_app,1000):
+            add(i,'Windows/Apps/'+app.name,0o100555,app.read_bytes())
     bash,tinfo,terminfo,xterm,busybox=args.bash
     for folder in ('usr','usr/share','usr/share/terminfo','usr/share/terminfo/l','usr/share/terminfo/x'):
         ino+=1
@@ -256,7 +270,7 @@ elif args.bash:
                       ('bin/busybox',busybox)]:
         ino+=1
         add(ino,name,0o100555,path.read_bytes())
-    for applet in 'sh cat ls cp mv rm mkdir env uname mount umount ps id date clear echo sleep ping wget head tail grep wc sort touch readlink sync tty stty'.split():
+    for applet in 'sh cat ls cp mv rm mkdir env uname mount umount ps id date clear echo sleep ping wget head tail grep wc sort touch readlink sync tty stty ip ifconfig route free top df uptime nproc'.split():
         ino+=1
         add(ino,'bin/'+applet,0o120777,b'/bin/busybox')
 elif not args.shell:

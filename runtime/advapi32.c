@@ -57,11 +57,26 @@ EXPORT LONG WINAPI RegCreateKeyExW(HKEY key,LPCWSTR path,DWORD reserved,LPWSTR c
 EXPORT LONG WINAPI RegCloseKey(HKEY key) {
     return prefix(key) || CloseHandle(key)?ERROR_SUCCESS:ERROR_INVALID_HANDLE;
 }
-__declspec(dllimport) LONG SfEnumKey(HKEY,ULONG,char *);
+__declspec(dllimport) LONG SfEnumKey(HKEY,ULONG,char *,ULONG);
+EXPORT LONG WINAPI RegEnumKeyExA(HKEY key,DWORD index,LPSTR name,LPDWORD n,LPDWORD reserved,
+                                LPSTR cls,LPDWORD clslen,PFILETIME modified) {
+    if (!n || reserved) return ERROR_INVALID_PARAMETER;
+    if (cls || clslen || modified) return ERROR_NOT_SUPPORTED;
+    char buf[64]; LONG rc=SfEnumKey(key,index,buf,1);
+    if ((DWORD)rc==0x8000001a) return ERROR_NO_MORE_ITEMS;
+    if (rc) return error(rc);
+    DWORD len=0; while (buf[len]) len++;
+    if (!name || *n<=len) return ERROR_MORE_DATA;
+    for (DWORD i=0;i<=len;i++) name[i]=buf[i];
+    *n=len; return ERROR_SUCCESS;
+}
+EXPORT LONG WINAPI RegDeleteValueA(HKEY key,LPCSTR name) {
+    return error(SfEnumKey(key,0,(char *)(name?name:""),2));
+}
 EXPORT LONG WINAPI RegEnumValueW(HKEY key,DWORD index,LPWSTR name,LPDWORD n,LPDWORD reserved,LPDWORD type,LPBYTE data,LPDWORD size) {
     if (!n || reserved) return ERROR_INVALID_PARAMETER;
     char buf[64];
-    LONG rc=SfEnumKey(key,index,buf);
+    LONG rc=SfEnumKey(key,index,buf,0);
     if ((DWORD)rc==0x8000001a) return ERROR_NO_MORE_ITEMS;
     if (rc) return error(rc);
     DWORD needed=MultiByteToWideChar(CP_UTF8,0,buf,-1,NULL,0);

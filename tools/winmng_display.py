@@ -77,7 +77,7 @@ def live_desktop(tty, qemu, cookies, base, work):
         compare(framebuffer(qemu, work), canvas)
         # Delay each acknowledgement until the new state is visible on VGA.
         # Compare the launcher separately so stale frames cannot pass on the wallpaper alone.
-        menu = (21, 158, 273, 462)
+        menu = (12, 170, 432, 468)
         ack = json.dumps({'type': 'frame_ack'})
         for opened in (True, False):
             press(qemu, *(['alt', 'spc'] if opened else ['esc']))
@@ -243,4 +243,21 @@ def monitor(tty, browser, cookies, base, work, service):
         tty.expect(r'\[sfscreen\] session ended')
         tty.expect('sfos# ')
         screenshot(browser, base, qemu, work, (640, 480))
-        print('WinMNG service verified desktop capture, VT isolation and console restoration', flush=True)
+        # Monitor and GDI should see the physical output even when clients
+        # render in the smaller logical workspace.
+        tty.send('xstart --resolution 1280x800 --scale 125 notes.exe\n')
+        tty.expect('workspace 1024x640')
+        tty.expect('Win32 mapped Notes')
+        deadline = time.monotonic()+15
+        while time.monotonic() < deadline:
+            image = framebuffer(qemu, work)
+            if image.size == (1280, 800) and has_color(image, (1069, 234, 1160, 278), (255, 196, 79), 2000):
+                break
+            time.sleep(.1)
+        else:
+            raise RuntimeError('Missing scaled Notes window on VGA')
+        screenshot(browser, base, qemu, work, (1280, 800))
+        press(qemu, 'esc')
+        tty.expect(r'\[sfscreen\] session ended')
+        tty.expect('sfos# ')
+        print('WinMNG service verified desktop capture at 100% and 125%, VT isolation and console restoration', flush=True)

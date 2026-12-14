@@ -17,7 +17,28 @@ Install `qemu-system-gui` for an interactive QEMU window. The automated tests us
 
 The default session starts three independent processes. Clock uses libxcb to send images to X11. Click it to change the hour format. Memory reads `/proc/meminfo` and sends a graph through Wayland. Notes uses a USER32 message loop and paints its own client area with GDI. **Save** or **Ctrl+S** replaces `C:\Users\root\Documents\Notes.txt` on SFOS. The standalone Bash image uses `Z:\tmp\Notes.txt` until shutdown. Notes accepts printable ASCII and line breaks up to 4 KiB. Closing discards unsaved edits.
 
-Open **Applications** and type `files` to browse directories. Click a folder to enter it or a file to inspect its size and mode. Use Backspace for the parent directory and F5 to refresh. Search for `wallpaper` to preview Nuvole, Mountain or Coast. This selection lasts for the current session. The panel's network indicator shows the guest's `sf0` IPv4 address. The clock opens a UTC calendar with a 12/24-hour toggle.
+Open **Applications** with the panel button or **Alt+Space**. Browse Utilities, System and Windows or start typing to search all groups. Search for `files` to browse directories. Click a folder to enter it or a file to inspect its size and mode. Use Backspace for the parent directory and F5 to refresh. The network indicator shows the guest's `sf0` IPv4 address. The clock opens a UTC calendar with a 12/24-hour toggle.
+
+![SF Desktop application menu](launcher.png)
+
+## Display and appearance
+
+Open **Settings** on the desktop or search for `display`. Use the + and − buttons to adjust resolution and scale. Select Nuvole, Mountain or Coast for the wallpaper. Click **Effects** to toggle shadows, panel translucency, launcher animation and icon motion. **Apply** or Enter changes the output and saves the settings to `/root/.sf-display` on SFOS or `/tmp/.sf-display` on the offline image. To override saved values for one session, put options before the program name.
+
+```sh
+xstart --resolution 1280x800 --scale 125
+xstart --resolution 1920x1080 --scale 150 --no-effects terminal
+```
+
+The default is 1024×768 at 100%. QEMU VBE supports outputs from 800×600 through 1920×1080 with widths divisible by eight. Scaling ranges from 100% through 200% in steps of 25 percentage points. Choose a resolution that leaves at least 800×540 logical pixels. At 1280×800 and 125%, X11 and Wayland report 1024×640. The compositor scales pointer movement and the completed frame. Screen capture uses the physical resolution.
+
+## Windows applications
+
+Choose **Windows** in the launcher. **Task Manager** shows memory usage and a process snapshot. Click **Reload** to update it. **Explorer** browses the `C:` and `Z:` drives. **Registry Editor** browses HKCU and HKLM. Enter `name=value` to store a string until reboot. **Calculator** accepts two integers and one operator. Click a running application's panel icon to minimize or restore it.
+
+Use `xstart notepad.exe Z:/root/Documents/example.txt` on SFOS to open a specific text file in Notes. To start an interactive `cmd.exe`, click the **cmd.exe** desktop shortcut or run `xstart terminal --cmd`. It gets its own PTY and accepts the [Windows commands](../README.md#windows-commands-and-wow64).
+
+![Task Manager showing Linux and Windows processes on SFOS](taskmgr.png)
 
 ## Terminal
 
@@ -25,7 +46,7 @@ Start with `xstart terminal` or choose **Applications → Terminal**. Press **Ct
 
 ![Bash on two PTYs, one running a Windows console program](terminals.png)
 
-Terminal uses libvterm, DejaVu Sans Mono and `TERM=xterm-256color`. Bash starts with `--noprofile --norc -i` and keeps history in memory. The grid changes from 80 columns by 18 rows to 107 by 30 on maximize. `TIOCSWINSZ` updates the PTY and signals the foreground group with `SIGWINCH`. The font covers printable ASCII and precomposed Vietnamese characters. The client has no scrollback or clipboard support.
+Terminal uses libvterm, DejaVu Sans Mono and `TERM=xterm-256color`. Bash starts with `--noprofile --norc -i` and keeps history in memory. At the default resolution and scale, the grid changes from 80 columns by 18 rows to 107 by 30 on maximize. `TIOCSWINSZ` updates the PTY and signals the foreground group with `SIGWINCH`. The font covers printable ASCII and precomposed Vietnamese characters. The client has no scrollback or clipboard support.
 
 ### Windows console handles
 
@@ -63,17 +84,17 @@ With processed input enabled, Ctrl+C invokes a registered handler on one new thr
 | Minimize | Alt+M or the dash button |
 | Ask the focused client to close | Alt+F4 or the cross button |
 | Switch text consoles while keeping the desktop alive | Ctrl+Alt+F1 through F4 |
-| Close a menu or end the session and return to Bash | Esc, or Alt+Esc when Terminal has focus |
+| Close a menu or end the session and return to Bash | Esc, or Alt+Esc when Terminal or Command Prompt has focus |
 
 `xstart --empty` opens the desktop with the dock. `xstart PROGRAM [ARGS...]` launches a specific program, for example `xstart notes.exe`, `xstart sf-xwininfo -root` or `xstart sf-wayland-info`. The latter two commands use the distribution's `xwininfo` and `wayland-info` with the bundled loader. Another console can connect using `DISPLAY=:0`, `XDG_RUNTIME_DIR=/tmp` and `WAYLAND_DISPLAY=wayland-0`. Win32 windows belong to the launching tty. Only one tty can own the display at a time.
 
 ## Implementation and limits
 
-The [compositor](https://github.com/assnssters/sf-desktop/tree/main/native) runs in user space on the QEMU PC. The foreground process claims the console, switches the VGA adapter to 1024×768 and sends frames through the [display ioctls](../include/screen.h). PS/2 keyboard and relative mouse events follow the active console. The kernel restores the 640×480 console when the display owner closes, exits or executes a new program. Window decorations share a [WinUI-inspired title bar](../third_party/winui/). The build rasterizes Inter and generates a US XKB layout. See `/.sfgui/NOTICES` in the image.
+The [compositor](https://github.com/assnssters/sf-desktop/tree/main/native) runs in user space on the QEMU PC. The foreground process claims the console, requests a VBE mode and sends frames through the [display ioctls](../include/screen.h). PS/2 keyboard and relative mouse events follow the active console. The kernel restores the 640×480 console when the display owner closes, exits or executes a new program. Window decorations share a [WinUI-inspired title bar](../third_party/winui/). The build rasterizes Inter and generates a US XKB layout. See `/.sfgui/NOTICES` in the image.
 
 - The X11 endpoint supports little-endian local streams, one TrueColor top-level window and one depth-24 pixmap per connection, simple graphics contexts, fills, ZPixmap uploads, exposure, `GetKeyboardMapping`, keyboard, pointer and close events. Clock, Files and Terminal redraw on `ConfigureNotify` and present the changed rows of the pixmap with one `CopyArea` request per frame. Extensions and full Xlib or toolkit support are incomplete.
-- Wayland uses libwayland-server, `wl_compositor` v1, `wl_shm`, `xdg_wm_base` v1, an output and a seat. Top-level XRGB8888 and ARGB8888 buffers up to 1024×768 are displayed opaque. Memory acknowledges `xdg_surface.configure` and replaces its shared buffer after release. Popups, hardware acceleration and clipboard protocols are unavailable.
+- Wayland uses libwayland-server, `wl_compositor` v1, `wl_shm`, `xdg_wm_base` v1, an output and a seat. Top-level XRGB8888 and ARGB8888 buffers up to 1920×1080 are displayed opaque. Memory acknowledges `xdg_surface.configure` and replaces its shared buffer after release. Popups, hardware acceleration and clipboard protocols are unavailable.
 - Win32 supports text windows, message boxes and a subset of USER32 events. `SetDIBitsToDevice` accepts complete 32-bit `BI_RGB` client buffers in either row order. Notes reflows its text on `WM_SIZE` using `GetClientRect`. The compositor requests the latest buffer by serial and revision through `SF_DISPLAY_SURFACE`. Partial updates, native WinUI applications and Direct3D are unsupported.
 - These local display sockets serve one trusted, single-user guest. The desktop uses the guest's Unix stream namespace and has no remote listener or Xauthority authentication.
 
-`make test-screen-sfos SFOS_FS=/path/to/sfos.ext4` repeats the QMP checks on a temporary copy of SFOS, then runs `e2fsck -fn`. Both images exercise two Bash sessions, Readline edits, window sizes, Ctrl+C isolation and PTY cleanup. The scripts write `build/screen*.png` and `build/screen*.log`.
+`make test-screen-sfos SFOS_FS=/path/to/sfos.ext4` repeats the QMP checks on a temporary copy of SFOS, reads both saved documents and the display configuration back from disk, then runs `e2fsck -fn`. Both images exercise independent PTYs, Readline edits, Ctrl+C isolation, the Win32 tools, live resizing, scaled pointer input, VT restoration and 1080p output. The scripts write `build/screen*.png` and `build/screen*.log`.

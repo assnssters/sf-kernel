@@ -2,6 +2,7 @@ SHELL := /bin/bash
 .DELETE_ON_ERROR:
 KCC := gcc
 WINCC := x86_64-w64-mingw32-gcc
+WIN32CC := i686-w64-mingw32-gcc
 KFLAGS := -std=gnu11 -O2 -g -m64 -mno-red-zone -mgeneral-regs-only -ffreestanding \
           -fno-pie -fno-stack-protector -fno-asynchronous-unwind-tables -fno-strict-aliasing \
           -Wall -Wextra -Werror -Iinclude -Iarch/x86_64
@@ -20,6 +21,10 @@ SYS := build/root/Windows/System32
 WINLIBS := $(addprefix $(SYS)/,ntdll.dll kernel32.dll kernelbase.dll user32.dll msvcrt.dll ucrtbase.dll vcruntime140.dll shlwapi.dll advapi32.dll ntoskrnl.exe)
 WINLIBS += $(addprefix $(SYS)/,shell32.dll bcrypt.dll bcryptprimitives.dll ws2_32.dll userenv.dll wtsapi32.dll gdi32.dll iphlpapi.dll psapi.dll pdh.dll powrprof.dll winmm.dll oleaut32.dll)
 WINLIBS += $(SYS)/sc.exe
+WIN_TOOLS := taskmgr tasklist regedit reg explorer systeminfo hostname whoami ipconfig getmac tree more find findstr fc attrib xcopy where timeout calc notepad
+WINLIBS += $(SYS)/winrun $(SYS)/cmd.exe $(addprefix $(SYS)/,$(addsuffix .exe,$(WIN_TOOLS)))
+WOW := build/root/Windows/SysWOW64
+WINLIBS += $(addprefix $(WOW)/,ntdll.dll kernel32.dll msvcrt.dll)
 MUSL_LOADER ?= /lib/ld-musl-x86_64.so.1
 GLIBC_LOADER ?= /lib64/ld-linux-x86-64.so.2
 GLIBC ?= /lib/x86_64-linux-gnu/libc.so.6
@@ -55,6 +60,7 @@ test: all build/shell.img
 	python3 tools/test.py $(QEMU) -display none
 	$(MAKE) -s test-shell
 	$(MAKE) -s test-bash
+	$(MAKE) -s test-wincli
 	$(MAKE) -s shell-screenshot
 	$(MAKE) -s test-storage
 	$(MAKE) -s test-formats
@@ -117,6 +123,18 @@ test-shell: build/sfsh.img
 	python3 tools/serial.py $(QEMU) -display none
 test-bash: build/shell.img
 	python3 tools/bash_test.py $(QEMU) -display none
+.PHONY: test-wincli
+test-wincli: IMAGE = build/wincli.img
+test-wincli: MEM = 224M
+test-wincli: NIC = $(USER_NET)
+test-wincli: build/wincli.img
+	python3 tools/wincli_test.py $(QEMU) -display none
+build/win/wow.exe: tests/wow.c
+	@mkdir -p $(@D)
+	$(WIN32CC) $(WIN_TARGET) -Wl,--image-base,0x77000000 $< -o $@
+build/wincli.img: build/shell.img build/win/wow.exe
+	python3 tools/pack.py build/root build/wincli.cpio --shell build/sfinit --bash $(BASH_BIN) $(TINFO) $(TERMINFO) $(XTERMINFO) build/busybox --win-app build/win/wow.exe
+	python3 tools/disk.py build/boot.bin build/kernel.bin build/wincli.cpio $@
 build/sfsh: user/sfsh.c
 	@mkdir -p $(@D)
 	musl-gcc $(ELFFLAGS) $< -o $@
@@ -138,7 +156,7 @@ build/$(IP)/%.o: $(IP)/%.c include/lwipopts.h include/arch/cc.h
 	$(KCC) $(KFLAGS) $(IPFLAGS) -Os -w -c $< -o $@
 build/kernel/net.o: KFLAGS += $(IPFLAGS)
 build/kernel/net.o: include/lwipopts.h include/arch/cc.h
-build/kernel/net.o build/kernel/ifconfig.o build/kernel/virtio_net.o build/arch/x86_64/e1000.o build/arch/x86_64/rtl8139.o: include/ethernet.h include/nt_files.h
+build/kernel/net.o build/kernel/ifconfig.o build/kernel/rtnetlink.o build/kernel/sysfs.o build/kernel/virtio_net.o build/arch/x86_64/e1000.o build/arch/x86_64/rtl8139.o: include/ethernet.h include/nt_files.h
 build/$(EXT)/src/%.o: $(EXT)/src/%.c Makefile
 	@mkdir -p $(@D)
 	$(KCC) $(KFLAGS) $(EXTFLAGS) -Os -w -c $< -o $@
@@ -205,7 +223,7 @@ boot sfos:
 boot-image: boot-disk
 	@test -n "$$ROOTFS" || { echo 'ROOTFS required'; exit 1; }
 	tools/mkrootfs.sh "$$ROOTFS" "$(BOOT_DIR)/rootfs.ext4"
-boot-disk build/sfos/boot.img: $(DISK_INPUTS) tools/pack.py $(WINLIBS) build/root/bin/hello.exe build/sfinit
+boot-disk build/sfos/boot.img: $(DISK_INPUTS) tools/pack.py $(WINLIBS) build/root/bin/hello.exe build/sfinit build/busybox
 	@mkdir -p "$(BOOT_DIR)"
 	python3 tools/pack.py build/root "$(BOOT_DIR)/boot.cpio" --external --cmd "$$CMD" --options "$$OPTIONS"
 	python3 tools/disk.py build/boot.bin build/kernel.bin "$(BOOT_DIR)/boot.cpio" "$(BOOT_DIR)/boot.img"
@@ -220,6 +238,7 @@ build/sfos/boot.img: override BOOT_DIR = build/sfos
 build/sfos/boot.img: override WIN_APPS =
 sfos-image build/sfos/boot.img: export CMD = /.sfinit sfos
 sfos-image build/sfos/boot.img: export OPTIONS = sf.quiet=1
+sfos-image build/sfos/boot.img: export SF_TOOLS = 1
 sfos-image: boot-disk
 	@test -f "$(SFOS_DIR)/rootfs.ext4" || tools/mkrootfs.sh "$(SFOS_FS)" "$(SFOS_DIR)/rootfs.ext4"
 sfos: MEM = 896M
@@ -285,10 +304,31 @@ build/root/bin/plugin.dll build/libplugin.a &: tests/plugin.c tests/plugin.def
 build/root/bin/client.exe: tests/client.c build/libplugin.a
 	@mkdir -p $(@D)
 	$(WINCC) -Os -s -Wl,--no-insert-timestamp $^ -o $@
+WOWFLAGS := $(WINFLAGS) -shared -Wl,-e,0,--kill-at
+WOWHDR := runtime/i386/nt.h include/nt_services.h include/pe_start.h
+$(WOW)/ntdll.dll build/libnt32.a &: runtime/i386/loader.c $(WOWHDR)
+	@mkdir -p $(WOW)
+	$(WIN32CC) $(WOWFLAGS) -Wl,--image-base,0x77000000,--out-implib,build/libnt32.a $< -o $(WOW)/ntdll.dll
+$(WOW)/kernel32.dll: runtime/i386/kernel32.c runtime/winbase.c runtime/win.h $(WOWHDR) include/nt_files.h include/win_command.h build/libnt32.a
+	$(WIN32CC) $(WOWFLAGS) -Wl,--image-base,0x76000000 $(filter %.c,$^) build/libnt32.a -lgcc -o $@
+$(WOW)/msvcrt.dll: runtime/msvcrt.c runtime/i386/stdio.c include/pe_start.h third_party/nanoprintf.h
+	@mkdir -p $(WOW)
+	$(WIN32CC) $(WOWFLAGS) -Wl,--image-base,0x75000000 $(filter %.c,$^) -lkernel32 -lgcc -o $@
 WIN_TARGET := -Os -s -Wall -Wextra -Werror -D_WIN32_WINNT=0x0a00 -Wl,--no-insert-timestamp,--subsystem,console:10.0
 $(SYS)/sc.exe: user/sc.c
 	@mkdir -p $(@D)
 	$(WINCC) $(WIN_TARGET) $< -o $@ -ladvapi32
+$(SYS)/cmd.exe: user/cmd.c user/wincli.h include/win_command.h
+	@mkdir -p $(@D)
+	$(WINCC) $(WIN_TARGET) -Iinclude $< -o $@
+$(SYS)/winrun: $(SYS)/cmd.exe
+	cp $< $@
+build/win/tools.exe: user/wintools.c user/wincli.h
+	@mkdir -p $(@D)
+	$(WINCC) $(WIN_TARGET) $< -o $@ -luser32 -ladvapi32 -liphlpapi
+$(addprefix $(SYS)/,$(addsuffix .exe,$(WIN_TOOLS))): build/win/tools.exe
+	@mkdir -p $(@D)
+	cp $< $@
 build/win/winsock.exe: tests/winsock.c
 	@mkdir -p $(@D)
 	$(WINCC) $(WIN_TARGET) $< -o $@ -lws2_32 -liphlpapi

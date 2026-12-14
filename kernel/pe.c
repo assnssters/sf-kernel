@@ -1,7 +1,7 @@
 #include "kernel.h"
 #include "pe_start.h"
 
-/* PE32+ on AMD64. All RVAs are checked against their owning image. */
+/* Normalize PE32 headers to PE32+ internally. RVAs stay image-relative. */
 typedef struct PACKED { u32 rva, size; } Directory;
 typedef struct PACKED {
     u32 signature;
@@ -63,10 +63,11 @@ static bool relocate(Loader *l, Module *m) {
             u16 entry;
             if (!read_at(l,m,at+i,&entry,2)) return false;
             if (!(entry >> 12)) continue;
-            u64 rva = (u64)block.page + (entry & 4095), val;
-            if ((entry >> 12) != 10 || !read_at(l,m,rva,&val,8)) return false;
+            u64 rva = (u64)block.page + (entry & 4095), val=0;
+            unsigned width=l->vm->pe32?4:8;
+            if ((entry >> 12) != (width==4?3:10) || !read_at(l,m,rva,&val,width)) return false;
             val += delta;
-            if (!vm_put(l->vm,m->base+rva,&val,8)) return false;
+            if (!vm_put(l->vm,m->base+rva,&val,width)) return false;
             l->fixups++;
         }
         at += block.len;
@@ -142,6 +143,7 @@ static Module *library(Loader *l, const char *name,bool load) {
         }
         if (!load) return NULL;
         char full[PATH_MAX]="/Windows/System32/";
+        if (l->vm->pe32) strcopy(full,sizeof(full),"/Windows/SysWOW64/");
         size_t prefix=strlen(full);
         if (!strcopy(full+prefix,sizeof(full)-prefix,name)) return NULL;
         if (win_path(full,path) || !lookup(path,false)) {
@@ -167,21 +169,23 @@ static bool imports(Loader *l, Module *m) {
         Module *dll = library(l,name,true);
         if (!dll) { logstr("[pe] failed to load DLL "); logstr(name); putc('\n'); return false; }
         u64 src = imp.names ? imp.names : imp.iat;
-        for (u64 i = 0;; i += 8) {
-            u64 thunk, address;
-            if (!read_at(l,m,src+i,&thunk,8)) return false;
+        unsigned width=l->vm->pe32?4:8;
+        for (u64 i = 0;; i += width) {
+            u64 thunk=0, address;
+            if (!read_at(l,m,src+i,&thunk,width)) return false;
             if (!thunk) break;
-            if (thunk >> 63) address = symbol(l,dll,NULL,thunk,0);
+            bool ordinal=thunk >> (width*8-1);
+            if (ordinal) address = symbol(l,dll,NULL,thunk,0);
             else {
                 if (!read_name(l,m,thunk+2,name,sizeof(name))) return false;
                 address = symbol(l,dll,name,0,0);
             }
             if (!address) {
                 logstr("[pe] unresolved "); logstr(dll->path); putc('!');
-                if (thunk>>63) { putc('#'); number((u16)thunk); } else logstr(name);
+                if (ordinal) { putc('#'); number((u16)thunk); } else logstr(name);
                 putc('\n'); return false;
             }
-            if (!inside(m,imp.iat+i,8) || !vm_put(l->vm,m->base+imp.iat+i,&address,8)) return false;
+            if (!inside(m,imp.iat+i,width) || !vm_put(l->vm,m->base+imp.iat+i,&address,width)) return false;
             ++l->imports;
         }
     }
@@ -199,7 +203,12 @@ static bool register_module(Loader *l, Module *m, bool dll) {
     Directory d = m->pe->dir[9];
     if (d.size) {
         struct { u64 begin,end,index,callbacks; u32 zero,flags; } tls;
-        if (d.size < sizeof(tls) || !read_at(l,m,d.rva,&tls,sizeof(tls)) || tls.end < tls.begin) return false;
+        if (l->vm->pe32) {
+            u32 words[6];
+            if (d.size<sizeof(words) || !read_at(l,m,d.rva,words,sizeof(words))) return false;
+            tls=(typeof(tls)){words[0],words[1],words[2],words[3],words[4],words[5]};
+        } else if (d.size < sizeof(tls) || !read_at(l,m,d.rva,&tls,sizeof(tls))) return false;
+        if (tls.end < tls.begin) return false;
         u64 n = tls.end-tls.begin;
         if ((n && !inside(m,tls.begin-m->base,n)) || !inside(m,tls.index-m->base,4)) return false;
         unsigned shift = (tls.flags >> 20) & 15;
@@ -210,9 +219,10 @@ static bool register_module(Loader *l, Module *m, bool dll) {
         mod->tls_offset = offset;
         l->next_tls = offset + n + tls.zero;
         if (tls.callbacks) {
-            for (u64 p = tls.callbacks;; p += 8) {
-                u64 fn;
-                if (!read_at(l,m,p-m->base,&fn,8)) return false;
+            unsigned width=l->vm->pe32?4:8;
+            for (u64 p = tls.callbacks;; p += width) {
+                u64 fn=0;
+                if (!read_at(l,m,p-m->base,&fn,width)) return false;
                 if (!fn) break;
                 if (!inside(m,fn-m->base,1) || !vm_check(l->vm,fn,1,REQUIRE_EXEC)) return false;
             }
@@ -222,30 +232,51 @@ static bool register_module(Loader *l, Module *m, bool dll) {
     ++l->start.count;
     return true;
 }
-static Module *map_image(Loader *l, Node *file, enum ImageType type) {
-    if (!node_load(file) || file->size < 64 || memcmp(file->data,"MZ",2) || l->count == COUNT(l->mods)) return NULL;
+static bool header(Node *file,Pe *pe,const Section **sections) {
+    if (!node_load(file) || file->size<64 || memcmp(file->data,"MZ",2)) return false;
     u32 offset;
     memcpy(&offset, file->data+60, 4);
-    if (offset > file->size || sizeof(Pe) > file->size-offset) return NULL;
-    const Pe *pe = (const void *)(file->data+offset);
-    if (pe->signature != 0x4550 || pe->machine != 0x8664 || pe->magic != 0x20b ||
-        pe->optional != sizeof(*pe)-24 || pe->directories != 16 ||
-        (type==DRIVER ? pe->subsystem!=1 || !pe->entry : !!(pe->flags & 0x2000)!=(type==LIBRARY)) ||
-        (type==PROGRAM && pe->subsystem==1) ||
+    if (offset>file->size || file->size-offset<26) return false;
+    const u8 *raw=file->data+offset;
+    memcpy(pe,raw,26);
+    bool x86=pe->machine==0x14c && pe->magic==0x10b;
+    size_t size=sizeof(Pe)-(x86?16:0);
+    if (pe->signature!=0x4550 || (!x86 && (pe->machine!=0x8664 || pe->magic!=0x20b)) ||
+        pe->optional!=size-24 || file->size-offset<size) return false;
+    if (x86) {
+        memcpy(pe,raw,offsetof(Pe,stack));
+        pe->base>>=32; /* BaseOfData precedes the 32-bit ImageBase. */
+        memcpy(&pe->loader_flags,raw+112,8+sizeof(pe->dir));
+    } else memcpy(pe,raw,sizeof(*pe));
+    if (pe->directories!=16 ||
         !pe->count || pe->count > 96 || pe->align < PAGE || pe->size > 64*1024*1024 ||
         pe->headers > file->size || pe->headers > pe->size || pe->base % PAGE ||
-        offset+sizeof(Pe)+pe->count*sizeof(Section) > pe->headers) return NULL;
+        offset+size+pe->count*sizeof(Section) > pe->headers) return false;
+    *sections=(const void *)(raw+size);
+    return true;
+}
+/* GetBinaryType and CreateProcess use the same header decoder. */
+int pe_binary_type(Node *file) {
+    Pe pe={0}; const Section *sections;
+    if (!header(file,&pe,&sections) || (pe.flags&0x2000) || pe.subsystem==1 ||
+        !(pe.flags&2) || !pe.entry || pe.entry>=pe.size) return -1;
+    return pe.machine==0x14c?0:6;
+}
+static Module *map_image(Loader *l, Node *file, enum ImageType type) {
+    Pe decoded={0}; const Pe *pe=&decoded; const Section *s;
+    if (l->count==COUNT(l->mods) || !header(file,&decoded,&s) || (pe->machine==0x14c)!=l->vm->pe32 ||
+        (type==DRIVER ? pe->subsystem!=1 || !pe->entry || l->vm->pe32 : !!(pe->flags & 0x2000)!=(type==LIBRARY)) ||
+        (type==PROGRAM && pe->subsystem==1)) return NULL;
     Module *m = &l->mods[l->count++];
     *m = (Module){.header=*pe,.base=pe->base};
     m->pe=&m->header;
     strcopy(m->path,PATH_MAX,file->path);
-    if (!vm_map(l->vm,m->base,pe->size,NX)) {
-        m->base = 0x700000000ull + l->count * 0x4000000ull;
+    if ((l->vm->pe32 && m->base+pe->size>0x80000000) || !vm_map(l->vm,m->base,pe->size,NX)) {
+        m->base = l->vm->pe32 ? 0x10000000ull+l->count*0x2000000ull : 0x700000000ull + l->count * 0x4000000ull;
         if (!vm_map(l->vm,m->base,pe->size,NX)) return NULL;
     }
     m->mapped=true;
     if (!vm_put(l->vm,m->base,file->data,pe->headers)) return NULL;
-    const Section *s = (const void *)(pe+1);
     for (int i = 0; i < pe->count; ++i, ++s) {
         u32 len = s->size > s->raw ? s->size : s->raw;
         if (!len) continue;
@@ -262,6 +293,11 @@ static Module *map_image(Loader *l, Node *file, enum ImageType type) {
 #define PEB 0x7ff9f000ull
 #define TEB (PEB-PAGE)
 bool setup_teb(Vm *vm, u64 addr, u64 top, int tid) {
+    if (vm->pe32) {
+        u32 teb[13]={[0]=UINT32_MAX,[1]=top,[2]=top-STACK_SIZE,[6]=addr,[8]=current->pid,[9]=tid,
+                     [11]=addr+PE_TLS_VECTOR,[12]=PEB};
+        return vm_put(vm,addr,teb,sizeof(teb));
+    }
     u64 teb[14] = {[1]=top,[2]=top-STACK_SIZE,[6]=addr,[8]=current->pid,[9]=tid,
                    [11]=addr+PE_TLS_VECTOR,[12]=PEB};
     return vm_put(vm,addr,teb,sizeof(teb));
@@ -328,6 +364,15 @@ static bool parameters(Vm *vm, const Args *args) {
     u64 stdio[3]={0};
     for (unsigned i=0;i<COUNT(stdio);i++)
         if (current->files->slot[i] && !(current->files->cloexec&(1u<<i))) stdio[i]=(i+1)*4;
+    if (vm->pe32) {
+        u32 block=params,handles[]={stdio[0],stdio[1],stdio[2]},unicode[]={used*2|((used+1)*2<<16),command};
+        u32 pointers[2][MAX_ARGS+1];
+        for (unsigned i=0;i<2;i++) for (unsigned j=0;j<=MAX_ARGS;j++) pointers[i][j]=vectors[i][j];
+        return vm_put(vm,PEB+0x10,&block,4) && vm_put(vm,params+0x18,handles,sizeof(handles)) &&
+               vm_put(vm,params+0x40,unicode,sizeof(unicode)) && vm_put(vm,command,line,2*(used+1)) &&
+               vm_put(vm,params+PE_ARGV,pointers[0],sizeof(pointers[0])) &&
+               vm_put(vm,params+PE_ENVP,pointers[1],sizeof(pointers[1]));
+    }
     u64 unicode[] = {used*2 | ((u64)(used+1)*2 << 16), command};
     return vm_put(vm,PEB+0x20,&params,8) && vm_put(vm,params+PE_STDIO,stdio,sizeof(stdio)) &&
            vm_put(vm,params+0x70,unicode,sizeof(unicode)) &&
@@ -380,6 +425,16 @@ u64 pe_module(u64 op,u64 handle,u64 arg,u64 len) {
     return value;
 }
 bool load_pe(Node *file, Image *img, const Args *args) {
+    Pe main={0}; const Section *sections;
+    if (!header(file,&main,&sections) || !(main.flags&2) || !main.entry) return false;
+    bool x86=img->vm->pe32=main.machine==0x14c;
+    const u32 top=0x7f000000;
+    if (x86) {
+        vm_unmap(img->vm,STACK_TOP-STACK_SIZE,STACK_SIZE);
+        if (!vm_map(img->vm,top-STACK_SIZE,STACK_SIZE,RW|NX)) return false;
+        img->vm->next=0x2000000;
+        img->vm->thread_top=top-2*STACK_SIZE;
+    }
     Loader *l=kmalloc(sizeof(*l));
     if (!l) return false;
     img->vm->loader=l;
@@ -405,13 +460,14 @@ bool load_pe(Node *file, Image *img, const Args *args) {
     if (!vm_check(l->vm,img->entry,1,REQUIRE_EXEC) || !vm_check(l->vm,l->vm->thread_start,1,REQUIRE_EXEC) ||
         !vm_check(l->vm,l->start.executable,1,REQUIRE_EXEC) ||
         !vm_put(l->vm,PEB+PE_START_OFFSET,&l->start,sizeof(l->start))) return false;
-    if (!setup_teb(l->vm,TEB,STACK_TOP,current->tid) || !vm_put(l->vm,PEB+16,&exe->base,8)) return false;
+    if (!setup_teb(l->vm,TEB,x86?top:STACK_TOP,current->tid) ||
+        !vm_put(l->vm,PEB+(x86?8:16),&exe->base,x86?4:8)) return false;
     img->abi = WINDOWS;
     img->gs = TEB;
-    img->sp = STACK_TOP - 40;
+    img->sp = x86?top-4:STACK_TOP-40;
     if (!quiet_exec) {
         logstr("[pe] DLLs="); number(l->count-1); logstr(" IAT="); number(l->imports);
-        logstr(" DIR64="); number(l->fixups); logstr(" exe="); hex(l->start.executable); putc('\n');
+        logstr(x86?" HIGHLOW=":" DIR64="); number(l->fixups); logstr(" exe="); hex(l->start.executable); putc('\n');
     }
     return true;
 }

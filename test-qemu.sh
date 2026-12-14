@@ -46,7 +46,7 @@ sfos_seed() {
 if [[ $suite == core || $suite == all ]]; then
     check all build/shell.img build/sfsh.img
     run ./run.sh test
-    for target in test-bash test-shell shell-screenshot test-storage test-formats test-nics test-policy test-services test-tls test-screen; do
+    for target in test-bash test-wincli test-shell shell-screenshot test-storage test-formats test-nics test-policy test-services test-tls test-screen; do
         check "$target"
     done
 fi

@@ -62,6 +62,8 @@ gdt:
     .quad 0, 0x00af9a000000ffff, 0x00cf92000000ffff
     .quad 0x00cff2000000ffff, 0x00affa000000ffff
     .quad 0, 0
+    /* Ring 3 compatibility code and a writable FS descriptor for the x86 TEB. */
+    .quad 0x00cffa000000ffff, 0
 gdtr: .word . - gdt - 1
       .quad gdt
 .bss

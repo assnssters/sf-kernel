@@ -6,7 +6,7 @@ __declspec(dllimport) LONG SfWindowPixels(HDC,ULONG_PTR,ULONG_PTR,const void *,U
 
 EXPORT int WINAPI SetDIBitsToDevice(HDC dc,int x,int y,DWORD w,DWORD h,int sx,int sy,
                                     UINT start,UINT lines,const void *data,const BITMAPINFO *info,UINT use) {
-    if (!data || !info || info->bmiHeader.biSize<sizeof(BITMAPINFOHEADER) || !w || !h || w>SF_WIDTH || h>SF_HEIGHT) {
+    if (!data || !info || info->bmiHeader.biSize<sizeof(BITMAPINFOHEADER) || !w || !h || w>SF_MAX_WIDTH || h>SF_MAX_HEIGHT) {
         SetLastError(ERROR_INVALID_PARAMETER); return 0;
     }
     const BITMAPINFOHEADER *b=&info->bmiHeader;

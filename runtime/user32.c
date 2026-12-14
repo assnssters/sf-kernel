@@ -75,8 +75,8 @@ EXPORT HWND WINAPI CreateWindowExA(DWORD extra, LPCSTR cls, LPCSTR title, DWORD 
     for (int i=0; i<8; ++i) {
         Window *win = &windows[i];
         if (win->handle) continue;
-        if (w < 160 || w > SF_WIDTH) w = 400;
-        if (h < 120 || h > SF_HEIGHT) h = 160;
+        if (w < 160 || w > SF_MAX_WIDTH) w = 400;
+        if (h < 120 || h > SF_MAX_HEIGHT) h = 160;
         int bounds[] = {x,y,w,h};
         HWND handle = NtUserCreateWindowEx(title ? title : "",bounds);
         if (!handle) return NULL;

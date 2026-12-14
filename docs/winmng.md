@@ -112,10 +112,11 @@ After login, open `/monitor`. The local display in `/api/monitor/list` follows t
 | Visible screen | VGA | JPEG |
 | --- | --- | --- |
 | Bash or console instance | 640×480 | 448×336 |
-| `xstart` | 1024×768 | 717×538 |
+| `xstart` with default settings | 1024×768 | 717×538 |
+| `xstart --resolution 1280x800 --scale 125 notes.exe` | 1280×800 | 896×560 |
 | tty2 while WinMNG belongs to tty1 | 640×480 | HTTP 503, Win32 access denied |
 
-The [monitor check](../tools/winmng_display.py) decodes each image and compares it with an independent QEMU `screendump` over a temporary Unix socket. It checks bright text separately from the background, changes terminals, returns to the desktop and exits back to Bash. `SF_QMP` selects the optional local QMP socket in `run.sh`.
+WinMNG scales the physical framebuffer. For example, at 125% the second desktop above has a 1024×640 workspace, but the JPEG covers all 1280×800 output pixels. The [monitor check](../tools/winmng_display.py) decodes each image and compares it with an independent QEMU `screendump` over a temporary Unix socket. It checks bright text separately from the background, changes terminals, returns to the desktop and exits back to Bash. `SF_QMP` selects the optional local QMP socket in `run.sh`.
 
 The same signed-in client opens `/ws/rdp` in view-only mode with JPEG quality 70, scale 0.7, a target of four frames per second and frame acknowledgements. The first frame covers the desktop. Each subsequent packet carries a rectangle and a JPEG. The test applies each update to the previous frame, opens and closes Applications with the QEMU keyboard and compares the menu area separately. Switching to tty2 must return Win32 error 5 on the existing stream as well as HTTP 503 on a new screenshot request.
 

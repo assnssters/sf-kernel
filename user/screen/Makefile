@@ -31,6 +31,10 @@ test-screen-sfos: build/sfos/boot.img
 	python3 tools/screen_test.py $(MACHINE) -drive "if=none,id=root,format=raw,file=$$work/rootfs.ext4" -device virtio-blk-pci,drive=root,disable-modern=on; \
 	debugfs -R "dump /root/Documents/Notes.txt $$work/note" "$$work/rootfs.ext4"; \
 	printf '%s' 'hello from sf' | cmp - "$$work/note"; \
+	debugfs -R "dump /root/Documents/scaled.txt $$work/scaled" "$$work/rootfs.ext4"; \
+	printf '%s' 'scale' | cmp - "$$work/scaled"; \
+	debugfs -R "dump /root/.sf-display $$work/display" "$$work/rootfs.ext4"; \
+	printf '%s\n' '1280x800 125 0 0' | cmp - "$$work/display"; \
 	e2fsck -fn "$$work/rootfs.ext4"
 sfos-gui: IMAGE = $(SFOS_DIR)/boot.img
 sfos-gui: sfos-image

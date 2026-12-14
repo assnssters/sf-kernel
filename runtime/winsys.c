@@ -106,18 +106,21 @@ EXPORT void WINAPI GetSystemInfo(LPSYSTEM_INFO info) {
 EXPORT void WINAPI GetNativeSystemInfo(LPSYSTEM_INFO info) { GetSystemInfo(info); }
 EXPORT HRESULT WINAPI GetMachineTypeAttributes(USHORT machine,MACHINE_ATTRIBUTES *attr) {
     if (!attr) return E_INVALIDARG;
-    *attr=machine==IMAGE_FILE_MACHINE_AMD64?UserEnabled:0;
+    *attr=machine==IMAGE_FILE_MACHINE_AMD64 || machine==IMAGE_FILE_MACHINE_I386?UserEnabled:0;
     return S_OK;
 }
+IMPORT LONG NtQueryInformationProcess(HANDLE,DWORD,void *,DWORD,DWORD *);
 EXPORT BOOL WINAPI IsWow64Process2(HANDLE process,USHORT *machine,USHORT *native) {
-    if (!machine || !GetProcessId(process)) return FALSE;
-    *machine=IMAGE_FILE_MACHINE_UNKNOWN;
+    ULONG_PTR address;
+    if (!machine || !success(NtQueryInformationProcess(process,26,&address,sizeof(address),NULL))) return FALSE;
+    *machine=address?IMAGE_FILE_MACHINE_I386:IMAGE_FILE_MACHINE_UNKNOWN;
     if (native) *native=IMAGE_FILE_MACHINE_AMD64;
     return TRUE;
 }
 EXPORT BOOL WINAPI IsWow64Process(HANDLE process,PBOOL result) {
-    if (!result || !GetProcessId(process)) return FALSE;
-    *result=FALSE; return TRUE;
+    USHORT machine;
+    if (!result || !IsWow64Process2(process,&machine,NULL)) return FALSE;
+    *result=machine!=IMAGE_FILE_MACHINE_UNKNOWN; return TRUE;
 }
 EXPORT HANDLE WINAPI GetCurrentThread(void) { return (HANDLE)-2; }
 EXPORT DWORD WINAPI GetCurrentProcessorNumber(void) { return 0; }

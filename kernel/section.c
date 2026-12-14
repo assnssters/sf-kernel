@@ -14,6 +14,13 @@ bool section_busy(Node *node,u64 size) {
     SharedSection *s=node?largest(node):NULL;
     return s && size<s->size;
 }
+/* POSIX mappings retain an open description of an unlinked inode. Only
+ * NT sections block deleting the name or replacing it with another file. */
+bool section_delete_busy(Node *node) {
+    if (node) for (SharedSection *s=files;s;s=s->next)
+        if (!s->posix && same_file(node,s->file->node)) return true;
+    return false;
+}
 SharedSection *section_create(Object *file,u64 size,u32 protection) {
     if (!size || size>SECTION_LIMIT) return NULL;
     unsigned count=ROUND(size,PAGE)/PAGE;
@@ -37,7 +44,7 @@ SharedSection *section_create(Object *file,u64 size,u32 protection) {
         while (i) page_free(s->pages[--i]);
         kfree(s); return NULL;
     }
-    s->size=size; s->protection=protection; s->file=file;
+    s->size=size; s->protection=protection; s->file=file; s->posix=false;
     if (file) { file->refs++; s->next=files; files=s; }
     return s;
 }

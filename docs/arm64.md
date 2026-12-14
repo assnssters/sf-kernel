@@ -21,4 +21,4 @@ make -j8 arm64-boot ROOTFS=alpine-minirootfs-3.21.3-aarch64.tar.gz CMD="/bin/sh 
 
 `make test-arm64` checks static and dynamic glibc, signal return, page protection, fork, thread-local storage, pthread join, pseudo-terminals, DHCP, loopback UDP and a persisted ext4 write. The [PTY test](../tests/pty.h) opens two pairs through `/dev/ptmx` and exercises raw and canonical input, foreground signals and hangup. The read-only fault in `build/aarch64/check.log` comes from a child whose parent verifies `SIGSEGV`. The test then checks the disk with `e2fsck` and reads back the file with `debugfs`.
 
-This target currently uses the fixed QEMU virt board layout. Windows PE32+ and the graphical console are available on the x86-64 target. ARM32, Windows on ARM and physical ARM boards remain unsupported.
+This target currently uses the fixed QEMU virt board layout. Windows PE32 and PE32+ programs and the graphical console are available on the x86-64 target. ARM32, Windows on ARM and physical ARM boards remain unsupported.

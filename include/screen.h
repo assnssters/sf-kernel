@@ -16,9 +16,12 @@ typedef struct { uint32_t width,height; } SfDisplayInfo;
 typedef struct { uint32_t x,y,w,h; uint64_t pixels; } SfCapture;
 /* A compositor fetches the latest client pixels by window serial. */
 #define SF_DISPLAY_SURFACE 0x53a8
+#define SF_DISPLAY_MODE    0x53a9 /* owner only, takes SfDisplayInfo */
 typedef struct { uint32_t id,revision,w,h; uint64_t pixels; } SfSurface;
 #define SF_WIDTH 1024
 #define SF_HEIGHT 768
+#define SF_MAX_WIDTH 1920
+#define SF_MAX_HEIGHT 1080
 #define SF_TITLE_HEIGHT 36
 #define SF_WIN_COUNT 16
 enum { SF_KEY=1, SF_MOUSE, SF_REPAINT, SF_WINDOWS };

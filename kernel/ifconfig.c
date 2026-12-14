@@ -16,7 +16,7 @@ _Static_assert(sizeof(IfReq)==40 && sizeof(IfConf)==16,"Linux network interface 
 enum {
     SIOCGIFNAME=0x8910, SIOCGIFCONF=0x8912, SIOCGIFFLAGS=0x8913, SIOCGIFADDR=0x8915,
     SIOCGIFDSTADDR=0x8917, SIOCGIFBRDADDR=0x8919, SIOCGIFNETMASK=0x891b, SIOCGIFMETRIC=0x891d,
-    SIOCGIFMTU=0x8921, SIOCGIFHWADDR=0x8927, SIOCGIFINDEX=0x8933
+    SIOCGIFMTU=0x8921, SIOCGIFHWADDR=0x8927, SIOCGIFINDEX=0x8933, SIOCGIFTXQLEN=0x8942
 };
 static int list_addresses(u64 ptr) {
     IfConf conf;
@@ -54,7 +54,7 @@ int interface_ioctl(unsigned request,u64 ptr) {
         case SIOCGIFINDEX: req.value=nic->index; break;
         case SIOCGIFFLAGS: req.flags=1|0x40|(local?8:2); break; /* UP, RUNNING, LOOPBACK or BROADCAST */
         case SIOCGIFMTU: req.value=nic->mtu; break;
-        case SIOCGIFMETRIC: req.value=0; break;
+        case SIOCGIFMETRIC: case SIOCGIFTXQLEN: req.value=0; break;
         case SIOCGIFHWADDR:
             req.hardware.family=local?772:1;
             memcpy(req.hardware.data,nic->mac,6);

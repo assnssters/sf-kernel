@@ -5,10 +5,42 @@ static unsigned width, height, stride;
 static struct {
     int pid;
     unsigned tty,head,used;
+    SfDisplayInfo mode;
     SfInput queue[128];
     Window *windows[SF_WIN_COUNT];
 } display;
 static unsigned serial;
+static bool capture_allowed(void);
+bool video_geometry(unsigned *w,unsigned *h,unsigned *pitch) {
+    *w=width; *h=height; *pitch=stride;
+    return pixels!=NULL;
+}
+int framebuffer_ioctl(unsigned op,u64 dst) {
+    if (!pixels) return -E_NODEV;
+    if (op==0x4600) { /* FBIOGET_VSCREENINFO */
+        u32 v[40]={width,height,stride,height,0,0,32,0,16,8,0,8,8,0,0,8,0};
+        v[23]=v[24]=UINT32_MAX;
+        return copyout(dst,v,sizeof(v))?0:-E_FAULT;
+    }
+    if (op==0x4602) { /* FBIOGET_FSCREENINFO, Linux LP64 */
+        struct {
+            char id[16]; u64 start; u32 len,type,aux,visual; u16 xpan,ypan,ywrap,pad;
+            u32 pitch,pad2; u64 mmio; u32 mmio_len,accel; u16 caps,reserved[2],tail;
+        } f={.id="SF VBE",.len=stride*height*4,.visual=2,.pitch=stride*4};
+        return copyout(dst,&f,sizeof(f))?0:-E_FAULT;
+    }
+    return -E_NOTTY;
+}
+i64 framebuffer_read(u64 dst,size_t len,u64 *pos) {
+    if (!pixels) return -E_NODEV;
+    if (!capture_allowed()) return -E_ACCES;
+    size_t bytes=(size_t)stride*height*4;
+    if (*pos>=bytes) return 0;
+    len=MIN(len,bytes-*pos);
+    if (!copyout(dst,(const u8 *)pixels+*pos,len)) return -E_FAULT;
+    *pos+=len;
+    return len;
+}
 bool display_active(unsigned tty) { return display.pid && display.tty==tty; }
 bool display_input(unsigned tty,SfInput event) {
     if (!display_active(tty)) return false;
@@ -19,9 +51,12 @@ bool display_input(unsigned tty,SfInput event) {
     return true;
 }
 static void dispi(u16 reg,u16 value) { outw(0x1ce,reg); outw(0x1cf,value); }
-static void mode(unsigned w,unsigned h) {
+static u16 dispi_read(u16 reg) { outw(0x1ce,reg); return inw(0x1cf); }
+static bool mode(unsigned w,unsigned h) {
     dispi(4,0); dispi(1,w); dispi(2,h); dispi(3,32); dispi(4,0x41);
+    if (dispi_read(1)!=w || dispi_read(2)!=h || dispi_read(3)!=32 || !(dispi_read(4)&1)) return false;
     width=stride=w; height=h;
+    return true;
 }
 
 void video_init(void) {
@@ -58,18 +93,19 @@ typedef struct {
     unsigned x,y,escape,param[2],arg;
 } Console;
 static Console screens[TTY_COUNT],*shown=screens;
+static bool capture_allowed(void) { return shown==screens+current->tty && permitted(SCREEN_CAPTURE); }
 int display_read(unsigned op,u64 arg) {
     if (!pixels) return -E_NODEV;
     if (op==SF_DISPLAY_INFO) {
         SfDisplayInfo info={width,height};
         if (shown!=screens+current->tty) {
-            info=display_active(current->tty)?(SfDisplayInfo){SF_WIDTH,SF_HEIGHT}:(SfDisplayInfo){COLS*8,ROWS*16};
+            info=display_active(current->tty)?display.mode:(SfDisplayInfo){COLS*8,ROWS*16};
         }
         return copyout(arg,&info,sizeof(info))?0:-E_FAULT;
     }
     if (op!=SF_DISPLAY_CAPTURE) return -E_INVAL;
     /* A saved screen DC must never start reading a different VT after a switch. */
-    if (shown!=screens+current->tty || !permitted(SCREEN_CAPTURE)) return -E_ACCES;
+    if (!capture_allowed()) return -E_ACCES;
     SfCapture r;
     if (!copyin(&r,arg,sizeof(r))) return -E_FAULT;
     if (!r.w || !r.h || r.w>width || r.h>height || r.x>width-r.w || r.y>height-r.h || (r.pixels&3))
@@ -91,10 +127,10 @@ void video_switch(unsigned index) {
     shown=screens+index;
     if (!pixels || width<COLS*8 || height<ROWS*16) return;
     if (display_active(index)) {
-        if (width!=SF_WIDTH) mode(SF_WIDTH,SF_HEIGHT);
+        if (width!=display.mode.width || height!=display.mode.height) mode(display.mode.width,display.mode.height);
         display_input(index,(SfInput){.type=SF_REPAINT}); return;
     }
-    if (width==SF_WIDTH) mode(640,480);
+    if (width!=640 || height!=480) mode(640,480);
     rect(0,0,width,height,0x16253b);
     for (unsigned y=0;y<ROWS;y++) for (unsigned x=0;x<COLS;x++)
         if (shown->cells[y][x]) cell(shown,x,y);
@@ -174,19 +210,33 @@ void display_detach(int pid) {
 int display_ioctl(unsigned tty,unsigned op,u64 arg) {
     if (op==SF_DISPLAY_OPEN) {
         if (display.pid || shown!=screens+tty) return -E_BUSY;
-        outw(0x1ce,0);
-        u16 id=inw(0x1cf);
+        u16 id=dispi_read(0);
         if (!pixels || id<0xb0c0 || id>0xb0c6) return -E_OPNOTSUPP;
+        if (!mode(SF_WIDTH,SF_HEIGHT)) { mode(640,480); return -E_OPNOTSUPP; }
         display.pid=current->pid; display.tty=tty;
-        mode(SF_WIDTH,SF_HEIGHT);
+        display.mode=(SfDisplayInfo){SF_WIDTH,SF_HEIGHT};
         mouse_enable(); return 0;
     }
     if (!display_active(tty) || display.pid!=current->pid) return -E_ACCES;
     switch (op) {
+    case SF_DISPLAY_MODE: {
+        SfDisplayInfo m;
+        if (shown!=screens+tty) return -E_BUSY;
+        if (!copyin(&m,arg,sizeof(m))) return -E_FAULT;
+        if (m.width<800 || m.width>SF_MAX_WIDTH || m.width%8 || m.height<600 || m.height>SF_MAX_HEIGHT)
+            return -E_INVAL;
+        if (width==m.width && height==m.height) return 0;
+        unsigned blocks=dispi_read(10); /* VBE_DISPI_INDEX_VIDEO_MEMORY_64K */
+        if (!blocks || m.width*m.height*4>blocks*65536u) return -E_OPNOTSUPP;
+        if (!mode(m.width,m.height)) { mode(display.mode.width,display.mode.height); return -E_OPNOTSUPP; }
+        display.mode=m;
+        return 0;
+    }
     case SF_DISPLAY_FLIP:
         if (shown!=screens+tty) return 0;
-        if (!vm_check(current->vm,arg,SF_WIDTH*SF_HEIGHT*4,0)) return -E_FAULT;
-        for (unsigned i=0;i<SF_WIDTH*SF_HEIGHT;i++) pixels[i]=((u32 *)arg)[i];
+        if (width!=display.mode.width || height!=display.mode.height) return -E_IO;
+        if (!vm_check(current->vm,arg,width*height*4,0)) return -E_FAULT;
+        for (unsigned i=0;i<width*height;i++) pixels[i]=((u32 *)arg)[i];
         return 0;
     case SF_DISPLAY_INPUT:
         if (!display.used) return 0;
@@ -222,8 +272,8 @@ int display_ioctl(unsigned tty,unsigned op,u64 arg) {
             Window *w=display.windows[i]; if (!w || event.id!=w->serial) continue;
             if (event.msg==5) { /* WM_SIZE carries the requested client dimensions. */
                 unsigned width=event.param&65535,height=event.param>>16;
-                if (width<160 || width>SF_WIDTH || height<120-SF_TITLE_HEIGHT ||
-                    height>SF_HEIGHT-SF_TITLE_HEIGHT) return -E_INVAL;
+                if (width<160 || width>SF_MAX_WIDTH || height<120-SF_TITLE_HEIGHT ||
+                    height>SF_MAX_HEIGHT-SF_TITLE_HEIGHT) return -E_INVAL;
             }
             if (event.msg==0x200 && w->queued) {
                 SfMessage *last=&w->messages[(w->first+w->queued-1)%COUNT(w->messages)];

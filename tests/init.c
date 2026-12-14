@@ -41,7 +41,7 @@ static void files(void) {
     CHECK(chain >= 3 && pread(chain,tail,8,512) == 8 && !strcmp(tail,"cluster5"));
     CHECK(close(chain) == 0);
     SAY("[pass] FAT32 fragmented cluster chain");
-    expect("/proc/self/comm","/init");
+    expect("/proc/self/comm","init\n");
     expect("/sys/kernel/arch","x86_64\n");
     int fd = open("/dev/zero",O_RDONLY);
     int word = 99;

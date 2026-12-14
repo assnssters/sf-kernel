@@ -3,6 +3,31 @@
 static Node *nodes;
 #define NODE_COUNT 2048
 static unsigned count;
+static unsigned occupied;
+/* Store slot+1 so the zero-initialized table is empty. The mount is checked
+ * at lookup, since a tmpfs can shadow an existing name in another mount. */
+static u16 heads[NODE_COUNT],links[NODE_COUNT];
+static unsigned bucket(const char *path) {
+    unsigned h=5381;
+    while (*path) {
+        unsigned c=(u8)*path++;
+        h=h*33+(c>='A' && c<='Z'?c+32:c);
+    }
+    return h%NODE_COUNT;
+}
+static void index_node(Node *n) {
+    unsigned i=n-nodes,b=bucket(n->path);
+    links[i]=heads[b]; heads[b]=i+1;
+}
+void vfs_name(Node *n,const char *path) {
+    unsigned i=n-nodes;
+    u16 *link=heads+bucket(n->path);
+    while (*link && *link!=i+1) link=links+*link-1;
+    CHECK(*link);
+    *link=links[i];
+    CHECK(strcopy(n->path,PATH_MAX,path));
+    if (*path) index_node(n);
+}
 static struct Record { Node *node; int pid; u16 type; } records[128];
 static Node *add(const char *,enum NodeKind,const void *,size_t);
 static Node *ca_bundle;
@@ -39,7 +64,7 @@ static unsigned tmp_mount(const char *path) {
     return id;
 }
 static void unlink_tmp(Node *n) {
-    n->path[0]=0;
+    vfs_name(n,"");
     if (!n->opened) { kfree((void *)n->data); n->data=NULL; }
 }
 int vfs_mount(const char *path,const char *type) {
@@ -65,31 +90,75 @@ int vfs_unmount(const char *path) {
     for (unsigned i=0;i<COUNT(mounts);i++) if (mounts[i] && below(mounts[i]->path,path)) return -E_BUSY;
     for (unsigned i=0;i<count;i++) if (nodes[i].tmpfs==id && nodes[i].opened) return -E_BUSY;
     mounts[id-1]=NULL;
-    for (unsigned i=0;i<count;i++) if (nodes[i].tmpfs==id) unlink_tmp(nodes+i);
+    for (unsigned i=0;i<count;i++) if (nodes[i].tmpfs==id && nodes[i].path[0]) unlink_tmp(nodes+i);
     return 0;
 }
-static int mount_list(char *buf) {
-    const char *list="rootfs / rootfs ro 0 0\n"
+u32 fs_device(const Node *node) {
+    if (node->disk) return 252<<8;
+    if (node->tmpfs) return 16+node->tmpfs;
+    const char *p=node->path;
+    if (equal(p,"/proc") || below(p,"/proc")) return 5;
+    if (equal(p,"/sys") || below(p,"/sys")) return 6;
+    if (equal(p,"/dev/pts") || below(p,"/dev/pts")) return 8;
+    if (equal(p,"/dev") || below(p,"/dev")) return 7;
+    if (!external_root && (equal(p,"/disk") || below(p,"/disk"))) return 0x301;
+    if (!external_root && (equal(p,"/fat") || below(p,"/fat"))) return 0x302;
+    return 1;
+}
+int mount_list(char *buf,bool info) {
+    struct Mount { const char *path,*source,*type,*flags; unsigned dev; } list[16];
+    unsigned count=0;
+    if (!external_root) list[count++]=(struct Mount){"/","rootfs","rootfs","ro",1};
+    if (volume_ready) list[count++]=(struct Mount){external_root?"/":"/vol","/dev/vda","ext4","rw",252<<8};
 #ifndef __aarch64__
-        "/dev/hda1 /disk ext2 ro 0 0\n/dev/hda2 /fat vfat ro 0 0\n"
-#endif
-        "proc /proc proc rw 0 0\nsysfs /sys sysfs ro 0 0\ndevtmpfs /dev devtmpfs rw 0 0\n";
-    if (external_root) list="proc /proc proc rw 0 0\nsysfs /sys sysfs ro 0 0\ndevtmpfs /dev devtmpfs rw 0 0\n";
-    size_t n=strlen(list); memcpy(buf,list,n);
-    const char devpts[]="devpts /dev/pts devpts rw 0 0\n";
-    memcpy(buf+n,devpts,sizeof(devpts)-1); n+=sizeof(devpts)-1;
-    if (volume_ready) {
-        const char *ext=external_root?"/dev/vda / ext4 rw 0 0\n":"/dev/vda /vol ext4 rw 0 0\n";
-        memcpy(buf+n,ext,strlen(ext)); n+=strlen(ext);
+    if (!external_root) {
+        list[count++]=(struct Mount){"/disk","/dev/hda1","ext2","ro",0x301};
+        list[count++]=(struct Mount){"/fat","/dev/hda2","vfat","ro",0x302};
     }
-    for (unsigned i=0;i<COUNT(mounts);i++) if (mounts[i]) {
-        memcpy(buf+n,"tmpfs ",6); n+=6;
-        size_t len=strlen(mounts[i]->path); memcpy(buf+n,mounts[i]->path,len); n+=len;
-        memcpy(buf+n," tmpfs rw 0 0\n",14); n+=14;
+#endif
+    list[count++]=(struct Mount){"/proc","proc","proc","rw",5};
+    list[count++]=(struct Mount){"/sys","sysfs","sysfs","ro",6};
+    list[count++]=(struct Mount){"/dev","devtmpfs","devtmpfs","rw",7};
+    list[count++]=(struct Mount){"/dev/pts","devpts","devpts","rw",8};
+    for (unsigned i=0;i<COUNT(mounts);i++) if (mounts[i])
+        list[count++]=(struct Mount){mounts[i]->path,"tmpfs","tmpfs","rw",17+i};
+    size_t n=0;
+    for (unsigned i=0;i<count;i++) {
+        struct Mount *m=list+i;
+        char path[4*PATH_MAX]; size_t pos=0;
+        for (const char *p=m->path;*p;p++) {
+            if (*p==' ' || *p=='\t' || *p=='\n' || *p=='\\') pos+=kformat(path+pos,sizeof(path)-pos,"\\%03o",*p);
+            else path[pos++]=*p;
+        }
+        path[pos]=0;
+        unsigned parent=0;
+        for (unsigned j=1;j<i;j++) if (below(m->path,list[j].path) && strlen(list[j].path)>strlen(list[parent].path)) parent=j;
+        if (info) n+=kformat(buf+n,1024,"%u %u %u:%u / %s %s - %s %s %s\n",i+1,i?parent+1:0,
+                           m->dev>>8,m->dev&255,path,m->flags,m->type,m->source,m->flags);
+        else n+=kformat(buf+n,1024,"%s %s %s %s 0 0\n",m->source,path,m->type,m->flags);
     }
     return n;
 }
 
+/* A syscall may borrow several Node pointers (e.g. both ends of a rename).
+ * Recycle cold ext entries only between calls. Open descriptions, including
+ * mapped files, pin the inode. Boot overlays and tmpfs have no backing copy. */
+void vfs_reclaim(void) {
+    if (occupied < NODE_COUNT*3/4) return;
+    occupied=0;
+    for (unsigned i=0;i<count;i++) {
+        Node *n=nodes+i;
+        if (!n->path[0] && !n->opened) continue;
+        if (i && (n->disk || n->transient) && !n->opened && !n->recent) {
+            vfs_name(n,"");
+            kfree((void *)n->data);
+            *n=(Node){0};
+            continue;
+        }
+        n->recent=false;
+        occupied++;
+    }
+}
 static Node *add(const char *path, enum NodeKind kind, const void *data, size_t size) {
     unsigned slot=0;
     while (slot<count && (nodes[slot].path[0] || nodes[slot].opened)) slot++;
@@ -103,6 +172,14 @@ static Node *add(const char *path, enum NodeKind kind, const void *data, size_t 
     node->mode = kind == DIRECTORY ? 0040555 : kind == REGULAR || kind == PROC || kind == FREE_PAGES ? 0100555 :
                  kind == TMPFILE ? 0100666 : 0020666;
     if (slot==count) count++;
+    index_node(node);
+    occupied++;
+    return node;
+}
+Node *vfs_pseudo(const char *path,enum NodeKind kind,const void *data,size_t size) {
+    Node *node=add(path,kind,data,size);
+    if (!node) return NULL;
+    node->mode=kind==DIRECTORY?0040555:kind==SYMLINK?0120777:0100444;
     return node;
 }
 static u32 parse_hex(const u8 *p) {
@@ -185,52 +262,35 @@ void vfs_init(void) {
         ca_bundle=bundle;
         logstr("[tls] public CA fallback available\n");
     }
-    const char *dirs[] = {"/dev", "/proc", "/proc/self", "/sys", "/sys/kernel", "/tmp", "/disk", "/fat", "/mnt"};
+    const char *dirs[] = {"/dev", "/proc", "/sys", "/sys/kernel", "/tmp", "/disk", "/fat", "/mnt"};
     for (size_t i = 0; i < COUNT(dirs); i++) add(dirs[i], DIRECTORY, NULL, 0);
     mounts[0]=lookup("/tmp",false);
     mounts[0]->tmpfs=1; mounts[0]->mode=0041777;
     if (!external_root) vfs_mount("/root/AppData/Local/Temp","tmpfs");
     add("/dev/pts",DIRECTORY,NULL,0);
-    add("/dev/ptmx",PTMX,NULL,0);
-    add("/dev/console", CONSOLE, NULL, 0);
-    add("/dev/tty",CONSOLE,NULL,0);
-    add("/dev/ttyS0",CONSOLE,NULL,0);
+    add("/dev/ptmx",PTMX,NULL,0)->rdev=0x502;
+    add("/dev/console", CONSOLE, NULL, 0)->rdev=0x501;
+    add("/dev/tty",CONSOLE,NULL,0)->rdev=0x500;
+    add("/dev/ttyS0",CONSOLE,NULL,0)->rdev=0x440;
     for (unsigned i=0;i<TTY_COUNT;i++) {
         char name[]="/dev/tty1"; name[8]+=i;
-        add(name,CONSOLE,NULL,0);
+        add(name,CONSOLE,NULL,0)->rdev=0x401+i;
     }
-    add("/dev/urandom",RANDOM,NULL,0);
-    add("/dev/random",RANDOM,NULL,0);
-    add("/proc/self/exe",SYMLINK,NULL,0)->mode=0120777;
-    add("/proc/self/cwd",SYMLINK,NULL,0)->mode=0120777;
-    add("/proc/self/cmdline",CMDLINE,NULL,0);
-    add("/proc/self/maps",MAPS,NULL,0);
-    add("/proc/self/mounts",MOUNTS,NULL,0);
-    add("/proc/self/fd",DIRECTORY,NULL,0);
-    add("/proc/self/net",DIRECTORY,NULL,0);
-    add("/proc/net",SYMLINK,"self/net",8)->mode=0120777;
-    add("/proc/self/net/dev",NETDEV,NULL,0)->mode=0100444;
-    add("/proc/self/net/route",ROUTES,NULL,0)->mode=0100444;
-    static const char cpu[]="processor\t: 0\nmodel name\t: SF " ARCH_NAME "\n";
-    add("/proc/cpuinfo",REGULAR,cpu,sizeof(cpu)-1);
-    add("/proc/meminfo",MEMINFO,NULL,0);
-    add("/proc/mounts",MOUNTS,NULL,0);
-    add("/proc/tasks",PROCS,NULL,0);
-    add("/dev/null", NULLDEV, NULL, 0);
-    add("/dev/zero", ZERO, NULL, 0);
-    add("/proc/self/comm", PROC, NULL, 0);
-    static const char version[] = "Linux version 6.1.0-sf " ARCH_NAME "\n";
-    static const char arch[] = ARCH_NAME "\n";
-    add("/proc/version", REGULAR, version, sizeof(version) - 1);
-    add("/sys/kernel/arch", REGULAR, arch, sizeof(arch) - 1);
-    add("/sys/kernel/free_pages", FREE_PAGES, NULL, 0);
+    add("/dev/urandom",RANDOM,NULL,0)->rdev=0x109;
+    add("/dev/random",RANDOM,NULL,0)->rdev=0x108;
+    add("/dev/null",NULLDEV,NULL,0)->rdev=0x103;
+    add("/dev/zero",ZERO,NULL,0)->rdev=0x105;
+    add("/dev/full",FULLDEV,NULL,0)->rdev=0x107;
+    add("/dev/shm",DIRECTORY,NULL,0);
+    vfs_mount("/dev/shm","tmpfs");
+    proc_init();
     logstr("[vfs] dev, proc, sys, tmp mounted\n");
 }
 Node *devpts_add(unsigned index) {
     char name[24]="/dev/pts/";
     digits(name+9,index,10,0);
     Node *n=add(name,PTS,NULL,0);
-    if (n) { n->ino=index; n->mode=0020620; }
+    if (n) { n->ino=index; n->mode=0020620; n->rdev=(136<<8)|index; }
     return n;
 }
 void invalidate_inode(u32 ino) {
@@ -265,7 +325,7 @@ void unlink_disk(Node *node) {
         for (unsigned i=0;i<COUNT(records);i++) if (records[i].node==old) records[i].node=node;
         kfree((void *)old->data); *old=(Node){0};
     }
-    node->path[0]=0;
+    vfs_name(node,"");
     if (node->kind==DIRECTORY) node->links=0;
     else if (node->links) node->links--;
     if (node->links) invalidate_inode(node->ino);
@@ -274,18 +334,16 @@ void unlink_disk(Node *node) {
 Node *lookup(const char *path, bool fold) {
     if (!*path) return NULL;
     unsigned mount=tmp_mount(path);
-    if (!mount && starts(path,"/proc/self/fd/")) {
-        const char *p=path+14; int fd=0;
-        if (!*p) return NULL;
-        while (*p) { if (*p<'0' || *p>'9') return NULL; fd=10*fd+*p++-'0'; if (fd>=MAX_FD) return NULL; }
-        if (!current || !current->files->slot[fd]) return NULL;
-        for (unsigned i=0;i<count;i++) if (equal(nodes[i].path,path)) return nodes+i;
-        Node *n=add(path,SYMLINK,NULL,0); if (n) n->mode=0120700;
-        return n;
+    bool proc=!mount && starts(path,"/proc/") && path[6]>='0' && path[6]<='9';
+    for (unsigned id=heads[bucket(path)];id;id=links[id-1]) {
+        unsigned i=id-1;
+        if (nodes[i].tmpfs==mount && (fold ? iequal(nodes[i].path, path) : equal(nodes[i].path, path))) {
+            nodes[i].recent=true;
+            return proc?proc_lookup(path,nodes+i):&nodes[i];
+        }
     }
-    for (unsigned i = 0; i < count; i++)
-        if (nodes[i].tmpfs==mount && (fold ? iequal(nodes[i].path, path) : equal(nodes[i].path, path))) return &nodes[i];
     if (mount) return NULL;
+    if (proc) return proc_lookup(path,NULL);
     if (ca_bundle && (equal(path,"/etc/ssl/certs/ca-certificates.crt") || equal(path,"/etc/ssl/cert.pem"))) {
         Node check={0};
         strcopy(check.path,PATH_MAX,path);
@@ -295,7 +353,7 @@ Node *lookup(const char *path, bool fold) {
         Node temp={0};
         if (!strcopy(temp.path,PATH_MAX,path) || !volume_stat(&temp)) return NULL;
         Node *n=add(path,temp.kind,NULL,0);
-        if (n) *n=temp;
+        if (n) { temp.recent=true; *n=temp; }
         return n;
     }
 #ifndef __aarch64__
@@ -313,19 +371,10 @@ Node *lookup(const char *path, bool fold) {
     return NULL;
 }
 int link_target(const char *name,char *out) {
-    if (starts(name,"/proc/self/fd/")) {
-        if (!lookup(name,false)) return -E_NOENT;
-        unsigned fd=0; for (const char *p=name+14;*p;p++) fd=fd*10+*p-'0';
-        Object *o=object(fd,FILE_OBJ);
-        strcopy(out,PATH_MAX,o?o->node->path:"pipe:[0]"); return strlen(out);
-    }
-    if (equal(name,"/proc/self/exe") || equal(name,"/proc/self/cwd")) {
-        strcopy(out,PATH_MAX,equal(name,"/proc/self/exe")?current->name:current->cwd);
-        return strlen(out);
-    }
     Node *n=lookup(name,false);
     if (!n) return -E_NOENT;
     if (n->kind!=SYMLINK) return -E_INVAL;
+    if (n->transient || equal(name,"/proc/self") || equal(name,"/proc/thread-self")) return proc_link(n,out);
     if (n->disk) return volume_link(name,out);
     if (n->size>=PATH_MAX) return -36;
     memcpy(out,n->data,n->size); out[n->size]=0;
@@ -361,6 +410,7 @@ int resolve_path(const char *base,const char *src,char *path,bool follow) {
             strcopy(pending,PATH_MAX,target); p=pending;
             path[*p=='/'?1:old]=0;
         } else if (n && *p && n->kind!=DIRECTORY) return -E_NOTDIR;
+        else if (n && *p && !node_access(n,1)) return -E_ACCES;
         else if (!n && *p && (tmp_mount(path) || disk_path(path))) return -E_NOENT;
     }
     return 0;
@@ -384,8 +434,8 @@ static int rename_children(const char *src,const char *dst,unsigned mount,bool a
         if (child->tmpfs!=mount || (!mount && !child->disk)) return -E_BUSY;
         if (to+strlen(child->path+from)>=PATH_MAX) return -36;
         if (apply) {
-            char suffix[PATH_MAX]; strcopy(suffix,PATH_MAX,child->path+from);
-            memcpy(child->path,dst,to); strcopy(child->path+to,PATH_MAX-to,suffix);
+            char path[PATH_MAX]; memcpy(path,dst,to); strcopy(path+to,PATH_MAX-to,child->path+from);
+            vfs_name(child,path);
         }
     }
     return 0;
@@ -398,7 +448,7 @@ static int tmp_rename(Node *n,Node *old,const char *dst) {
         if (old->kind==DIRECTORY && vfs_child(old,0)) return -E_NOTEMPTY;
     }
     if (old) unlink_tmp(old);
-    strcopy(n->path,PATH_MAX,dst); return 0;
+    vfs_name(n,dst); return 0;
 }
 static int reserve_memory(Node *n,u64 end) {
     if (end>(n->disk?SECTION_LIMIT:TMP_MAX)) return -E_FBIG;
@@ -413,6 +463,10 @@ static int reserve_memory(Node *n,u64 end) {
     return 0;
 }
 int vfs_setattr(Node *n,enum Attribute attr,u64 a,u64 b) {
+    if (current && current->cred.uid[1]) {
+        if (attr==TRUNCATE) { if (!node_access(n,2)) return -E_ACCES; }
+        else if (n->uid!=current->cred.uid[1] || (attr==CHOWN && (a!=n->uid || b!=n->gid))) return -E_PERM;
+    }
     if (n->disk && (!permitted(DISK_WRITE) || service_database(n->path,false))) return -E_ACCES;
     if (!n->disk && !n->tmpfs) return -E_ROFS;
     if (attr==TRUNCATE) {
@@ -438,20 +492,33 @@ int vfs_setattr(Node *n,enum Attribute attr,u64 a,u64 b) {
     if (attr==TRUNCATE && a>old) section_update(n,old,NULL,a-old);
     return 0;
 }
+static bool can_modify(const char *path) {
+    char parent[PATH_MAX];
+    if (!strcopy(parent,sizeof(parent),path)) return false;
+    size_t len=strlen(parent);
+    while (len>1 && parent[--len]!='/') {}
+    parent[len?len:1]=0;
+    Node *dir=lookup(parent,false);
+    if (!dir || !node_access(dir,3)) return false;
+    if (!(dir->mode&01000) || dir->uid==current->cred.uid[1]) return true;
+    Node *n=lookup(path,false);
+    return !n || n->uid==current->cred.uid[1];
+}
 int vfs_change(enum Mutation op,const char *path,const char *dst,u64 mode) {
+    if (current && current->cred.uid[1] && (!can_modify(path) || (dst && op!=SYM && !can_modify(dst)))) return -E_ACCES;
     if (service_database(path,op==RENAME || op==RMDIR) ||
         (dst && op!=SYM && service_database(dst,op==RENAME))) return -E_ACCES;
     unsigned id=tmp_mount(path);
     if (dst && op!=SYM && tmp_mount(dst)!=id) return -E_XDEV;
     Node *n=id || op==REMOVE_FILE || op==RENAME?lookup(path,false):NULL;
-    if (op==REMOVE_FILE && section_busy(n,0)) return -E_BUSY;
+    if (op==REMOVE_FILE && section_delete_busy(n)) return -E_BUSY;
     if (op==RENAME) {
         if (!id && !permitted(DISK_WRITE)) return -E_ACCES;
         if (!n) return -E_NOENT;
         if (id && (n==mounts[id-1] || equal(dst,mounts[id-1]->path))) return -E_BUSY;
         Node *old=lookup(dst,false);
         if (old && same_file(n,old)) return 0;
-        if (section_busy(old,0)) return -E_BUSY;
+        if (section_delete_busy(old)) return -E_BUSY;
         if (below(dst,path)) return -E_INVAL;
         bool dir=n->kind==DIRECTORY;
         int rc=dir?rename_children(path,dst,id,false):0;
@@ -472,6 +539,7 @@ int vfs_change(enum Mutation op,const char *path,const char *dst,u64 mode) {
         n=add(path,kind,data,size);
         if (!n) { kfree(data); return -E_NOMEM; }
         n->tmpfs=id;
+        n->uid=current->cred.uid[1]; n->gid=current->cred.gid[1];
         n->mode=op==SYM?0120777:(op==MKDIR?0040000:0100000)|(mode&07777);
         return 0;
     }
@@ -484,17 +552,9 @@ int vfs_change(enum Mutation op,const char *path,const char *dst,u64 mode) {
     return -E_OPNOTSUPP;
 }
 Node *vfs_child(const Node *dir, unsigned index) {
-    if (equal(dir->path,"/proc/self/fd")) {
-        for (unsigned fd=0;fd<MAX_FD;fd++) if (current->files->slot[fd] && index--==0) {
-            char name[32]="/proc/self/fd/"; unsigned i=14;
-            if (fd>=10) name[i++]='0'+fd/10;
-            name[i]='0'+fd%10; return lookup(name,false);
-        }
-        return NULL;
-    }
     size_t n = strlen(dir->path);
     for (unsigned i = 1; i < count; ++i) {
-        if (dir->disk && nodes[i].disk) continue;
+        if (nodes[i].transient || (dir->disk && nodes[i].disk)) continue;
         const char *p = nodes[i].path;
         if (!starts(p, dir->path)) continue;
         p += n;
@@ -509,8 +569,16 @@ Node *vfs_child(const Node *dir, unsigned index) {
  * between Linux getdents and Windows FindNextFile. */
 int vfs_item(const Node *dir,u64 *off,char *name,u64 *inode,u8 *kind) {
     if (!*dir->path) return 0;
+    if (dir->transient) return proc_item(dir,off,name,inode,kind);
     const u64 overlay=1ull<<60;
-    bool merged=dir->disk && (equal(dir->path,"/Windows/Apps") || equal(dir->path,"/Windows/System32"));
+    if (equal(dir->path,"/proc") && *off<overlay) {
+        int rc=proc_pid_item(off,name,inode,kind);
+        if (rc) return rc;
+        *off=overlay;
+    }
+    bool merged=dir->disk && (equal(dir->path,"/run") || equal(dir->path,"/run/udev") ||
+                              equal(dir->path,"/run/udev/data") || equal(dir->path,"/Windows/Apps") || equal(dir->path,"/Windows/System32") ||
+                              equal(dir->path,"/Windows/SysWOW64"));
     while (dir->disk && *off<overlay) {
         unsigned ino,type;
         int rc=volume_item(dir->path,off,name,&ino,&type);
@@ -748,6 +816,7 @@ int open_file(const char *path, unsigned flags, bool fold) {
         node=lookup(path,false);
     }
     if (!node) return -E_NOENT;
+    if (!(flags&0x200000) && !node_access(node,((flags&3)!=1?4:0)|((flags&(3|512))?2:0))) return -E_ACCES;
     if (node->disk && (flags&(3|512)) && (!permitted(DISK_WRITE) || service_database(node->path,false))) return -E_ACCES;
     if ((flags & 65536) && node->kind != DIRECTORY) return -E_NOTDIR;
     if ((flags & 3) && node->kind==DIRECTORY) return -E_ISDIR;
@@ -849,24 +918,32 @@ i64 file_read(int fd, u64 dst, size_t n, u64 *offset) {
     if (is_tty(node)) return offset?-E_SPIPE:tty_read(o,dst,n);
     if (node->kind==RANDOM) return random_bytes(dst,n);
     if (node->kind == DIRECTORY) return -E_ISDIR;
-    if (node->kind == ZERO) {
+    if (node->kind==BLOCKDEV) return block_read(node,dst,n,offset?offset:&o->pos);
+#ifndef __aarch64__
+    if (node->kind==FRAMEBUFFER) return framebuffer_read(dst,n,offset?offset:&o->pos);
+#endif
+    if (node->kind == ZERO || node->kind==FULLDEV) {
         if (!vm_check(current->vm, dst, n, RW)) return -E_FAULT;
         memset((void *)dst, 0, n);
         return n;
     }
     if (node->disk && !node_load(node)) return -E_IO;
-    const u8 *data = node->kind == PROC ? (const u8 *)current->comm : node->data;
-    size_t size = node->kind == PROC ? strlen(current->comm) : node->size;
+    const u8 *data = node->data;
+    size_t size = node->size;
     char generated[MAX_TASK*(PATH_MAX+16)];
-    if (node->kind==CMDLINE) { data=(u8 *)current->cmdline; size=current->cmdlen; }
-    if (node->kind==MAPS || node->kind==MEMINFO) {
-        size=memory_info(generated,sizeof(generated),node->kind==MAPS); data=(u8 *)generated;
+    if (node->kind==PROC || node->kind==SYSINFO) {
+        int rc=node->kind==PROC?proc_read(node,generated,sizeof(generated)):sysfs_read(node,generated,sizeof(generated));
+        if (rc<0) return rc;
+        size=rc; data=(u8 *)generated;
+    }
+    if (node->kind==MEMINFO) {
+        size=memory_info(generated,sizeof(generated),NULL); data=(u8 *)generated;
     }
     if (node->kind==NETDEV || node->kind==ROUTES) {
         size=net_proc(generated,sizeof(generated),node->kind==ROUTES); data=(u8 *)generated;
     }
     if (node->kind==PROCS || node->kind==MOUNTS) {
-        size=node->kind==PROCS ? process_list(generated,sizeof(generated)) : mount_list(generated);
+        size=node->kind==PROCS ? process_list(generated,sizeof(generated)) : mount_list(generated,false);
         data=(u8 *)generated;
     }
     u8 digits[24];
@@ -976,6 +1053,7 @@ i64 file_write(int fd, u64 src, size_t n, u64 *offset) {
         if (done>0) *pos+=done;
         return done;
     } else if (is_tty(node)) return offset?-E_SPIPE:tty_write(o,(const char *)src,n);
+    else if (node->kind==FULLDEV) return n?-28:0;
     else if (node->kind != NULLDEV && node->kind != ZERO) return -E_ROFS;
     return n;
 }

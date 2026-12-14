@@ -31,5 +31,6 @@ void kernel_main(void) {
     vfs_init();
     policy_init();
     net_init();
+    sysfs_init();
     run_init();
 }

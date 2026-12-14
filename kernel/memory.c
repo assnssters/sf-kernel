@@ -76,15 +76,16 @@ static void list_ranges(struct Range *r,u64 page,unsigned level,u64 va) {
         r->end=start+PAGE;
     }
 }
-size_t memory_info(char *buf,size_t size,bool maps) {
-    if (maps) {
+size_t memory_info(char *buf,size_t size,Vm *vm) {
+    if (vm) {
         struct Range r={.out=buf,.limit=buf+size};
-        list_ranges(&r,current->vm->root,4,0); emit_range(&r);
+        list_ranges(&r,vm->root,4,0); emit_range(&r);
         return r.out-buf;
     }
-    memcpy(buf,"MemTotal: ",10); char *p=digits(buf+10,total_pages*4,10,1);
-    memcpy(p," kB\nMemFree: ",13); p=digits(p+13,pages*4,10,1);
-    memcpy(p," kB\n",4); return p+4-buf;
+    return kformat(buf,size,"MemTotal: %12zu kB\nMemFree: %13zu kB\nMemAvailable: %8zu kB\n"
+                   "Buffers: 0 kB\nCached: 0 kB\nSwapCached: 0 kB\nSwapTotal: 0 kB\nSwapFree: 0 kB\n"
+                   "Dirty: 0 kB\nWriteback: 0 kB\nHugePages_Total: 0\nHugePages_Free: 0\n",
+                   total_pages*4,pages*4,pages*4);
 }
 static u64 allocate(size_t count) {
     lock(&pmm);
@@ -233,7 +234,7 @@ Vm *vm_create(void) {
         return NULL;
     }
     vm->root = root;
-    vm->created = ticks;
+    vm->created = uptime_ticks();
     vm->refs = 1;
     vm->next = 0x2000000000ull;
     vm->thread_top = STACK_TOP - 2 * STACK_SIZE;
@@ -453,5 +454,7 @@ Vm *vm_copy(Vm *src) {
     dst->next = src->next;
     dst->thread_top = src->thread_top;
     if (!copy_table(dst, src->root, 4, 0)) { vm_release(dst); return NULL; }
+    memcpy(dst->regions,src->regions,sizeof(dst->regions));
+    for (unsigned i=0;i<COUNT(dst->regions);i++) if (dst->regions[i].section) dst->regions[i].section->refs++;
     return dst;
 }

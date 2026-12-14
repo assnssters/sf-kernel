@@ -25,7 +25,9 @@ Winsock can restart a TCP listener while connections from its previous run are i
 
 ## Inspect the guest network
 
-In Alpine, run `busybox ifconfig -a` and `busybox route -n`. The [Linux interface queries](../kernel/ifconfig.c) expose `lo` (index 1) and the active `sf0` (index 2). Socket ioctls support `SIOCGIFCONF`, name and index conversion, flags, IPv4 address, netmask, broadcast address, MTU and MAC. `/proc/net/dev` reports packet and byte counts. `/proc/net/route` lists the connected subnet and default gateway after DHCP. An offline boot has only `lo` and no Ethernet routes. Interface queries are read-only. Routing netlink is unsupported.
+In Alpine, run `busybox ifconfig -a` and `busybox route -n`. The [Linux interface queries](../kernel/ifconfig.c) expose `lo` (index 1) and the active `sf0` (index 2). Socket ioctls support `SIOCGIFCONF`, name and index conversion, flags, IPv4 address, netmask, broadcast address, MTU and MAC. `/proc/net/dev` reports packet and byte counts. `/proc/net/route` lists the connected subnet and default gateway after DHCP. An offline boot has only `lo` and no Ethernet routes.
+
+The read-only [NETLINK_ROUTE implementation](../kernel/rtnetlink.c) handles link, address and IPv4 route queries from BusyBox, iproute2 and `getifaddrs()`. In SFOS, try `ip a` and `ip route`. Installing `iproute2` puts the distribution's `ip` ahead of the `/.sfbin` fallback in `PATH`. View device attributes under `/sys/class/net/sf0`.
 
 On Windows, `GetAdaptersAddresses` and `GetIfTable2` share the Ethernet index, description, MAC, MTU and link rate. E1000 reports 1 Gbit/s and RTL8139 reports 100 Mbit/s. Legacy VirtIO has no negotiated speed and uses the NDIS unknown-rate value. `GetIfTable2` includes the connection state, byte counts, unicast and non-unicast packet counts and discards. The Windows tables currently report only the physical adapter.
 

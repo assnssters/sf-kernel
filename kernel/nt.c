@@ -362,6 +362,12 @@ static u32 file_info(u64 *a,bool set) {
 }
 static u32 path_service(u64 *a) {
     char path[PATH_MAX],buf[PATH_MAX],dst[PATH_MAX];
+    if (a[0]==SF_SEARCH) {
+        char search[ARG_SIZE]="C:\\Apps";
+        if (!userstr(buf,sizeof(buf),a[1]) || (a[3] && !userstr(search,sizeof(search),a[3]))) return INVALID_PARAMETER;
+        if (win_search(buf,search,path) || !dos_path(path,dst)) return NOT_FOUND;
+        return copyout(a[2],dst,strlen(dst)+1)?SUCCESS:FAULT;
+    }
     if (a[0]==SF_CWD) strcopy(path,PATH_MAX,current->cwd);
     else if (a[0]==SF_FULL) {
         if (!userstr(buf,sizeof(buf),a[1]) || win_full_path(buf,path)) return INVALID_PARAMETER;
@@ -385,7 +391,14 @@ static u32 path_service(u64 *a) {
         return copyout(a[2],buf,strlen(buf)+1)?SUCCESS:FAULT;
     case SF_CHDIR:
         if (node->kind!=DIRECTORY) return NOT_FOUND;
+        if (!node_access(node,1)) return DENIED;
         strcopy(current->cwd,PATH_MAX,path); return SUCCESS;
+    case SF_BINARY: {
+        if (!node_access(node,4)) return DENIED;
+        int type=pe_binary_type(node);
+        if (type<0) return 0xc000007b;
+        return copyout(a[2],&type,4)?SUCCESS:FAULT;
+    }
     case SF_INFO: {
         SfInfo info=describe(node);
         return copyout(a[2],&info,sizeof(info))?SUCCESS:FAULT;
@@ -635,6 +648,7 @@ static u32 virtual_memory(u64 *a, bool allocate) {
         if (i == COUNT(vm->regions)) return NO_MEMORY;
         bool automatic=!addr;
         if (automatic) addr=next_address(vm,size);
+        if (vm->pe32 && (addr>=0x80000000 || size>0x80000000-addr)) return NO_MEMORY;
         if (!vm_map(vm,addr,size,vm_permissions(a[5]))) return NO_MEMORY;
         vm->regions[i]=(VmRegion){.base=addr,.size=size,.protection=a[5]};
         if (automatic) vm->next=addr+ROUND(size,65536ull);
@@ -733,6 +747,7 @@ static u32 spawn(u64 *a) {
         if (!userstr(buf,sizeof(buf),req.cwd) || win_path(buf,cwd)) return NOT_FOUND;
         Node *dir=lookup(cwd,false);
         if (!dir || dir->kind!=DIRECTORY) return NOT_FOUND;
+        if (!node_access(dir,1)) return DENIED;
     } else strcopy(cwd,sizeof(cwd),current->cwd);
     if (req.flags&~(SF_SPAWN_SUSPENDED|SF_SPAWN_DETACHED|SF_SPAWN_EXPLICIT_STDIO)) return INVALID_PARAMETER;
     NtSpawn opts={.stdio={-1,-1,-1},.suspended=req.flags&SF_SPAWN_SUSPENDED,
@@ -752,7 +767,7 @@ static u32 spawn(u64 *a) {
     kfree(args);
     if (id<0) {
         close_fd(proc); close_fd(thread);
-        return id==-E_NOENT?NOT_FOUND:id==-E_NOMEM?NO_MEMORY:DENIED;
+        return id==-E_NOENT?NOT_FOUND:id==-E_NOMEM?NO_MEMORY:id==-E_NOEXEC?0xc000007b:DENIED;
     }
     object(proc,PROCESS_OBJ)->id=object(thread,THREAD_OBJ)->id=id;
     current->files->access[proc]=PROCESS_ALL;
@@ -1278,7 +1293,7 @@ static u32 window_service(u32 nr, u64 *a) {
     if (nr==SfWindowPixels) {
         /* Keep the old surface available until the new client area is painted. */
         if (!win->visible || !display_active(win->tty)) return UNSUPPORTED;
-        if (a[1]<160 || a[1]>SF_WIDTH || a[2]<120-SF_TITLE_HEIGHT || a[2]>SF_HEIGHT-SF_TITLE_HEIGHT ||
+        if (a[1]<160 || a[1]>SF_MAX_WIDTH || a[2]<120-SF_TITLE_HEIGHT || a[2]>SF_MAX_HEIGHT-SF_TITLE_HEIGHT ||
             a[4]>1) return INVALID_PARAMETER;
         bool resize=a[1]!=win->w || a[2]+SF_TITLE_HEIGHT!=win->h;
         if (resize && (a[1]!=win->client_w || a[2]!=win->client_h)) return INVALID_PARAMETER;
@@ -1432,7 +1447,7 @@ static u32 process_info(u64 *a) {
         size=32; break;
     case 20: info[0]=t?handle_count(t->files):0; size=4; break;
     case 24: info[0]=t?t->tty+1u:o->session; size=4; break;
-    case 26: size=8; break; /* ProcessWow64Information */
+    case 26: info[0]=vm && vm->pe32?0x7ff9f000:0; size=8; break; /* ProcessWow64Information */
     case 0x5346: /* SF DOS image path in UTF-8 */
         if (!t || !dos_path(t->name,path)) return NOT_FOUND;
         size=strlen(path)+1; out=path; break;
@@ -1475,6 +1490,20 @@ static u32 dispatch(u32 nr, u64 *a) {
     case SfEnumKey: {
         Object *key=object(slot(a[0]),KEY_OBJ);
         if (!key) return INVALID_HANDLE;
+        if (a[3]==1) {
+            for (unsigned i=1;i<key_count;i++) if (keys[i].parent==key->id && !a[1]--)
+                return copyout(a[2],keys[i].name,strlen(keys[i].name)+1)?SUCCESS:FAULT;
+            return 0x8000001a;
+        }
+        if (a[3]==2) {
+            char name[64];
+            if (!permitted(REGISTRY_WRITE)) return DENIED;
+            if (!userstr(name,sizeof(name),a[2])) return INVALID_PARAMETER;
+            for (unsigned i=0;i<value_count;i++) if (values[i].key==key->id && iequal(values[i].name,name)) {
+                values[i]=values[--value_count]; return SUCCESS;
+            }
+            return NOT_FOUND;
+        }
         for (unsigned i=0;i<value_count;i++) if (values[i].key==key->id && !a[1]--)
             return copyout(a[2],values[i].name,strlen(values[i].name)+1)?SUCCESS:FAULT;
         return 0x8000001a;
@@ -1585,7 +1614,7 @@ static u32 dispatch(u32 nr, u64 *a) {
         return copyout(a[0],&now,8) && (!a[1] || copyout(a[1],&hz,8))?SUCCESS:FAULT;
     }
     case NtQuerySystemTime: {
-        u64 now=(boot_time+11644473600ull)*10000000ull+ticks*(10000000/HZ);
+        u64 now=(boot_time+11644473600ull)*10000000ull+arch_time();
         return copyout(a[0],&now,8)?SUCCESS:FAULT;
     }
     case NtCreateFile: return create_file(a);
@@ -1611,7 +1640,7 @@ static u32 dispatch(u32 nr, u64 *a) {
         if (!o) return INVALID_HANDLE;
         if ((u32)a[1] != 0 || (u32)a[3] < 48) return INVALID_PARAMETER;
         Task *t=task_find(o->id);
-        u64 info[6] = {t && t->state!=ZOMBIE?0x103:o->flags,t?t->gs:0,t?t->pid:current->pid,o->id,1,0};
+        u64 info[6] = {t && t->state!=ZOMBIE?0x103:o->flags,t && t->vm?(t->vm->pe32?t->fs:t->gs):0,t?t->pid:current->pid,o->id,1,0};
         u32 size=sizeof(info);
         if (a[4] && !copyout(a[4],&size,4)) return FAULT;
         return copyout(a[2],info,sizeof(info)) ? SUCCESS : FAULT;
@@ -1676,6 +1705,28 @@ static i64 winsock(u64 cmd,u64 ptr) {
     if (current->state==IO_WAIT || rc<0) return rc;
     if (cmd>=44 && cmd<=47) account_io(cmd==44 || cmd==46,rc);
     return cmd==41 || cmd==43?(i64)handle(rc):rc;
+}
+/* The i386 runtime uses a fixed vector of widened slots. Only services whose
+ * pointed-to data has the same layout on both sides are accepted here. */
+void nt_call32(Frame *f) {
+    u64 a[11];
+    if (!copyin(a,(u32)f->rdx,sizeof(a))) { f->rax=FAULT; return; }
+    switch ((u32)f->rax) {
+    case SfModule:
+        f->rax=a[0]<=3?pe_module(a[0],a[1],a[2],a[3]):0;
+        return;
+    case NtReadFile: case NtWriteFile: case NtClose: case NtTerminateProcess:
+    case NtQueryPerformanceCounter: case NtQuerySystemTime: case NtDelayExecution:
+    case NtAllocateVirtualMemory: case NtFreeVirtualMemory: case NtProtectVirtualMemory:
+    case NtQueryVirtualMemory: case NtCreateFile: case NtUserMessageBox:
+    case NtCreateThreadEx: case NtQueryInformationThread: case NtTerminateThread:
+    case NtWaitForSingleObject: case NtResumeThread: case NtSuspendThread:
+    case SfPath: case SfSpawn: case SfExitCode: case NtQueryInformationProcess:
+        f->rax=dispatch(f->rax,a);
+        if (current->state!=IO_WAIT) current->io_deadline=0;
+        return;
+    default: f->rax=UNSUPPORTED;
+    }
 }
 void nt_call(Frame *f) {
     u64 a[11] = {f->r10,f->rdx,f->r8,f->r9};

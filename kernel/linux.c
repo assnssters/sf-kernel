@@ -54,9 +54,9 @@ static int stat_node(Node *node, u64 dst) {
     if (!node) return -E_NOENT;
     struct Stat st = {.dev=1, .ino=(u64)node / sizeof(Node), .nlink=!!*node->path, .mode=node->mode,
                       .size=node->size, .blksize=4096, .blocks=(node->size + 511)/512};
-    if (node->disk) { st.dev=2; st.ino=node->ino; st.nlink=node->links; }
-    if (node->kind==PTMX) st.rdev=(5<<8)|2;
-    if (node->kind==PTS) st.rdev=(136<<8)|node->ino;
+    if (node->disk) { st.ino=node->ino; st.nlink=node->links; }
+    st.dev=fs_device(node); st.rdev=node->rdev;
+    if (node->kind==BLOCKDEV) st.size=st.blocks=0;
     st.uid=node->uid; st.gid=node->gid;
     st.times[0].sec=node->atime; st.times[1].sec=st.times[2].sec=node->mtime;
     return copyout(dst, &st, sizeof(st)) ? 0 : -E_FAULT;
@@ -112,8 +112,9 @@ static int statx(int fd,u64 name,unsigned flags,u64 ptr) {
     } st={.mask=0x7ff,.blksize=4096,.links=n->disk?n->links:!!*n->path,.mode=n->mode,.uid=n->uid,.gid=n->gid,
           .ino=n->disk?n->ino:(u64)n/sizeof(*n),.size=n->size,.blocks=(n->size+511)/512,.minor=n->disk?2:1,
           .atime={n->atime,0},.ctime={n->mtime,0},.mtime={n->mtime,0}};
-    if (n->kind==PTMX) { st.rmajor=5; st.rminor=2; }
-    if (n->kind==PTS) { st.rmajor=136; st.rminor=n->ino; }
+    st.rmajor=n->rdev>>8; st.rminor=n->rdev&255;
+    st.major=fs_device(n)>>8; st.minor=fs_device(n)&255;
+    if (n->kind==BLOCKDEV) st.size=st.blocks=0;
     return copyout(ptr,&st,sizeof(st))?0:-E_FAULT;
 }
 static i64 seek(int fd, i64 offset, int whence) {
@@ -172,13 +173,50 @@ static u64 permissions(int prot) {
     return (prot & 2 ? RW : 0) | (prot & 4 ? 0 : NX);
 }
 #define MAP_LIMIT (128ull*1024*1024)
+static VmRegion *empty_region(Vm *vm) {
+    for (unsigned i=0;i<COUNT(vm->regions);i++) if (!vm->regions[i].base) return vm->regions+i;
+    return NULL;
+}
+/* Regions hold the backing file even after close(). Split a mapping when a
+ * hole is punched in the middle, keeping the right-hand file offset. */
+int linux_sync_views(Task *owner,u64 begin,u64 end,bool remove) {
+    Vm *vm=owner->vm;
+    for (unsigned i=0;i<COUNT(vm->regions);i++) {
+        VmRegion *r=vm->regions+i;
+        u64 limit=r->base+r->size;
+        if (!r->section || r->base>=end || limit<=begin) continue;
+        u64 lo=begin>r->base?begin:r->base,hi=MIN(end,limit);
+        if (r->protection&2) {
+            int rc=section_flush(owner,r->section->section,r->offset+lo-r->base,r->offset+hi-r->base);
+            if (rc) return rc;
+        }
+        if (!remove) continue;
+        if (lo==r->base && hi==limit) {
+            object_put(r->section); *r=(VmRegion){0};
+        } else if (lo==r->base) {
+            r->offset+=hi-lo; r->base=hi; r->size=limit-hi;
+        } else {
+            if (hi<limit) {
+                VmRegion *right=empty_region(vm);
+                if (!right) return -E_NOMEM;
+                *right=*r; right->section->refs++;
+                right->offset+=hi-r->base; right->base=hi; right->size=limit-hi;
+            }
+            r->size=lo-r->base;
+        }
+    }
+    return 0;
+}
+static int unmap(u64 addr,u64 len) {
+    if (addr%PAGE || !len || addr>=USER_TOP || len>USER_TOP-addr) return -E_INVAL;
+    int rc=linux_sync_views(current,addr,addr+ROUND(len,PAGE),true);
+    if (!rc) vm_unmap(current->vm,addr,len);
+    return rc;
+}
 static i64 mmap(u64 addr, u64 len, int prot, int flags, int fd, u64 off) {
-    /* ldconfig reads ELF headers using MAP_SHARED. We can supply a snapshot
-     * for read-only files, but cannot write shared pages back to disk. */
     bool shared=(flags&15)==1;
     if (!len || len>MAP_LIMIT || off%PAGE || (!shared && (flags&15)!=2)) return -E_INVAL;
     Object *mem=(flags&32)?NULL:object(fd,MEMFD_OBJ);
-    if (shared && !mem && ((prot&2) || (flags&32))) return -E_OPNOTSUPP;
     if (!policy_memory(permissions(prot))) return -E_ACCES;
     Vm *vm = current->vm;
     bool fixed = flags & 0x100010;
@@ -187,7 +225,7 @@ static i64 mmap(u64 addr, u64 len, int prot, int flags, int fd, u64 off) {
     if (mem) {
         Memfd *file=mem->private;
         if (off>=file->size || len>ROUND(file->size,PAGE)-off) return -E_INVAL;
-        if (flags&16) vm_unmap(vm,addr,len);
+        if (flags&16) { int rc=unmap(addr,len); if (rc) return rc; }
         u64 *pages=file->pages+off/PAGE;
         if (shared) {
             if (!vm_map_pages(vm,addr,pages,ROUND(len,PAGE)/PAGE,permissions(prot)|SHARED)) return -E_NOMEM;
@@ -204,7 +242,25 @@ static i64 mmap(u64 addr, u64 len, int prot, int flags, int fd, u64 off) {
         o = object(fd, FILE_OBJ);
         if (!o || (o->flags&3)==1 || !node_load(o->node)) return -E_BADF;
     }
-    if (flags & 16) vm_unmap(vm, addr, len);
+    if (shared && o && (prot&2) && ((o->flags&3)!=2 || (o->node->disk && !permitted(DISK_WRITE)))) return -E_ACCES;
+    if (flags&16) { int rc=unmap(addr,len); if (rc) return rc; }
+    if (shared) {
+        if (o && (off>=o->node->size || len>ROUND(o->node->size,PAGE)-off)) return -E_INVAL;
+        VmRegion *r=empty_region(vm);
+        if (!r) return -E_NOMEM;
+        u64 size=o?MIN(o->node->size,off+ROUND(len,PAGE)):len;
+        if (!o) off=0;
+        Object *obj=kmalloc(sizeof(*obj));
+        if (!obj) return -E_NOMEM;
+        *obj=(Object){.type=SECTION_OBJ,.refs=1,.section=section_create(o,size,prot)};
+        if (!obj->section || !vm_map_pages(vm,addr,obj->section->pages+off/PAGE,ROUND(len,PAGE)/PAGE,permissions(prot)|SHARED)) {
+            object_put(obj); return -E_NOMEM;
+        }
+        obj->section->posix=true;
+        *r=(VmRegion){.base=addr,.size=ROUND(len,PAGE),.offset=off,.section=obj,.protection=prot};
+        if (!fixed) vm->next+=r->size;
+        return addr;
+    }
     if (!vm_map(vm, addr, len, o ? NX : permissions(prot))) return -E_NOMEM;
     if (o && off < o->node->size) vm_put(vm, addr, o->node->data+off, MIN(len, o->node->size-off));
     if (o) vm_protect(vm,addr,len,permissions(prot));
@@ -225,6 +281,7 @@ static i64 remap(u64 old,u64 size,u64 len,unsigned flags,u64 dest) {
     size=ROUND(size,PAGE); len=ROUND(len,PAGE);
     u64 prot;
     if (!vm_flags(vm,old,&prot) || !vm_check(vm,old,size,0)) return -E_FAULT;
+    if (prot&SHARED) return -E_OPNOTSUPP;
     if (!(flags&2)) {
         if (len<=size) { vm_unmap(vm,old+len,size-len); return old; }
         if (vm_map(vm,old+size,len-size,prot)) {
@@ -235,7 +292,7 @@ static i64 remap(u64 old,u64 size,u64 len,unsigned flags,u64 dest) {
         dest=vm->next;
     } else {
         if (!(flags&1) || dest%PAGE || dest>=USER_TOP-len || (dest<old+size && old<dest+len)) return -E_INVAL;
-        vm_unmap(vm,dest,len);
+        int rc=unmap(dest,len); if (rc) return rc;
     }
     if (!vm_map(vm,dest,len,prot)) return -E_NOMEM;
     if (!vm_put(vm,dest,(void *)old,MIN(len,size))) { vm_unmap(vm,dest,len); return -E_FAULT; }
@@ -359,14 +416,23 @@ static i64 dispatch(Syscall *f) {
     case 9: return mmap(a,b,c,d,e,g);
     case 10:
         if (!policy_memory(permissions(c))) return -E_ACCES;
+        if (c&2) for (unsigned i=0;i<COUNT(vm->regions);i++) {
+            VmRegion *r=vm->regions+i;
+            if (r->section && !(r->protection&2) && a<r->base+r->size && a+b>r->base) return -E_ACCES;
+        }
         return !(a % PAGE) && vm_protect(vm,a,b,permissions(c)) ? 0 : -E_INVAL;
     case 11:
         if (a % PAGE || !b || b > MAP_LIMIT) return -E_INVAL;
-        vm_unmap(vm,a,b); return 0;
+        return unmap(a,b);
     case 12: return brk(a);
     case 13: return sigaction(a,b,c,d);
     case 14: return sigmask(a,b,c,d);
     case 16: {
+        Object *file=object(a,FILE_OBJ);
+        if (file && file->node->kind==BLOCKDEV) return block_ioctl(file->node,b,c);
+#ifndef __aarch64__
+        if (file && file->node->kind==FRAMEBUFFER) return framebuffer_ioctl(b,c);
+#endif
         Object *sock=object(a,SOCK_OBJ);
         return sock?socket_ioctl(sock,b,c):tty_ioctl(a,b,c);
     }
@@ -376,11 +442,16 @@ static i64 dispatch(Syscall *f) {
     case 21: case 269: case 439: {
         char path[PATH_MAX];
         int rc = f->rax==21?path_at(-100,a,path):path_at(a,b,path);
-        return rc ? rc : lookup(path,false) ? 0 : -E_NOENT;
+        if (rc) return rc;
+        Node *n=lookup(path,false);
+        return !n?-E_NOENT:node_access(n,f->rax==21?b:c)?0:-E_ACCES;
     }
     case 22: case 293: return pipe_create(a,f->rax==22?0:b);
     case 24: yield(); return 0;
     case 25: return remap(a,b,c,d,e);
+    case 26:
+        if (a%PAGE || a>=USER_TOP || b>USER_TOP-a || (c&~7u) || (c&5)==5) return -E_INVAL;
+        return linux_sync_views(current,a,a+ROUND(b,PAGE),false);
     case 32: return duplicate(a,-1,0);
     case 33: return duplicate(a,b,0);
     case 292: {
@@ -466,7 +537,10 @@ static i64 dispatch(Syscall *f) {
         return -E_INVAL;
     }
     case 73: return file_lock(a,b);
-    case 74: case 75: case 162: case 306: return volume_sync(false);
+    case 74: case 75: case 162: case 306: {
+        int rc=linux_sync_views(current,0,USER_TOP,false);
+        return rc?rc:volume_sync(false);
+    }
     case 277: { /* sync_file_range: lwext4 only supports whole-volume flushes. */
         Object *o=object(a,FILE_OBJ);
         if (!o) return object(a,PIPE_OBJ) || object(a,SOCK_OBJ)?-E_SPIPE:-E_BADF;
@@ -547,10 +621,18 @@ static i64 dispatch(Syscall *f) {
         struct Timespec t={boot_time+ticks/HZ,(ticks%HZ)*(1000000/HZ)}; u64 zone=0;
         return (!a || copyout(a,&t,16)) && (!b || copyout(b,&zone,8))?0:-E_FAULT;
     }
-    case 118: case 120: {
-        u32 id=0;
-        return copyout(a,&id,4) && copyout(b,&id,4) && copyout(c,&id,4)?0:-E_FAULT;
+    case 99: {
+        struct {
+            u64 uptime,loads[3],total,free,shared,buffers,swap,swap_free;
+            u16 tasks,pad; u32 reserved; u64 high,high_free; u32 unit,tail;
+        } info={.uptime=uptime_ticks()/HZ,.total=memory_pages()*PAGE,.free=free_pages()*PAGE,.unit=1};
+        for (unsigned i=0;i<3;i++) info.loads[i]=(load_average[i]*65536ull+50)/100;
+        for (unsigned i=0;i<MAX_TASK;i++) if (task_at(i)) info.tasks++;
+        return copyout(a,&info,sizeof(info))?0:-E_FAULT;
     }
+    case 102: case 104: case 105: case 106: case 107: case 108:
+    case 115: case 116: case 117: case 118: case 119: case 120: case 125: case 126:
+        return identity_call(f->rax,a,b,c);
     case 137: {
         char path[PATH_MAX]; int rc=path_at(-100,a,path);
         return rc?rc:statfs(lookup(path,false),b);
@@ -569,7 +651,12 @@ static i64 dispatch(Syscall *f) {
             memcpy(current->comm,name,16); return 0;
         }
         if (a==16) return copyout(b,current->comm,16)?0:-E_FAULT;
-        if (a==23) return b<=40?0:-E_INVAL; /* PR_CAPBSET_READ: no file capabilities */
+        if (a==7) return current->cred.keep_caps;
+        if (a==8 && b<=1) { current->cred.keep_caps=b; return 0; }
+        if (a==23) return b<=40?!!(ID_CAPS&(1ull<<b)):-E_INVAL;
+        if (a==27) return current->cred.keep_caps?16:0;
+        if (a==38 && b==1 && !c && !d && !e) { current->cred.no_new_privs=true; return 0; }
+        if (a==39 && !b && !c && !d && !e) return current->cred.no_new_privs;
         return -E_INVAL;
     /* xattrs are disabled on our mounts. Coreutils distinguishes an
      * unsupported filesystem from a kernel without these syscalls. */
@@ -586,6 +673,18 @@ static i64 dispatch(Syscall *f) {
         return f->rax>=194 && f->rax<=196?0:-E_OPNOTSUPP;
     }
     case 201: { i64 sec=boot_time+ticks/HZ; return !a || copyout(a,&sec,8)?sec:-E_FAULT; }
+    case 203: case 204: { /* sched_{set,get}affinity on the single online CPU */
+        u64 mask=1;
+        if (a && !task_find(a)) return -E_SRCH;
+        if (!b) return -E_INVAL;
+        if (f->rax==203) return !copyin(&mask,c,1)?-E_FAULT:(mask&1)?0:-E_INVAL;
+        if (b&7) return -E_INVAL;
+        return copyout(c,&mask,8)?8:-E_FAULT;
+    }
+    case 309: {
+        u32 zero=0;
+        return (!a || copyout(a,&zero,4)) && (!b || copyout(b,&zero,4))?0:-E_FAULT;
+    }
     case 221: return object(a,FILE_OBJ)?0:-E_BADF;
     case 273:
         if (b!=24) return -E_INVAL;
@@ -638,7 +737,6 @@ static i64 dispatch(Syscall *f) {
         if (current->pgid==current->pid) return -E_PERM;
         current->detached_console=true;
         return current->sid=current->pgid=current->pid;
-    case 102: case 104: case 107: case 108: return 0;
     case 110: return current->ppid;
     case 158:
         if (a == 0x1002 && b < USER_TOP) { current->fs = b; return 0; }

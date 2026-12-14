@@ -112,7 +112,7 @@ EXPORT int WINAPI WideCharToMultiByte(UINT cp, DWORD flags, LPCWSTR src, int n, 
     return n;
 }
 EXPORT LPSTR WINAPI GetCommandLineA(void) {
-    static char command[32768];
+    static char command[65536];
     if (!*command && !WideCharToMultiByte(CP_UTF8,0,GetCommandLineW(),-1,command,sizeof(command),NULL,NULL))
         return NULL;
     return command;

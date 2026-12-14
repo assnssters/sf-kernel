@@ -2,7 +2,7 @@
 
 **English** · [Tiếng Việt](README.vi.md) · [QEMU test runs](https://github.com/assnssters/sf-kernel/actions/workflows/qemu.yml) · [Releases](https://github.com/assnssters/sf-kernel/releases)
 
-SF boots in QEMU and runs Linux and Windows programs from the same Bash prompt. On x86-64, the kernel selects the ABI from the executable header. Linux ELF64 and Windows PE32+ processes run in Ring 3 and share a scheduler, files, pipes and an IPv4 stack. The [ARM64 port](docs/arm64.md) runs Linux AArch64 programs on QEMU `virt`.
+SF boots in QEMU and runs Linux and Windows programs from the same Bash prompt. On x86-64, the kernel selects the ABI from the executable header. Linux ELF64, Windows PE32+ (AMD64) and PE32 (i386) processes run in Ring 3 and share a scheduler, files, pipes and an IPv4 stack. The [ARM64 port](docs/arm64.md) runs Linux AArch64 programs on QEMU `virt`.
 
 ![SFOS in QEMU with an X11 clock, a Wayland memory monitor and a Win32 Notes window](docs/desktop.png)
 
@@ -13,7 +13,7 @@ These commands target the current source tree on Ubuntu 26.04 x86-64. The build 
 ```sh
 sudo apt-get update
 sudo apt-get install build-essential binutils linux-libc-dev python3 python3-pil \
-    musl-tools gcc-mingw-w64-x86-64 qemu-system-x86 qemu-system-gui e2fsprogs dosfstools \
+    musl-tools gcc-mingw-w64-x86-64 gcc-mingw-w64-i686 qemu-system-x86 qemu-system-gui e2fsprogs dosfstools \
     curl ca-certificates openssl file busybox-static tar gzip xz-utils zstd fakeroot \
     ncurses-base libwayland-dev libwayland-bin wayland-protocols libxcb1-dev \
     libxkbcommon0 xkb-data git x11-utils wayland-utils x11proto-dev libvterm-dev fonts-dejavu-mono
@@ -27,7 +27,7 @@ make -j8 all build/shell.img build/sfos/boot.img
 
 ### Desktop and terminals
 
-`xstart` launches [SF Desktop](https://github.com/assnssters/sf-desktop) with Clock (X11), Memory (Wayland) and Notes (Win32). Use `xstart --empty` for the panel alone or `xstart files` to browse the guest filesystem. The [desktop guide](docs/desktop.md) covers the launcher, workspaces and KDE wallpapers. Click **Save** in Notes to write `~/Documents/Notes.txt` on SFOS or `/tmp/Notes.txt` on the offline Bash image.
+`xstart` launches [SF Desktop](https://github.com/assnssters/sf-desktop) with Clock (X11), Memory (Wayland) and Notes (Win32). Use `xstart --empty` for the panel and desktop shortcuts. Press **Alt+Space** to search or select the Windows category. Open **Settings** to adjust resolution, scale, effects and wallpaper. Try `xstart --resolution 1280x800 --scale 125`. The [desktop guide](docs/desktop.md) covers applications, workspaces and keyboard controls. Click **Save** in Notes to write `~/Documents/Notes.txt` on SFOS or `/tmp/Notes.txt` on the offline Bash image.
 
 Use `xstart terminal` to open a graphical Bash session. Press **Ctrl+Alt+T** to start another one. Each window has its own working directory, command history and foreground job. Run `tty` to see the device name, or `stty size` to check the grid after maximizing. `exit` closes that shell.
 
@@ -62,7 +62,23 @@ echo '77c16363063ae079ba41ae4a74d59d0b9672510ac35e2555a3e66bd85d5e9489  sfos-v1.
 
 The first boot creates `state/sfos/rootfs.ext4`. Later boots reuse it, including after `make clean`. `SFOS_DIR` selects a different state directory. `SFOS_FS` selects the seed for a new volume. For a graphical session run `SF_GUI=1 ./run.sh sfos`, then `xstart`. `make sfos` and `make sfos-gui` rebuild the boot disk before starting QEMU.
 
-At `sfos#`, try `apt update`, `apt install -y hello bc file` and `hello`. Use `exit` before opening the same volume again. `make test-apt SFOS_FS=/path/to/sfos.ext4.gz` tests the Ubuntu repositories, package installation and persistence on a disposable copy.
+At `sfos#`, try the following commands. Use `exit` before opening the same volume again.
+
+```sh
+apt update
+apt install -y hello bc file x11-apps iproute2 pciutils net-tools
+dpkg --audit
+ip -br a
+ip route
+lsblk -f
+lspci -n
+lscpu -ye
+ps aux
+```
+
+SFOS puts `/.sfbin` at the end of `PATH` so BusyBox commands such as `ip` and `ifconfig` work before installation and distribution packages take priority afterward. The kernel exposes live process, thread, descriptor and memory information in [procfs](kernel/proc.c), block devices, CPU, PCI, framebuffer and network information in [sysfs](kernel/sysfs.c), and device nodes in `/dev`. Hardware reports describe the QEMU guest. The `NETLINK_ROUTE` interface supports read-only link, address and IPv4 route queries.
+
+`make test-apt SFOS_FS=/path/to/sfos.ext4.gz` uses a disposable volume. The [two-boot test log](docs/apt.log) shows Ubuntu repository verification, package installation, `man-db` ownership, `dpkg --audit`, hardware tools and package reinstallation after reboot. The test runs `e2fsck -fn` after each shutdown. Installing `x11-apps` tests packaging. Application compatibility depends on the [X11 subset](docs/desktop.md#implementation-and-limits).
 
 To run a local copy of [WinMNG](docs/winmng.md), start SFOS with a TCP port forwarded to host loopback. Omit `WIN_APPS` if the program already exists on the guest volume.
 
@@ -101,13 +117,13 @@ The [local service manager](docs/winmng.md#run-winmng-as-a-windows-service) supp
 
 After login, the [WinMNG dashboard](docs/winmng.md#dashboard) shows Linux and Windows processes, CPU usage, RAM, the ext4 volume at `C:\` and traffic on `sf0`. Allow one refresh interval for rates. Open [File Manager](docs/winmng.md#file-manager) to browse `C:\`, edit UTF-8 text, transfer files, inspect folder sizes and work with ZIP, TAR and TAR.GZ archives.
 
-Open [Monitor](docs/winmng.md#monitor) for screenshots or a live view of `xstart`. The automatic service on tty1 can capture the console or desktop while tty1 is visible. Switching to another terminal blocks both new captures and an active stream. The kernel also checks `screen-capture` permission.
+Open [Monitor](docs/winmng.md#monitor) for screenshots or a live view of `xstart`. At 1280×800 with 125% desktop scaling, the default 70% JPEG is 896×560. The automatic service on tty1 can capture the console or desktop while tty1 is visible. Switching to another terminal blocks both new captures and an active stream. The kernel also checks `screen-capture` permission.
 
 Install `python3-websockets` (version 15 or newer) for `make test-winmng WINMNG=./winmng.exe`. This check signs in with a temporary first-run password in console mode and again after automatic service startup on a disposable volume. It compares screenshots and [live JPEG updates](docs/winmng-launcher.png) with QEMU's VGA output and checks resource counters, file contents across reboots, partial downloads, archive contents, recursive deletion, logout, immediate restarts and profile persistence.
 
 ## Run Windows programs
 
-`./run.sh exe` launches an AMD64 PE32+ file directly in a QEMU guest. It forwards binary stdout and stderr separately and returns the low eight bits of the exit code. A redirected stdin stream is read to EOF before boot and shares the 64 MiB archive limit with the runtime and applications.
+`./run.sh exe` launches an AMD64 PE32+ or i386 PE32 file directly in a QEMU guest. It forwards binary stdout and stderr separately and returns the low eight bits of the exit code. A redirected stdin stream is read to EOF before boot and shares the 64 MiB archive limit with the runtime and applications.
 
 ```sh
 ./run.sh exe build/root/bin/hello.exe
@@ -122,6 +138,7 @@ The launcher uses the SFOS volume when available. Without a volume or seed, `exe
 | --- | --- |
 | `C:\` | `/Windows` |
 | `C:\Windows\System32` and `C:\System32` | `/Windows/System32` |
+| `C:\Windows\SysWOW64` and `C:\SysWOW64` | `/Windows/SysWOW64` |
 | `C:\Apps` | `/Windows/Apps` |
 | `C:\Users\root` | `/root` |
 | `C:\Program Files` and `C:\ProgramData` | `/Windows/Program Files` and `/Windows/ProgramData` |
@@ -130,6 +147,33 @@ The launcher uses the SFOS volume when available. Without a volume or seed, `exe
 `make winapi` lists exports in the built [runtime](runtime/). Run `python3 tools/winapi.py --check ./example.exe` to check imports by name and ordinal. An executable can resolve every import and still require unsupported behavior. The [Windows suite](tools/windows_test.py) runs the MinGW ABI tests, a software driver, jq, LZ4, Zstandard and three SQLite tools. It verifies file contents after reboot and exercises the host launcher.
 
 `CreateToolhelp32Snapshot` captures process and thread lists with independent cursors. `OpenProcess` on another process accepts query and synchronization rights. Image paths, times, resident and private memory, handle counts, I/O counters and the single-account `SF\root` identity are available through query handles. A wait requires `SYNCHRONIZE`. The [MinGW tests](tests/win11.c) cover both ELF and PE processes and verify that duplicating a handle cannot grant additional rights.
+
+### Windows commands and WOW64
+
+At the guest Bash prompt, `winrun` searches for a Windows executable and returns its exit status. `cmd.exe` also works interactively. Names use ASCII case folding and may omit `.exe`. The search order is the application directory, current directory, System32, Windows and the semicolon-separated Windows `PATH`. Explicit paths stay in the specified directory. The loader checks the file header and rejects ELF programs, renamed ELF files and DLLs with Windows error 193.
+
+```sh
+winrun cmd /c ver
+cmd.exe /c 'set Greeting=hello world && echo %Greeting%'
+winrun tasklist
+winrun reg add 'HKCU\Software\SF' /v Theme /d Blue
+winrun reg query 'HKCU\Software\SF'
+winrun calc '6*7'
+xstart terminal --cmd
+```
+
+Use `cmd /?` inside Command Prompt for built-ins. `/c` runs a command and exits, `/k` continues interactively and `/q` suppresses prompts. Commands support `%NAME%`, `%CD%`, `%ERRORLEVEL%`, `&`, `&&` and `||`. Use Bash for pipelines, redirection and shell scripts.
+
+| Purpose | Included utilities |
+| --- | --- |
+| Processes, identity and services | `taskmgr`, `tasklist`, `systeminfo`, `hostname`, `whoami`, `sc` |
+| Registry and network | `regedit`, `reg`, `ipconfig`, `getmac` |
+| Files and text | `explorer`, `tree`, `more`, `find`, `findstr`, `fc`, `attrib`, `xcopy`, `where`, `notepad` |
+| Other | `timeout`, `calc` |
+
+These commands cover a subset of Windows options. `findstr` uses literal matching, `more` streams text, `xcopy` copies a single file and `calc` evaluates one operation on two integers. The registry lasts until reboot. In a desktop session `taskmgr`, `regedit`, `explorer` and `calc` open Win32 windows without arguments. `notepad.exe FILE` opens the Notes editor there and displays the file on the text console.
+
+The [i386 runtime](runtime/i386/) supplies `ntdll`, `kernel32` and `msvcrt` for a subset of 32-bit console applications. Use `python3 tools/winapi.py build/root/Windows/SysWOW64 --check ./example32.exe` for its imports. `make test-wincli` exercises HIGHLOW relocation, Unicode arguments and files, TLS callbacks, a suspended thread, an x64 child and the command tools. The GUI runtime and software driver are AMD64 only.
 
 ### Windows console programs
 
@@ -209,7 +253,7 @@ Run `./test-qemu.sh` for all three suites, or choose one. [GitHub Actions](.gith
 
 | Command | Checks |
 | --- | --- |
-| `./test-qemu.sh core` | x86-64 kernel, Bash, sfsh, PS/2, storage, rootfs formats, Linux sockets, Winsock, Windows services, policy, HTTPS and desktop |
+| `./test-qemu.sh core` | x86-64 kernel, Bash, sfsh, PE32, Windows commands, PS/2, storage, rootfs formats, Linux sockets, Winsock, services, policy, HTTPS and desktop |
 | `./test-qemu.sh arm64` | Static and dynamic AArch64 programs and the persisted ext4 file |
 | `./test-qemu.sh sfos` | Desktop on SFOS, Windows ABI, upstream executables, reboot and host launcher |
 | `WINMNG=./winmng.exe ./test-qemu.sh sfos` | Also run your local WinMNG build on a temporary volume |
@@ -220,6 +264,6 @@ Run `./test-qemu.sh` for all three suites, or choose one. [GitHub Actions](.gith
 
 The [BIOS boot sector](arch/x86_64/boot.S) loads a freestanding C and assembly kernel. The [VFS](kernel/vfs.c) reads an ext2 boot archive and mounts optional persistent storage through lwext4. The [ELF loader](kernel/exec.c) handles static binaries, PIE and `PT_INTERP`. The [PE loader](kernel/pe.c) maps sections, relocates images, resolves imports and sets up the PEB, TEB and TLS. SF DLLs call the [NT subsystem](kernel/nt.c).
 
-Both QEMU targets use one CPU. The kernel has 64 task slots, 32 descriptors per table, a 512 KiB user stack and 191-byte paths. The Linux and Windows APIs are partial. Windows PE32+, the graphical desktop and the in-process software driver are x86-64 features. PE32, complete SEH, Windows hardware drivers, full X11 and Wayland toolkit compatibility and physical boards remain unsupported. Registry and tmpfs contents are volatile. The ext4 implementation runs without journaling.
+Both QEMU targets use one CPU. The kernel has 64 task slots, 32 descriptors per table, a 512 KiB user stack and 191-byte paths. The Linux and Windows APIs are partial. Windows executables, the graphical desktop and the in-process software driver are x86-64 guest features. Complete SEH, Windows hardware drivers, full X11 and Wayland toolkit compatibility and physical boards remain unsupported. Registry and tmpfs contents are volatile. The ext4 implementation runs without journaling.
 
 The tree includes [lwIP](third_party/lwip/), [lwext4](third_party/lwext4/LICENSE), [musl math](third_party/musl-math/COPYRIGHT), [nanoprintf](third_party/nanoprintf.h), [Wine 11.0 argument parsing](third_party/wine/) and a [WinUI title bar reference](third_party/winui/). Desktop images include distribution notices in `/.sfgui/NOTICES`.

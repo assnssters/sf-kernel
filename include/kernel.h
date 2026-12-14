@@ -24,6 +24,7 @@ bool iequal(const char *, const char *);
 bool starts(const char *, const char *);
 bool strcopy(char *, size_t, const char *);
 char *digits(char *,u64,unsigned,unsigned);
+size_t kformat(char *,size_t,const char *,...) __attribute__((format(printf,3,4)));
 void serial_init(void);
 void serial_output(unsigned,const char *,size_t);
 void putc(char);
@@ -75,7 +76,7 @@ typedef struct {
     struct PeLoader *loader;
     u64 created, user_time, kernel_time, console_handler;
     ConsoleSession console;
-    bool explicit_stdio;
+    bool explicit_stdio,pe32;
     size_t mapped,peak_mapped,private_pages,peak_private;
     IoCounters io;
     VmRegion regions[128];
@@ -87,7 +88,7 @@ bool page_ref(u64);
 void page_free(u64);
 size_t free_pages(void);
 size_t memory_pages(void);
-size_t memory_info(char *,size_t,bool);
+size_t memory_info(char *,size_t,Vm *);
 void *kmalloc(size_t);
 void kfree(void *);
 Vm *vm_create(void);
@@ -135,9 +136,17 @@ _Noreturn void resume(Frame *);
 extern u64 ticks;
 extern u64 boot_time;
 extern u64 preemptions;
+extern unsigned load_average[3];
+int last_task_id(void);
 #define HZ 100
+#ifdef __aarch64__
+static inline u64 uptime_ticks(void) { return ticks; }
+#endif
 #ifndef __aarch64__
 u64 arch_time(void); /* monotonic time in 100 ns units */
+/* Process CPU accounting uses the calibrated clock, which also advances
+ * during disk operations with the periodic timer masked. */
+static inline u64 uptime_ticks(void) { return arch_time()/(10000000/HZ); }
 u32 arch_reference_mhz(void);
 extern u64 user_time,idle_time;
 typedef struct {
@@ -165,19 +174,38 @@ void policy_init(void);
 bool permitted(enum Permission);
 unsigned policy_exec(const char *);
 bool policy_memory(u64);
-enum NodeKind { REGULAR, DIRECTORY, CONSOLE, ZERO, NULLDEV, PROC, FREE_PAGES, TMPFILE, RANDOM, PROCS, MOUNTS, SYMLINK, CMDLINE, MAPS, MEMINFO, NETDEV, ROUTES, PTMX, PTS };
+enum NodeKind { REGULAR, DIRECTORY, CONSOLE, ZERO, NULLDEV, PROC, FREE_PAGES, TMPFILE, RANDOM, PROCS, MOUNTS, SYMLINK, MEMINFO, NETDEV, ROUTES, PTMX, PTS, SYSINFO, BLOCKDEV, FULLDEV, FRAMEBUFFER };
 typedef struct Node {
     char path[PATH_MAX];
     enum NodeKind kind;
     const u8 *data;
     size_t size,capacity;
-    u32 mode;
+    u32 mode,rdev;
     u32 ino,uid,gid,links,atime,mtime;
-    bool disk,delete_pending;
+    bool disk,delete_pending,recent,transient;
     u8 tmpfs;
     struct Object *opened;
 } Node;
 extern bool external_root,volume_ready;
+extern u64 volume_sectors;
+void sysfs_init(void);
+void proc_init(void);
+Node *vfs_pseudo(const char *,enum NodeKind,const void *,size_t);
+int sysfs_read(const Node *,char *,size_t);
+int proc_read(const Node *,char *,size_t);
+Node *proc_lookup(const char *,Node *);
+int proc_link(const Node *,char *);
+int proc_item(const Node *,u64 *,char *,u64 *,u8 *);
+int proc_pid_item(u64 *,char *,u64 *,u8 *);
+int mount_list(char *,bool);
+u32 fs_device(const Node *);
+int block_ioctl(const Node *,unsigned,u64);
+i64 block_read(const Node *,u64,size_t,u64 *);
+#ifndef __aarch64__
+bool video_geometry(unsigned *,unsigned *,unsigned *);
+i64 framebuffer_read(u64,size_t,u64 *);
+int framebuffer_ioctl(unsigned,u64);
+#endif
 typedef struct {
     u64 type,bsize,blocks,bfree,bavail,files,ffree,fsid,namelen,frsize,flags,spare[4];
 } StatFs;
@@ -200,6 +228,7 @@ bool prepare_unlink(Node *);
 void unlink_disk(Node *);
 int resolve_path(const char *,const char *,char *,bool);
 int win_path(const char *,char *);
+int win_search(const char *,const char *,char *);
 enum { WIN_FOLD=1, WIN_OPEN_LINK=2, WIN_NO_REPARSE=4, WIN_LEXICAL=8 };
 enum { WIN_CONSOLE_INPUT=1, WIN_CONSOLE_OUTPUT };
 int win_open_path(const char *,char *,const Node *,unsigned,u8 *);
@@ -249,9 +278,12 @@ typedef struct {
     u32 access[MAX_FD];
 } Files;
 void vfs_init(void);
+void vfs_reclaim(void);
+void vfs_name(Node *,const char *);
 Node *devpts_add(unsigned);
 Node *lookup(const char *, bool);
 bool same_file(const Node *,const Node *);
+bool node_access(const Node *,unsigned);
 u32 node_id(const Node *);
 int vfs_can_delete(Node *,bool);
 int vfs_setattr(Node *,enum Attribute,u64,u64);
@@ -279,11 +311,13 @@ typedef struct SharedSection {
     Object *file;
     u64 size;
     u32 protection;
+    bool posix;
     u64 pages[];
 } SharedSection;
 SharedSection *section_create(Object *,u64,u32);
 void section_release(SharedSection *);
 bool section_busy(Node *,u64);
+bool section_delete_busy(Node *);
 void section_update(Node *,u64,const void *,size_t);
 void read_regular(Node *,u64,void *,size_t);
 #define SF_SERVICE_DB "/Windows/System32/config/SFServices"
@@ -349,8 +383,18 @@ typedef struct { u64 handler, flags, restorer, mask; } Action;
 #ifdef __aarch64__
 void arm_deliver(unsigned,Action *);
 #endif
+typedef struct {
+    u32 uid[3],gid[3],groups[32],ngroups;
+    u32 permitted,effective;
+    bool keep_caps,no_new_privs;
+} Credentials;
+#define CAP_SETGID_BIT (1u<<6)
+#define CAP_SETUID_BIT (1u<<7)
+#define ID_CAPS (CAP_SETGID_BIT|CAP_SETUID_BIT)
+i64 identity_call(unsigned,u64,u64,u64);
 typedef struct task_struct {
     _Alignas(16) u8 fp[512];
+    Credentials cred;
     Frame frame;
     Vm *vm;
     Object *waiting_on;
@@ -382,6 +426,7 @@ extern Task *current;
 bool permitted_for(const Task *,enum Permission);
 i64 write_regular(const Task *,Node *,u64,const void *,size_t);
 int section_flush(const Task *,SharedSection *,u64,u64);
+int linux_sync_views(Task *,u64,u64,bool);
 void nt_flush_views(Task *);
 int mutex_acquire(Object *, u64);
 bool mutex_release(Object *);
@@ -409,6 +454,7 @@ ConsoleSession tty_session(const Task *);
 void nt_init_stdio(Vm *);
 void nt_interrupt_console(void);
 void nt_call(Frame *);
+void nt_call32(Frame *);
 
 #define MAX_ARGS 64
 #define ARG_SIZE 512
@@ -427,6 +473,7 @@ typedef struct {
 int nt_spawn(const char *,const char *,const Args *,const NtSpawn *);
 bool load_elf(Node *, Image *, const Args *);
 bool load_pe(Node *, Image *, const Args *);
+int pe_binary_type(Node *);
 bool setup_teb(Vm *, u64, u64, int);
 void video_init(void);
 int show_window(const char *, const char *);
