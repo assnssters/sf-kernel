@@ -359,7 +359,9 @@ Bạn có thể đổi tên tệp đang ánh xạ hoặc thư mục chứa tệp
 
 `CONIN$` và `CONOUT$` mở thiết bị của phiên hiện tại, kể cả khi Bash đã chuyển đầu ra chuẩn vào tệp. `ReadConsoleW` và `WriteConsoleW` chuyển đổi giữa UTF-16 và UTF-8. `GetConsoleScreenBufferInfo` trả về kích thước mới sau khi phóng to hoặc khôi phục cửa sổ. Khi nhân bản hoặc kế thừa handle, SF giữ hướng nhập, xuất và quyền của từng handle.
 
-`CreateProcessW` nhận `DETACHED_PROCESS` và `CREATE_NO_WINDOW` để chạy tiến trình con tách khỏi console của cha. `STARTF_USESTDHANDLES` cho phép truyền tệp hoặc pipe. `GetStdHandle` trả về `NULL` cho luồng bị bỏ trống. [Bài thử PE](tests/windows.c) xác nhận tiến trình con vẫn ghi được vào pipe sau khi nhấn Ctrl+C ở cửa sổ cha. Nếu luồng chính thoát sớm, Bash chờ đến khi toàn bộ tiến trình kết thúc.
+`AttachConsole`, `FreeConsole` và `GetConsoleProcessList` hỗ trợ nối, ngắt và liệt kê tiến trình trên console. Chỉ có thể nối trong cùng phiên terminal và VT đã khởi tạo tiến trình; đường dẫn thô `Z:\dev\pts\N`, `/dev/console` hoặc VT khác cũng không vượt qua giới hạn này. Handle chuẩn tường minh khác `NULL` được giữ nguyên; các luồng còn thiếu sẽ được nối vào console. Tiến trình detached và dịch vụ SCM không thể nối vào phiên không liên quan hoặc mở console vật lý qua đường vòng.
+
+`CreateProcessW` nhận `DETACHED_PROCESS` và `CREATE_NO_WINDOW` để chạy tiến trình con tách khỏi console của cha. `STARTF_USESTDHANDLES` cho phép truyền tệp hoặc pipe. `GetStdHandle` trả về `NULL` cho luồng bị bỏ trống. [Bài thử PE](tests/windows.c) kiểm tra lỗi nối console, danh sách tiến trình, quyền truy cập PTY hiện tại, từ chối PTY và VT khác, pipe qua Ctrl+C. Bash cũng chờ toàn bộ tiến trình nếu luồng chính thoát sớm.
 
 ## Chạy lại bộ kiểm thử
 
@@ -409,7 +411,7 @@ make -s -j8 test DOCKER_EXPORT="$PWD/export.tar"
 
 `make test-windows` kiểm tra hai lần khởi động SFOS, các ứng dụng Windows nguyên bản, runtime, driver thử nghiệm và `./run.sh exe`. Tiến trình con ghi đầu tệp qua vùng nhớ dùng chung. Tiến trình cha ghi 7 byte cuối sau khi đóng các handle. Bài thử đọc lại cả hai phần trên ext4 ngay sau khi khởi động lại, trước khi chạy lại chương trình tạo tệp. Xem [log Windows](docs/windows.log), [ảnh console](docs/windows.png) và [log APT](docs/apt.log) để đối chiếu các lượt kiểm tra riêng.
 
-`./run.sh test` kiểm tra [39 mốc trên cổng serial](docs/serial.log) và mã thoát. PID 1 dùng musl tĩnh gọi `fork` và `execve` để chạy lần lượt các chương trình ELF và PE. Chương trình Windows cuối cùng ghi `win32` vào `\Device\HarddiskVolume1\Tmp\shared.txt`. PID 1 đọc lại đúng 5 byte từ `/tmp/shared.txt` trước khi báo thành công.
+`./run.sh test` kiểm tra [40 mốc trên cổng serial](docs/serial.log) và mã thoát. PID 1 dùng musl tĩnh gọi `fork` và `execve` để chạy lần lượt các chương trình ELF và PE. Chương trình Windows cuối cùng ghi `win32` vào `\Device\HarddiskVolume1\Tmp\shared.txt`. PID 1 đọc lại đúng 5 byte từ `/tmp/shared.txt` trước khi báo thành công.
 
 Cả x86-64 và ARM64 hỗ trợ tối đa 16 cặp PTY qua `/dev/ptmx` và `/dev/pts`. [Bài thử chung](tests/pty.h) kiểm tra hàng đợi riêng, chế độ nhập theo dòng và nhập thô, đổi kích thước, Ctrl+C và đóng kết nối.
 

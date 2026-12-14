@@ -48,11 +48,6 @@ EXPORT BOOL WINAPI SetThreadStackGuarantee(PULONG bytes) {
 }
 EXPORT BOOL WINAPI SwitchToThread(void) { Sleep(0); return TRUE; }
 EXPORT DWORD WINAPI SleepEx(DWORD ms,BOOL alertable) { (void)alertable; Sleep(ms); return 0; }
-EXPORT BOOL WINAPI AttachConsole(DWORD pid) {
-    (void)pid; DWORD mode;
-    SetLastError(GetConsoleMode(GetStdHandle(STD_OUTPUT_HANDLE),&mode)?ERROR_ACCESS_DENIED:ERROR_INVALID_HANDLE);
-    return FALSE;
-}
 EXPORT SIZE_T WINAPI VirtualQueryEx(HANDLE process,LPCVOID ptr,PMEMORY_BASIC_INFORMATION out,SIZE_T n) {
     if (GetProcessId(process)!=GetCurrentProcessId()) return unsupported();
     return VirtualQuery(ptr,out,n);

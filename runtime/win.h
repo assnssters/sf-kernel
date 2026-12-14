@@ -10,6 +10,7 @@
 #define IMPORT __declspec(dllimport)
 #define PATH_CAP 192
 typedef struct { ULONG_PTR status, count; } Io;
+HANDLE *standard_handles(void);
 IMPORT LONG SfPath(ULONG_PTR,const char *,ULONG_PTR,ULONG_PTR);
 IMPORT LONG SfDirectory(HANDLE,SfDir *);
 IMPORT ULONG_PTR SfModule(ULONG_PTR,HMODULE,const void *,ULONG_PTR);

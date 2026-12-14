@@ -53,15 +53,16 @@ static char *parameters(void) {
     __asm__("movq %%gs:0x60,%0" : "=r"(peb));
     return *(char **)(peb+0x20);
 }
+Handle *standard_handles(void) { return (Handle *)(parameters()+PE_STDIO); }
 EXPORT Handle GetStdHandle(Dword n) {
     unsigned i=(Dword)-10-n;
     if (i>=3) { SetLastError(87); return (Handle)-1; }
-    return ((Handle *)(parameters()+PE_STDIO))[i];
+    return standard_handles()[i];
 }
 EXPORT int SetStdHandle(Dword n,Handle h) {
     unsigned i=(Dword)-10-n;
     if (i>=3) { SetLastError(87); return 0; }
-    ((Handle *)(parameters()+PE_STDIO))[i]=h; return 1;
+    standard_handles()[i]=h; return 1;
 }
 EXPORT int CloseHandle(Handle h) {
     Dword status=NtClose(h);

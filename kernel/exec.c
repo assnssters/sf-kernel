@@ -149,7 +149,7 @@ static int load_image(const char *path, const Args *args,int depth) {
         if (current->files->cloexec & (1u << i)) close_fd(i);
 #ifndef __aarch64__
     display_detach(current->pid);
-    if (pe) nt_init_stdio();
+    if (pe) nt_init_stdio(img.vm);
 #endif
     vm_release(current->vm);
     current->vm = img.vm;

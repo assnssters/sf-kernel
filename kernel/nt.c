@@ -68,10 +68,12 @@ static u32 file_access(u32 access) {
 }
 /* Linux dup2 can put the same open PTY in all three slots. Classify each
  * slot once, preserving the direction and reduced rights of NT children. */
-void nt_init_stdio(void) {
+void nt_init_stdio(Vm *vm) {
     Files *f=current->files;
+    vm->console=tty_session(current);
     for (int fd=0;fd<3;fd++) {
         Object *o=object(fd,FILE_OBJ);
+        if (f->slot[fd] && (!o || !is_tty(o->node))) vm->explicit_stdio=true;
         if (!o || f->console[fd] || (o->node->kind!=CONSOLE && o->node->kind!=PTS)) continue;
         f->console[fd]=fd?WIN_CONSOLE_OUTPUT:WIN_CONSOLE_INPUT;
         unsigned mode=o->flags&3;
@@ -206,6 +208,85 @@ void nt_interrupt_console(void) {
         if (!t || t->pid!=current->pid || t->state!=IO_WAIT || t->frame.rax!=NtReadFile || !t->wait_out) continue;
         task_wake(t,copyout(t->wait_out,&io,sizeof(io))?CANCELLED:FAULT);
     }
+}
+/* A display VT can host several independent graphical terminals. The
+ * original session ID also prevents a recycled PTY number matching here. */
+static bool same_console(const Task *t,ConsoleSession s) {
+    ConsoleSession own=current->vm->console;
+    return own.sid && own.sid==s.sid && own.pty==s.pty && t->tty==current->tty;
+}
+static u32 console_processes(u64 list,u64 count) {
+    u32 capacity,pids[MAX_TASK],used=0;
+    if (!list || !copyin(&capacity,count,4) || !capacity) return INVALID_PARAMETER;
+    if (!tty_session(current).pgid) return INVALID_HANDLE;
+    for (unsigned i=0;i<MAX_TASK;i++) {
+        Task *t=task_at(i);
+        if (!t || process_find(t->pid)!=t) continue;
+        ConsoleSession s=tty_session(t);
+        if (s.pgid && same_console(t,s)) pids[used++]=t->pid;
+    }
+    if (capacity>=used && !copyout(list,pids,used*sizeof(*pids))) return FAULT;
+    return copyout(count,&used,4)?SUCCESS:FAULT;
+}
+static u32 free_console(u64 streams) {
+    Files *f=current->files;
+    u64 stdio[3];
+    if (!copyin(stdio,streams,sizeof(stdio))) return FAULT;
+    for (unsigned i=0;i<COUNT(stdio);i++) {
+        int fd=slot(stdio[i]);
+        if (fd>=0 && f->console[fd]) stdio[i]=0;
+    }
+    if (!copyout(streams,stdio,sizeof(stdio))) return FAULT;
+    nt_interrupt_console();
+    for (int fd=0;fd<MAX_FD;fd++) if (f->console[fd]) close_fd(fd);
+    current->vm->console.pgid=0;
+    current->vm->console_handler=0;
+    return SUCCESS;
+}
+static u32 attach_console(u32 pid,u64 streams) {
+    Vm *vm=current->vm;
+    ConsoleSession saved=vm->console;
+    if (tty_session(current).pgid || !saved.sid) return DENIED;
+    Task *t=process_find(pid==UINT32_MAX?current->ppid:(int)pid);
+    if (!t) return INVALID_PARAMETER;
+    ConsoleSession target=tty_session(t);
+    if (!target.pgid) return INVALID_HANDLE;
+    if (!same_console(t,target)) return DENIED;
+
+    /* Reopen the terminal itself, independently of the target's redirected
+     * streams. Publish all handles in one syscall, or roll back every open. */
+    u64 stdio[3];
+    int opened[3]={-1,-1,-1};
+    Files *f=current->files;
+    if (!copyin(stdio,streams,sizeof(stdio))) return FAULT;
+    vm->console=target;
+    u32 status=FAULT;
+    for (int i=0;i<3;i++) {
+        if (vm->explicit_stdio && stdio[i]) continue;
+        int fd=open_file("/dev/tty",2,false);
+        if (fd<0) {
+            status=fd==-E_MFILE || fd==-E_NOMEM?NO_MEMORY:INVALID_HANDLE;
+            goto fail;
+        }
+        /* The CRT uses slots 0..2 directly. A redirected file can still
+         * occupy one of them even after SetStdHandle(NULL). */
+        if (!f->slot[i]) {
+            f->slot[i]=f->slot[fd]; f->slot[fd]=NULL;
+            fd=i;
+        }
+        f->slot[fd]->stream=i;
+        f->console[fd]=i?WIN_CONSOLE_OUTPUT:WIN_CONSOLE_INPUT;
+        f->access[fd]=file_access(0xc0000000);
+        opened[i]=fd;
+        stdio[i]=handle(fd);
+    }
+    if (!copyout(streams,stdio,sizeof(stdio))) goto fail;
+    vm->console_handler=0;
+    return SUCCESS;
+fail:
+    for (int i=0;i<3;i++) if (opened[i]>=0) close_fd(opened[i]);
+    vm->console=saved;
+    return status;
 }
 static bool directory_link(Node *node) {
     char path[PATH_MAX];
@@ -653,9 +734,10 @@ static u32 spawn(u64 *a) {
         Node *dir=lookup(cwd,false);
         if (!dir || dir->kind!=DIRECTORY) return NOT_FOUND;
     } else strcopy(cwd,sizeof(cwd),current->cwd);
-    if (req.flags&~(SF_SPAWN_SUSPENDED|SF_SPAWN_DETACHED)) return INVALID_PARAMETER;
+    if (req.flags&~(SF_SPAWN_SUSPENDED|SF_SPAWN_DETACHED|SF_SPAWN_EXPLICIT_STDIO)) return INVALID_PARAMETER;
     NtSpawn opts={.stdio={-1,-1,-1},.suspended=req.flags&SF_SPAWN_SUSPENDED,
-                  .detached=req.flags&SF_SPAWN_DETACHED,.inherit=req.inherit};
+                  .detached=req.flags&SF_SPAWN_DETACHED,.inherit=req.inherit,
+                  .explicit_stdio=req.flags&SF_SPAWN_EXPLICIT_STDIO,.console=tty_session(current)};
     for (int i=0;i<3;i++) if (req.stdio[i]) {
         int fd=slot(req.stdio[i]);
         if (!object(fd,FILE_OBJ) && !object(fd,PIPE_OBJ)) return INVALID_HANDLE;
@@ -1458,6 +1540,9 @@ static u32 dispatch(u32 nr, u64 *a) {
         return process_info(args);
     }
     case SfConsole: {
+        if (a[1]==SF_CONSOLE_ATTACH) return attach_console(a[0],a[2]);
+        if (a[1]==SF_CONSOLE_FREE) return free_console(a[2]);
+        if (a[1]==SF_CONSOLE_PROCESSES) return console_processes(a[0],a[2]);
         if (a[1]==SF_CONSOLE_HANDLER) {
             if (a[2] && !vm_check(current->vm,a[2],1,REQUIRE_EXEC)) return FAULT;
             current->vm->console_handler=a[2]; return SUCCESS;

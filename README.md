@@ -23,7 +23,7 @@ make -j8 all build/shell.img build/sfos/boot.img
 ./run.sh gui
 ```
 
-`./run.sh test` boots the kernel and checks [39 serial markers](docs/serial.log) and the exit status. `./run.sh gui` opens the small offline Bash image. For a serial terminal, use `./run.sh` or `make shell`. At the `sf#` prompt, try `uname -a`, `hello.exe | cat` and, in the QEMU window, `xstart`.
+`./run.sh test` boots the kernel and checks [40 serial markers](docs/serial.log) and the exit status. `./run.sh gui` opens the small offline Bash image. For a serial terminal, use `./run.sh` or `make shell`. At the `sf#` prompt, try `uname -a`, `hello.exe | cat` and, in the QEMU window, `xstart`.
 
 ### Desktop and terminals
 
@@ -135,7 +135,9 @@ The launcher uses the SFOS volume when available. Without a volume or seed, `exe
 
 `CONIN$` and `CONOUT$` follow the controlling console or graphical PTY even when Bash redirects a standard stream. [Console handles](docs/desktop.md#windows-console-handles) retain their direction and access rights through duplication and inheritance. `ReadConsoleW` and `WriteConsoleW` convert between UTF-16 and the terminal's UTF-8 byte stream. `GetConsoleScreenBufferInfo` reports the current grid size.
 
-`CreateProcessW` supports `DETACHED_PROCESS` and `CREATE_NO_WINDOW` for running children without the parent's console. Use `STARTF_USESTDHANDLES` to redirect a child to files or pipes. Missing standard streams return `NULL` from `GetStdHandle`. The [PE regression](tests/windows.c) checks pipe output across Ctrl+C and verifies that Bash waits for the process even when its main thread exits first.
+`AttachConsole`, `FreeConsole` and `GetConsoleProcessList` support process attachment, detachment and enumeration. Attachment is limited to the originating terminal session and display VT; raw `Z:\dev\pts\N`, `/dev/console` and VT paths cannot bypass the same boundary. An attached child keeps explicit non-null standard handles, while missing streams are connected to its console. A detached process or SCM service cannot attach to an unrelated session or open a physical console behind redirected streams.
+
+`CreateProcessW` supports `DETACHED_PROCESS` and `CREATE_NO_WINDOW` for running children without the parent's console. Use `STARTF_USESTDHANDLES` to redirect a child to files or pipes. Missing standard streams return `NULL` from `GetStdHandle`. The [PE regression](tests/windows.c) checks attachment errors, console process lists, same-PTY access, rejection of another PTY and VT, pipe output across Ctrl+C, and process lifetime after its main thread exits.
 
 ### Windows file operations
 

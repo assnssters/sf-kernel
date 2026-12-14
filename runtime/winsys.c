@@ -212,6 +212,17 @@ EXPORT LONG WINAPI CompareFileTime(const FILETIME *a,const FILETIME *b) {
 }
 static PHANDLER_ROUTINE ctrl[16];
 static BOOL ignore_ctrl;
+static BOOL change_console(DWORD pid,ULONG_PTR op) {
+    if (!success(SfConsole((HANDLE)(ULONG_PTR)pid,op,standard_handles()))) return FALSE;
+    for (unsigned i=0;i<16;i++) ctrl[i]=NULL;
+    ignore_ctrl=FALSE;
+    return TRUE;
+}
+EXPORT BOOL WINAPI AttachConsole(DWORD pid) { return change_console(pid,SF_CONSOLE_ATTACH); }
+EXPORT BOOL WINAPI FreeConsole(void) { return change_console(0,SF_CONSOLE_FREE); }
+EXPORT DWORD WINAPI GetConsoleProcessList(LPDWORD list,DWORD count) {
+    return success(SfConsole(list,SF_CONSOLE_PROCESSES,&count))?count:0;
+}
 static DWORD WINAPI control_event(void *arg) {
     DWORD event=(ULONG_PTR)arg;
     if (!event && ignore_ctrl) return 0;

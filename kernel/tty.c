@@ -14,6 +14,7 @@ typedef struct {
     Pipe output;
     Node *slave;
     int session;
+    unsigned display_tty;
     u16 size[4];
     bool locked,hung_up,opened;
 } Pty;
@@ -32,10 +33,20 @@ static Terminal *terminal(unsigned index) {
     }
     return t;
 }
-static Pty *session_pty(void) {
+static Pty *session_pty(int sid) {
+    if (!sid) return NULL;
     for (unsigned i=0;i<COUNT(pairs);i++)
-        if (pairs[i] && !pairs[i]->hung_up && pairs[i]->session==current->sid) return pairs[i];
+        if (pairs[i] && !pairs[i]->hung_up && pairs[i]->session==sid) return pairs[i];
     return NULL;
+}
+static ConsoleSession binding(const Task *t) {
+    if (t->abi==WINDOWS) return t->vm->console;
+    return (ConsoleSession){t->sid,t->pgid,t->detached_console};
+}
+ConsoleSession tty_session(const Task *t) {
+    ConsoleSession s=binding(t);
+    if (s.pty && !session_pty(s.sid)) s.pgid=0;
+    return s;
 }
 int tty_open(Object *o) {
     Node *n=o->node;
@@ -47,42 +58,69 @@ int tty_open(Object *o) {
         if (!p) return -E_NOMEM;
         p->slave=devpts_add(i);
         if (!p->slave) { kfree(p); return -E_NOMEM; }
-        p->input.term=defaults; p->locked=true;
+        p->input.term=defaults; p->locked=true; p->display_tty=current->tty;
         o->tty=TTY_COUNT+i; pairs[i]=p;
         return 0;
     }
-    if (equal(n->path,"/dev/tty") && current->detached_console) {
-        Pty *p=session_pty();
-        if (!p) return -E_NXIO;
-        o->node=n=p->slave;
+    if (equal(n->path,"/dev/tty")) {
+        ConsoleSession s=binding(current);
+        if (!s.pgid) return -E_NXIO;
+        if (s.pty) {
+            Pty *p=session_pty(s.sid);
+            if (!p) return -E_NXIO;
+            o->node=n=p->slave;
+        }
     }
     if (n->kind==PTS) {
         Pty *p=pairs[n->ino];
         if (!p || p->hung_up || p->locked) return -E_IO;
-        if (!(o->flags&256) && current->detached_console && current->pid==current->sid && !p->session && !session_pty()) {
+        if (current->abi==WINDOWS) {
+            ConsoleSession s=tty_session(current);
+            if (!s.pgid || !s.pty || s.sid!=p->session || current->tty!=p->display_tty) return -E_ACCES;
+        }
+        if (current->abi==LINUX && !(o->flags&256) && current->detached_console && current->pid==current->sid &&
+            !p->session && !session_pty(current->sid)) {
             p->session=current->sid; p->input.foreground=current->pgid;
         }
         o->tty=TTY_COUNT+n->ino; p->opened=true;
         return 0;
     }
     o->tty=current->tty;
-    if (starts(n->path,"/dev/tty") && n->path[8]>='1' && n->path[8]<'1'+TTY_COUNT) o->tty=n->path[8]-'1';
+    if (starts(n->path,"/dev/tty") && n->path[8]>='1' && n->path[8]<'1'+TTY_COUNT) {
+        o->tty=n->path[8]-'1';
+        if (current->abi==WINDOWS) {
+            ConsoleSession s=tty_session(current);
+            if (!s.pgid || s.pty || o->tty!=current->tty) return -E_ACCES;
+        }
+    }
+    if (current->abi==WINDOWS && n->kind==CONSOLE) {
+        ConsoleSession s=tty_session(current);
+        bool physical=equal(n->path,"/dev/console") || equal(n->path,"/dev/ttyS0") ||
+                      (starts(n->path,"/dev/tty") && n->path[8]>='1' && n->path[8]<'1'+TTY_COUNT);
+        if (!s.pgid || (physical && (s.pty ||
+            (equal(n->path,"/dev/ttyS0") && current->tty)))) return -E_ACCES;
+    }
     if (equal(n->path,"/dev/ttyS0")) o->tty=0;
     return 0;
 }
-static void notify(Pty *p,unsigned sig) {
-    if (!p->session || !p->input.foreground) return;
+static void notify(unsigned index,unsigned sig) {
+    Pty *p=index>=TTY_COUNT?pairs[index-TTY_COUNT]:NULL;
+    int group=terminal(index)->foreground;
+    if (!group || (p && !p->session)) return;
     for (unsigned i=0;i<MAX_TASK;i++) {
         Task *t=task_at(i);
-        if (!t || t->sid!=p->session || t->pgid!=p->input.foreground) continue;
-        if (t->abi==WINDOWS?process_find(t->pid)==t:t->tid==t->pid) send_signal(t->tid,sig);
+        if (!t) continue;
+        /* A hangup still goes to the last foreground group. */
+        ConsoleSession s=binding(t);
+        if (s.pgid!=group || (p?(!s.pty || s.sid!=p->session):(s.pty || t->tty!=index))) continue;
+        if (t->abi==WINDOWS?process_find(t->pid)==t:!p || t->tid==t->pid) send_signal(t->tid,sig);
     }
 }
 void tty_end_session(int sid) {
     for (unsigned i=0;i<COUNT(pairs);i++) {
         Pty *p=pairs[i];
         if (!p || p->session!=sid) continue;
-        if (!p->hung_up) notify(p,1);
+        if (!p->hung_up) notify(TTY_COUNT+i,1);
         p->session=p->input.foreground=0;
     }
 }
@@ -91,7 +129,7 @@ void tty_close(Object *o) {
     Pty *p=pairs[id];
     if (o->node->kind==PTMX) {
         p->hung_up=true; p->slave->path[0]=0;
-        notify(p,1); /* SIGHUP to the foreground job */
+        notify(o->tty,1); /* SIGHUP to the foreground job */
     }
     if (p->hung_up && !p->slave->opened) { pairs[id]=NULL; kfree(p); }
 }
@@ -163,8 +201,7 @@ static void input(unsigned index,u8 c) {
             /* The PTY's interactive shell prints its own newline on SIGINT. */
             if (index<TTY_COUNT) tty_putc(index,'\n');
         }
-        if (index>=TTY_COUNT) notify(pairs[index-TTY_COUNT],2);
-        else signal_group(t->foreground,2);
+        notify(index,2);
         return;
     }
     if (canonical && (c==term->cc[2] || c==8 || c==term->cc[3])) {
@@ -344,12 +381,12 @@ int tty_ioctl(int fd,unsigned request,u64 ptr) {
         return 0;
     case 0x540e: /* TIOCSCTTY */
         if (p) {
-            Pty *owned=session_pty();
+            Pty *owned=session_pty(current->sid);
             if (master || current->sid!=current->pid || !current->detached_console ||
                 (p->session && p->session!=current->sid) || (owned && owned!=p)) return -E_PERM;
             p->session=current->sid; t->foreground=current->pgid; return 0;
         }
-        if (session_pty()) return -E_PERM;
+        if (session_pty(current->sid)) return -E_PERM;
         current->tty=o->tty; current->detached_console=false;
         t->foreground=current->pgid; t->video=true; return 0;
     case 0x540f:
@@ -375,7 +412,7 @@ int tty_ioctl(int fd,unsigned request,u64 ptr) {
         if (!p) return -E_NOTTY;
         if (!copyin(size,ptr,sizeof(size))) return -E_FAULT;
         if (memcmp(p->size,size,sizeof(size))) {
-            memcpy(p->size,size,sizeof(size)); notify(p,28);
+            memcpy(p->size,size,sizeof(size)); notify(o->tty,28);
         }
         return 0;
     case 0x5429:

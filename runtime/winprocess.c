@@ -126,14 +126,16 @@ EXPORT BOOL WINAPI CreateProcessW(LPCWSTR app,LPWSTR cmd,LPSECURITY_ATTRIBUTES p
         while (*s++) {}
     }
     BOOL detached=!!(flags&(DETACHED_PROCESS|CREATE_NO_WINDOW));
+    BOOL explicit_stdio=!!(si->dwFlags&STARTF_USESTDHANDLES);
     STARTUPINFOW defaults={0};
-    if (!(si->dwFlags&STARTF_USESTDHANDLES)) {
+    if (!explicit_stdio) {
         if (!detached) GetStartupInfoW(&defaults);
         si=&defaults;
     }
     SfSpawnInfo req={.path=(ULONG_PTR)(app?name:argv[0]),.cwd=dir?(ULONG_PTR)cwd:0,
         .argv=(ULONG_PTR)argv,.env=(ULONG_PTR)env,.inherit=inherit,
-        .flags=(flags&CREATE_SUSPENDED?SF_SPAWN_SUSPENDED:0)|(detached?SF_SPAWN_DETACHED:0),
+        .flags=(flags&CREATE_SUSPENDED?SF_SPAWN_SUSPENDED:0)|(detached?SF_SPAWN_DETACHED:0)|
+               (explicit_stdio?SF_SPAWN_EXPLICIT_STDIO:0),
         .stdio={(ULONG_PTR)si->hStdInput,(ULONG_PTR)si->hStdOutput,(ULONG_PTR)si->hStdError}};
     LONG rc=SfSpawn(&req,out);
     if ((DWORD)rc==0xc0000034) {

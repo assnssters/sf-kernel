@@ -320,6 +320,12 @@ int nt_spawn(const char *path,const char *cwd,const Args *args,const NtSpawn *op
     current=t;
     int rc=exec_image(path,args);
     current=parent;
+    if (!rc && t->abi==WINDOWS) {
+        /* A service starts outside every interactive console scope. */
+        t->vm->console=opts->console;
+        if (opts->detached) t->vm->console.pgid=0;
+        t->vm->explicit_stdio=opts->explicit_stdio;
+    }
     if (!rc) return t->tid;
     files_release(t->files); t->state=UNUSED;
     return rc;

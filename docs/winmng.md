@@ -52,7 +52,7 @@ sc.exe interrogate WinMNG
 sc.exe query WinMNG
 ```
 
-`4 RUNNING` and a nonzero PID indicate that WinMNG reported readiness. Open `http://127.0.0.1:8765/` on the host. The service runs in a separate session with `C:\Windows\System32` as its working directory and standard streams connected to `/dev/null`. It has no controlling console, so it cannot open `CONIN$` to read your terminal. The display VT still determines which screen Monitor can capture. See `/root/.winmng/winmng.log` for application errors. A second live listener on the same port can cause Winsock error 10048.
+`4 RUNNING` and a nonzero PID indicate that WinMNG reported readiness. Open `http://127.0.0.1:8765/` on the host. The service runs in a separate session with `C:\Windows\System32` as its working directory and standard streams connected to `/dev/null`. It has no console scope, so it cannot attach to your terminal, open `CONIN$`, reach a graphical PTY or open `/dev/console` through a raw device path. The display VT still determines which screen Monitor can capture. See `/root/.winmng/winmng.log` for application errors. A second live listener on the same port can cause Winsock error 10048.
 
 ```sh
 sc.exe stop WinMNG

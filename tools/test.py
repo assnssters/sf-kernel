@@ -18,6 +18,7 @@ required = [r'PMM heap page isolation', r'ELF64 /init pid=1 ring=3', r'PID 1 mus
             r'VFS ext2 dev proc sys tmp FD', r'vector=14 .* error=0x7', r'fork wait mmap',
             r'FAT32 fragmented cluster chain', r'PTY isolation, canonical and raw I/O, resize, interrupt and hangup',
             r'Win32 CONIN\$ CONOUT\$ PTY Unicode, redirection, inherited rights, resize, short writes and Ctrl\+C',
+            r'Win32 AttachConsole, FreeConsole, process list, pipe preservation and shared Ctrl\+C',
             r'munmap reclaims data and empty page tables before exit',
             r'failed ELF and PE execve preserve process', r'32 fork exit wait cycles reclaim all pages',
             r'signals rt_sigreturn clone futex', r'timer concurrent processes', r'Linux ELF execve',

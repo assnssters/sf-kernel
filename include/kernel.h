@@ -67,10 +67,15 @@ typedef struct {
     u32 protection;
 } VmRegion;
 typedef struct { u64 reads,writes,other,read_bytes,write_bytes,other_bytes; } IoCounters;
+/* Win32 threads share a console. Keep the originating session when detached
+ * (pgid == 0) so a child can reconnect only within that session. */
+typedef struct { int sid,pgid; bool pty; } ConsoleSession;
 typedef struct {
     u64 root, brk_base, brk, next, thread_top, thread_start;
     struct PeLoader *loader;
     u64 created, user_time, kernel_time, console_handler;
+    ConsoleSession console;
+    bool explicit_stdio;
     size_t mapped,peak_mapped,private_pages,peak_private;
     IoCounters io;
     VmRegion regions[128];
@@ -400,7 +405,8 @@ int signal_return(void);
 void yield(void);
 Frame *schedule(bool);
 void linux_call(Syscall *);
-void nt_init_stdio(void);
+ConsoleSession tty_session(const Task *);
+void nt_init_stdio(Vm *);
 void nt_interrupt_console(void);
 void nt_call(Frame *);
 
@@ -414,7 +420,8 @@ int exec_image(const char *, const Args *);
 int copy_strings(u64,char [][ARG_SIZE]);
 typedef struct {
     int stdio[3];
-    bool suspended,inherit,detached;
+    bool suspended,inherit,detached,explicit_stdio;
+    ConsoleSession console;
     unsigned denied;
 } NtSpawn;
 int nt_spawn(const char *,const char *,const Args *,const NtSpawn *);

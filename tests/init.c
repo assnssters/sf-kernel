@@ -176,9 +176,13 @@ static void pty_receive(int master,void *data,size_t len) {
 static void windows_console(void) {
     int master=posix_openpt(O_RDWR|O_NOCTTY|O_NONBLOCK);
     CHECK(master>=0 && !grantpt(master) && !unlockpt(master));
+    int other=posix_openpt(O_RDWR|O_NOCTTY|O_NONBLOCK);
+    CHECK(other>=0 && !grantpt(other) && !unlockpt(other));
     int slave=ioctl(master,TIOCGPTPEER,O_RDWR|O_NOCTTY);
+    int own_number,other_number;
+    CHECK(slave>=0 && !ioctl(master,TIOCGPTN,&own_number) && !ioctl(other,TIOCGPTN,&other_number));
     struct winsize size={27,93,0,0};
-    CHECK(slave>=0 && !ioctl(master,TIOCSWINSZ,&size));
+    CHECK(!ioctl(master,TIOCSWINSZ,&size));
     char data[9000];
     CHECK(write(master,"old\n",4)==4);
     pty_receive(master,data,5);
@@ -188,7 +192,12 @@ static void windows_console(void) {
         int file=open("/tmp/redirected",O_CREAT|O_WRONLY|O_TRUNC,0600);
         CHECK(file>=0 && !close(master) && setsid()==getpid() && !ioctl(slave,TIOCSCTTY,0));
         CHECK(dup2(slave,0)==0 && dup2(file,1)==1 && dup2(slave,2)==2 && !close(file) && !close(slave));
-        char *args[]={"/bin/native.exe",NULL},*env[]={"SF_PTY_TEST=1",NULL};
+        char own[48],other_path[48],own_env[64],other_env[64];
+        snprintf(own,sizeof(own),"SF_OWN_PTS=/dev/pts/%d",own_number);
+        snprintf(other_path,sizeof(other_path),"SF_OTHER_PTS=/dev/pts/%d",other_number);
+        snprintf(own_env,sizeof(own_env),"%s",own);
+        snprintf(other_env,sizeof(other_env),"%s",other_path);
+        char *args[]={"/bin/native.exe",NULL},*env[]={"SF_PTY_TEST=1",own_env,other_env,NULL};
         execve(args[0],args,env);
         _exit(127);
     }
@@ -203,8 +212,8 @@ static void windows_console(void) {
     CHECK(!memcmp(data,expected,sizeof(expected)-1));
     pty_receive(master,data,sizeof(data));
     for (unsigned i=0;i<sizeof(data);i++) CHECK(data[i]=='a'+(int)(i%26));
-    pty_receive(master,data,1);
-    CHECK(data[0]=='C');
+    pty_receive(master,data,2);
+    CHECK(data[0]=='A' && data[1]=='C');
     /* Let the worker block in ReadFile while the main thread waits on the event. */
     usleep(50000);
     CHECK(write(master,"\3",1)==1);
@@ -212,9 +221,10 @@ static void windows_console(void) {
     CHECK(data[0]=='D' && waitpid(pid,NULL,WNOHANG)==0);
     CHECK(write(master,"\3",1)==1);
     child(pid,0);
-    CHECK(!close(master));
+    CHECK(!close(other) && !close(master));
     expect("/tmp/redirected","redirected");
     SAY("[pass] Win32 CONIN$ CONOUT$ PTY Unicode, redirection, inherited rights, resize, short writes and Ctrl+C");
+    SAY("[pass] Win32 AttachConsole, FreeConsole, process list, pipe preservation and shared Ctrl+C");
 }
 static void run(char *file, int expected) {
     int pid = fork();

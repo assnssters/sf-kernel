@@ -215,6 +215,16 @@ static void install(SC_HANDLE m) {
 int main(int argc,char **argv) {
     CHECK(argc>=2);
     if (!strcmp(argv[1],"--host") || !strcmp(argv[1],"--ansi")) {
+        DWORD pid;
+        ERROR_IS(AttachConsole(ATTACH_PARENT_PROCESS),ERROR_ACCESS_DENIED);
+        ERROR_IS(AttachConsole(1),ERROR_ACCESS_DENIED);
+        ERROR_IS(GetConsoleProcessList(&pid,1),ERROR_INVALID_HANDLE);
+        CHECK(CreateFileW(L"Z:\\dev\\console",GENERIC_READ|GENERIC_WRITE,
+                          FILE_SHARE_READ|FILE_SHARE_WRITE,NULL,OPEN_EXISTING,0,NULL)==INVALID_HANDLE_VALUE &&
+              GetLastError()==ERROR_ACCESS_DENIED);
+        CHECK(CreateFileW(L"Z:\\dev\\tty1",GENERIC_READ|GENERIC_WRITE,
+                          FILE_SHARE_READ|FILE_SHARE_WRITE,NULL,OPEN_EXISTING,0,NULL)==INVALID_HANDLE_VALUE &&
+              GetLastError()==ERROR_ACCESS_DENIED);
         HANDLE in=CreateFileW(L"CONIN$",GENERIC_READ,FILE_SHARE_READ,NULL,OPEN_EXISTING,0,NULL);
         CHECK(in==INVALID_HANDLE_VALUE && GetLastError()==ERROR_FILE_NOT_FOUND);
     }
