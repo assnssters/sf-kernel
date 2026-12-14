@@ -4,6 +4,7 @@ static volatile u32 *pixels;
 static unsigned width, height, stride;
 static struct {
     int pid;
+    bool widgets;
     unsigned tty,head,used;
     SfDisplayInfo mode;
     SfInput queue[128];
@@ -42,6 +43,7 @@ i64 framebuffer_read(u64 dst,size_t len,u64 *pos) {
     return len;
 }
 bool display_active(unsigned tty) { return display.pid && display.tty==tty; }
+bool display_widgets(unsigned tty) { return display_active(tty) && display.widgets; }
 bool display_input(unsigned tty,SfInput event) {
     if (!display_active(tty)) return false;
     if (display.used<COUNT(display.queue)) {
@@ -246,12 +248,54 @@ int display_ioctl(unsigned tty,unsigned op,u64 arg) {
         unsigned n=0;
         for (unsigned i=0;i<SF_WIN_COUNT;i++) {
             Window *w=display.windows[i]; if (!w) continue;
-            SfWindow out={.id=w->serial,.x=w->x,.y=w->y,.w=w->w,.h=w->h,.revision=w->revision};
+            SfWindow out={.id=w->serial,.x=w->x,.y=w->y,.w=w->w,.h=w->h,.revision=w->revision,
+                          .controls=w->controls,.owner=w->owner};
             strcopy(out.title,sizeof(out.title),w->title); strcopy(out.text,sizeof(out.text),w->message);
             if (!copyout(arg+n*sizeof(out),&out,sizeof(out))) return -E_FAULT;
             n++;
         }
         return n;
+    }
+    case SF_DISPLAY_WIDGETS:
+        display.widgets=true;
+        return 0;
+    case SF_DISPLAY_CHILDREN: {
+        SfChildren s;
+        if (!copyin(&s,arg,sizeof(s))) return -E_FAULT;
+        for (unsigned i=0;i<SF_WIN_COUNT;i++) {
+            Window *w=display.windows[i];
+            if (!w || w->serial!=s.window) continue;
+            if (!w->children || s.revision!=w->controls) return -E_AGAIN;
+            return copyout(s.controls,w->children,SF_CONTROL_COUNT*sizeof(SfControl))?0:-E_FAULT;
+        }
+        return -E_NOENT;
+    }
+    case SF_DISPLAY_NOTIFY: {
+        SfNotification s;
+        if (!copyin(&s,arg,sizeof(s))) return -E_FAULT;
+        if (!s.control.token || s.control.text[SF_CONTROL_TEXT-1]) return -E_INVAL;
+        for (unsigned i=0;i<SF_WIN_COUNT;i++) {
+            Window *w=display.windows[i];
+            if (!w || w->serial!=s.window) continue;
+            if (!w->children || s.revision!=w->controls) return -E_AGAIN;
+            SfControl *c=&w->children[(s.control.token-1)%SF_CONTROL_COUNT];
+            if (c->token!=s.control.token || c->kind!=s.control.kind) return -E_INVAL;
+            SfMessage msg={w->serial,0x111,c->id&65535,c->token};
+            bool merge=false;
+            if (c->kind==SF_EDIT && w->queued) {
+                SfMessage *last=&w->messages[(w->first+w->queued-1)%COUNT(w->messages)];
+                merge=last->msg==msg.msg && last->param==msg.param;
+            }
+            if (!merge && w->queued==COUNT(w->messages)) return -E_AGAIN;
+            if (c->kind==SF_EDIT) {
+                msg.key|=0x300<<16; /* EN_CHANGE */
+                memcpy(c->text,s.control.text,sizeof(c->text));
+            } else if (c->kind==SF_BUTTON) c->checked=s.control.checked;
+            else return -E_INVAL;
+            if (!merge) w->messages[(w->first+w->queued++)%COUNT(w->messages)]=msg;
+            return 0;
+        }
+        return -E_NOENT;
     }
     case SF_DISPLAY_SURFACE: {
         SfSurface s;

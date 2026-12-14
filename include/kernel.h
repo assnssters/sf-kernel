@@ -244,9 +244,11 @@ typedef struct {
     bool visible;
     char title[96], message[256];
     unsigned tty,serial,first,queued;
-    u32 revision,*pixels,client_w,client_h;
+    u32 revision,*pixels,client_w,client_h,controls,owner;
+    SfControl *children;
     SfMessage messages[16];
 } Window;
+bool display_widgets(unsigned tty);
 typedef struct { unsigned ends, head, used; u8 data[8192]; } Pipe;
 enum ObjectKind { FILE_OBJ, THREAD_OBJ, KEY_OBJ, MUTEX_OBJ, WINDOW_OBJ, PIPE_OBJ, SOCK_OBJ, EPOLL_OBJ,
                   EVENT_OBJ, SEMAPHORE_OBJ, SECTION_OBJ, PORT_OBJ, PROCESS_OBJ, AFD_OBJ, MEMFD_OBJ, COUNTER_OBJ,

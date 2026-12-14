@@ -13,11 +13,11 @@ SF_NIC=e1000 SF_FORWARD=8765:8765 ./run.sh sfos
 make boot ROOTFS=alpine.tar.gz SF_NIC=rtl8139
 ```
 
-Linux and Windows share one lwIP instance and the `sf0` Ethernet interface. `GetAdaptersAddresses` and `GetIfTable2` report the selected device and its MAC address. If several adapters are present, SF selects the first supported model in the table's order. The PCI probe covers bus 0, function 0 on QEMU `pc`. ARM64 `virt` uses VirtIO MMIO. The small shell and regression images boot offline.
+Linux and Windows share one lwIP instance and the `sf0` Ethernet interface. `GetAdaptersAddresses` and `GetIfTable2` report the selected device and its MAC address. If several adapters are present, SF selects the first supported model in the table's order. The PCI probe covers bus 0, function 0 on QEMU `pc`. ARM64 `virt` uses VirtIO MMIO. The small shell image boots offline.
 
 QEMU normally supplies address `10.0.2.15`, gateway `10.0.2.2` and resolver `10.0.2.3` via DHCP. Look for `[net] sf0` and `[net] DHCP` in the serial log. With a card present, SF waits up to three seconds for the initial lease and continues DHCP in the background if needed.
 
-`SF_DNS=IPv4` overrides the DHCP resolver when packing an external boot disk. An optional `:port` selects the destination UDP port for the in-kernel Winsock resolver. Linux `/etc/resolv.conf` uses the address with the standard DNS port. Set `SF_FORWARD=host_port:guest_port` on `./run.sh sfos` or `./run.sh exe` to forward one TCP port on host loopback. See [WinMNG](winmng.md) for a working server example.
+`SF_DNS=IPv4` overrides the DHCP resolver when packing an external boot disk. An optional `:port` selects the destination UDP port for the in-kernel Winsock resolver. Linux `/etc/resolv.conf` uses the address with the standard DNS port. Set `SF_FORWARD=host_port:guest_port` on `./run.sh sfos` or `./run.sh exe` to forward one TCP port on host loopback.
 
 Winsock supports IPv4 stream and datagram sockets, nonblocking I/O, `select`, `WSAPoll`, single-address DNS A lookups, `getaddrinfo` and `GetAddrInfoW`. `GetAdaptersAddresses` exposes the DHCP prefix, gateway and resolver. The raw IPv4 interface accepts protocol numbers 1 through 254. The stack supplies the IPv4 header on send and includes it on receive. Payloads are limited to 1,480 bytes. IPv6, `IP_HDRINCL` and IP fragmentation are unsupported. QEMU user networking also limits which protocols can leave the guest.
 
@@ -38,9 +38,3 @@ Linux `ioctl`, Winsock `ioctlsocket` and synchronous `WSAIoctl` support `FIONBIO
 `sendmsg`, `recvmsg`, `writev` and `readv` preserve datagram boundaries across buffers. Windows supports synchronous `WSASend`, `WSASendTo`, `WSARecv` and `WSARecvFrom`. An undersized buffer sets Linux `MSG_TRUNC` or returns Winsock `WSAEMSGSIZE`. UDP payloads are limited to 1,472 bytes.
 
 Linux Unix-domain sockets support streams and datagrams, `socketpair`, abstract and pathname addresses, and `SCM_RIGHTS` for up to eight files, pipes, memfds or eventfds. Names are held in memory and released when the last reference to the bound socket closes. Local datagrams can carry up to 64 KiB each. Datagram receive queues hold at most 128 messages or 128 KiB of payload.
-
-## Verification
-
-`make -j8 test-nics` boots Alpine and a MinGW client on each of the three x86-64 adapters. Both download a fresh HTTP response with 256 KiB of test data to exercise ring reuse. Alpine verifies SHA-256 and Winsock checks every byte and the adapter counters. Logs are in `build/network*.log` and `build/winsock*.log`.
-
-For a single adapter use `make test-net SF_NIC=e1000` or `make test-winsock SF_NIC=rtl8139`. Both tests check scatter/gather UDP, empty datagrams and truncation. The Linux test also runs `ifconfig`, `route`, DNS and ICMP echo. The Windows test includes DNS, a missing name, raw IPv4 on guest loopback, conflicting TCP listeners and a restart after FIN. `make test-tls` runs Linux curl against an ephemeral HTTPS origin and checks certificate rejection. The local servers bind to `127.0.0.1` and use ephemeral ports.

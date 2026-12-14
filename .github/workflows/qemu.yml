@@ -43,15 +43,53 @@ jobs:
         with:
           persist-credentials: false
           submodules: ${{ matrix.suite != 'arm64' }}
-      - name: Build and run guests
-        run: ./test-qemu.sh "${{ matrix.suite }}"
-      - name: Save serial logs and framebuffer captures
-        if: always()
+      - name: Build shell and audit DLL imports
+        if: matrix.suite == 'core'
+        run: make -j4 all winapi
+      - name: Build ARM64 shell
+        if: matrix.suite == 'arm64'
+        run: make -j4 arm64-image
+      - name: Build the single-drive SFOS image
+        if: matrix.suite == 'sfos'
+        run: |
+          curl -fL --retry 3 https://github.com/assnssters/sfos/releases/download/v1.1.0/sfos-v1.1.0-amd64.ext4.gz -o sfos.ext4.gz
+          echo '77c16363063ae079ba41ae4a74d59d0b9672510ac35e2555a3e66bd85d5e9489  sfos.ext4.gz' | sha256sum -c -
+          make -j4 raw WINDOWS=win64 SFOS_FS=sfos.ext4.gz
+          cp --sparse=always --reflink=auto state/raw/sfos-native.img build/sfos-native.img
+      - name: Boot the product in QEMU
+        timeout-minutes: 6
+        env:
+          SUITE: ${{ matrix.suite }}
+        run: |
+          python3 - <<'PY'
+          import os, subprocess, sys
+          def boot(target, prompt, command):
+              with subprocess.Popen(['make', '-s', target], stdin=subprocess.PIPE, stdout=subprocess.PIPE) as p:
+                  output = b''
+                  while prompt not in output:
+                      data = p.stdout.read1(4096)
+                      if not data:
+                          sys.exit('Boot failed')
+                      sys.stdout.buffer.write(data)
+                      output = (output + data)[-4096:]
+                  sys.stdout.buffer.write(p.communicate(command + b'\n')[0])
+                  if p.returncode:
+                      sys.exit(p.returncode)
+          if os.environ['SUITE'] == 'arm64':
+              boot('arm64', b'sfsh$', b'uname\nexit')
+          elif os.environ['SUITE'] == 'core':
+              boot('run', b'sf#', b'uname -m && exit')
+          else:
+              boot('raw-usb', b'sfos#', b'echo persistent > /root/medium && sync && exit')
+              boot('raw-run', b'sfos#', b'grep -qx persistent /root/medium && dpkg --audit && exit')
+          PY
+      - name: Save boot image
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: qemu-${{ matrix.suite }}
+          name: sf-${{ matrix.suite }}
           path: |
-            build/*.log
-            build/*.png
-            build/aarch64/*.log
+            build/sf.img
+            build/sfos-native.img
+            build/aarch64/app.elf
+          if-no-files-found: error
           retention-days: 14

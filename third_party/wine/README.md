@@ -1,1 +1,22 @@
-`argv.c` contains `CommandLineToArgvW` from [Wine 11.0 shcore](https://github.com/wine-mirror/wine/blob/db11d0fe6a169c457e23d007e20404643d067aa8/dlls/shcore/main.c#L265-L520), extracted with MinGW headers for SF shell32. The function is LGPL-2.1-or-later. See `COPYING.LIB`. Run `make build/root/Windows/System32/shell32.dll` to rebuild the replaceable DLL.
+# Wine source in SF
+
+The x86-64 runtime includes selected implementations from [Wine 11.0](https://github.com/wine-mirror/wine/tree/db11d0fe6a169c457e23d007e20404643d067aa8/dlls) under [LGPL-2.1-or-later](COPYING.LIB). The files retain their original copyright notices. `import.py` records the source paths and ranges, replaces Wine's internal includes and adds export attributes. `port.h` supplies the MinGW declarations and small local helpers for freestanding builds.
+
+| SF DLL | Wine implementation |
+| --- | --- |
+| `shell32` | `shcore/main.c` command line parsing in `argv.c` |
+| `ntdll` | `rtlbitmap.c` bitmaps and runs |
+| `kernelbase` | `path.c` PathCch operations |
+| `crypt32` | `base64.c` binary, Base64 and hex conversion |
+| `user32` | `uitools.c` rectangles, `wsprintf.c` formatting, `lstr.c` OEM conversions and `msgbox.c` entry points |
+
+SF loads PE files and handles NT calls. `MessageBoxIndirect` and child controls use [SF USER32](../../runtime/user32.c) and the Plasma display owner. No Wine server or Wine desktop is required.
+
+To reproduce the import, use a local Wine checkout containing the pinned commit. The build uses the checked-in C files directly.
+
+```sh
+python3 third_party/wine/import.py /path/to/wine
+make -j4 winapi
+```
+
+Rebuild or replace individual DLLs in `build/root/Windows/System32/` before packing an image. The archive includes `/Windows/COPYING.LIB`. `WINDOWS=off` omits this runtime.

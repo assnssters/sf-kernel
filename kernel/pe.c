@@ -129,7 +129,9 @@ static Module *library(Loader *l, const char *name,bool load) {
         leaf[i]=(c>='A' && c<='Z')?c+32:c;
     }
     if (!ext) memcpy(leaf+n,".dll",5);
-    if (starts(leaf,"api-ms-win-crt-")) name="ucrtbase.dll";
+    if (equal(leaf,"ntoskrnl.exe")) name="ntoskrnl.dll";
+    else if (starts(leaf,"api-ms-win-crt-")) name="ucrtbase.dll";
+    else if (starts(leaf,"api-ms-win-core-path-") || equal(leaf,"pathcch.dll")) name="kernelbase.dll";
     else if (starts(leaf,"api-ms-win-core-") || starts(leaf,"ext-ms-win-kernel32-")) name="kernel32.dll";
     else if (starts(leaf,"api-ms-win-security-")) name="advapi32.dll";
     else if (!ext) { memcpy(leaf,name,n); name=leaf; }

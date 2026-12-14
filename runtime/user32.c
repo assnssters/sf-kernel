@@ -1,6 +1,7 @@
 #define _USER32_
 #include <windows.h>
 #include "display.h"
+#include "controls.h"
 
 #define EXPORT __declspec(dllexport)
 __declspec(dllimport) int NtUserMessageBox(const char *, const char *);
@@ -9,29 +10,61 @@ __declspec(dllimport) int NtUserShowWindow(HWND, int);
 __declspec(dllimport) int NtUserDrawText(HDC, const char *, int);
 __declspec(dllimport) int NtUserDestroyWindow(HWND);
 __declspec(dllimport) int SfWindowMessage(HWND,SfMessage *,int);
-static int display(const char *title, const char *text) {
-    int result=NtUserMessageBox(title,text);
-    if (result!=-1) return result;
+static int display(HWND owner,const char *title,SfControl *dialog) {
     int bounds[]={-1,-1,380,168};
     HWND h=NtUserCreateWindowEx(title,bounds);
     if (!h) return 0;
-    NtUserShowWindow(h,SW_SHOW);
-    NtUserDrawText((HDC)h,text,lstrlenA(text));
+    int native=SfWindowControl(h,SF_CONTROL_SET,dialog,owner),result=0;
+    if (!native) {
+        char text[256];
+        if ((dialog->style&MB_TYPEMASK)!=MB_OK ||
+            !WideCharToMultiByte(CP_UTF8,0,(WCHAR *)dialog->text,-1,text,sizeof(text),NULL,NULL)) {
+            SetLastError(ERROR_NOT_SUPPORTED); goto done;
+        }
+        result=NtUserMessageBox(title,text);
+        if (result!=-1) goto done;
+        result=0;
+        NtUserDrawText((HDC)h,text,lstrlenA(text));
+    }
+    if (!NtUserShowWindow(h,SW_SHOW)) goto done;
     for (;;) {
         SfMessage m;
         int rc=SfWindowMessage(h,&m,1);
-        if (rc<0 || (rc && (m.msg==WM_CLOSE || m.msg==WM_LBUTTONUP ||
-            (m.msg==WM_KEYDOWN && (m.key==VK_RETURN || m.key==VK_ESCAPE))))) break;
+        if (rc<0) break;
+        if (rc && m.msg==WM_COMMAND) { result=m.key; break; }
+        if (rc && (m.msg==WM_CLOSE || (!native && (m.msg==WM_LBUTTONUP ||
+            (m.msg==WM_KEYDOWN && (m.key==VK_RETURN || m.key==VK_ESCAPE)))))) {
+            result=(dialog->style&MB_TYPEMASK)==MB_OK?IDOK:IDCANCEL;
+            break;
+        }
         Sleep(10);
     }
-    NtUserDestroyWindow(h); return IDOK;
+done:
+    NtUserDestroyWindow(h);
+    return result;
 }
-/* Absolute dispatch pointer also exercises DIR64 when rebased. */
-static int (*volatile message_box)(const char *,const char *) = display;
-EXPORT int WINAPI MessageBoxA(HWND owner, const char *text, const char *caption, unsigned flags) {
-    (void)owner;
-    (void)flags;
-    return message_box(caption ? caption : "Message", text ? text : "");
+EXPORT int WINAPI MessageBoxIndirectW(const MSGBOXPARAMSW *p) {
+    if (!p || p->cbSize!=sizeof(*p) || (p->dwStyle&MB_TYPEMASK)>MB_CANCELTRYCONTINUE) return 0;
+    char title[96]="Message";
+    SfControl dialog={.kind=SF_DIALOG,.token=1,.style=p->dwStyle};
+    if (p->lpszCaption && (IS_INTRESOURCE(p->lpszCaption) ||
+        !WideCharToMultiByte(CP_UTF8,0,p->lpszCaption,-1,title,sizeof(title),NULL,NULL))) return 0;
+    if (p->lpszText) {
+        if (IS_INTRESOURCE(p->lpszText) || lstrlenW(p->lpszText)>=SF_CONTROL_TEXT) return 0;
+        lstrcpyW((WCHAR *)dialog.text,p->lpszText);
+    }
+    return display(p->hwndOwner,title,&dialog);
+}
+EXPORT int WINAPI MessageBoxIndirectA(const MSGBOXPARAMSA *p) {
+    WCHAR title[96],text[SF_CONTROL_TEXT];
+    if (!p || p->cbSize!=sizeof(*p)) return 0;
+    if (p->lpszCaption && (IS_INTRESOURCE(p->lpszCaption) ||
+        !MultiByteToWideChar(CP_ACP,0,p->lpszCaption,-1,title,96))) return 0;
+    if (p->lpszText && (IS_INTRESOURCE(p->lpszText) ||
+        !MultiByteToWideChar(CP_ACP,0,p->lpszText,-1,text,SF_CONTROL_TEXT))) return 0;
+    MSGBOXPARAMSW params={.cbSize=sizeof(params),.hwndOwner=p->hwndOwner,.dwStyle=p->dwStyle,
+        .lpszCaption=p->lpszCaption?title:NULL,.lpszText=p->lpszText?text:NULL};
+    return MessageBoxIndirectW(&params);
 }
 
 /* Keep callbacks in user mode. Kernel window handles own the drawing state. */
@@ -68,8 +101,13 @@ EXPORT ATOM WINAPI RegisterClassA(const WNDCLASSA *wc) {
     }
     return 0;
 }
-EXPORT HWND WINAPI CreateWindowExA(DWORD extra, LPCSTR cls, LPCSTR title, DWORD style, int x, int y,
-                                    int w, int h, HWND parent, HMENU menu, HINSTANCE instance, LPVOID arg) {
+static HWND create_window(DWORD extra,LPCSTR cls,LPCSTR title,DWORD style,int x,int y,int w,int h,
+                          HWND parent,HMENU menu,HINSTANCE instance,LPVOID arg,const CREATESTRUCTW *wide) {
+    if (style&WS_CHILD) {
+        if (!find_window(parent)) return NULL;
+        return create_control(parent,(UINT_PTR)menu,cls,wide?(const void *)wide->lpszName:(const void *)title,
+                              wide!=NULL,style,x,y,w,h);
+    }
     WNDPROC proc = lookup_class(cls);
     if (!proc) return NULL;
     for (int i=0; i<8; ++i) {
@@ -82,7 +120,8 @@ EXPORT HWND WINAPI CreateWindowExA(DWORD extra, LPCSTR cls, LPCSTR title, DWORD 
         if (!handle) return NULL;
         *win = (Window){handle,proc,{0,0,w,h-SF_TITLE_HEIGHT},FALSE};
         CREATESTRUCTA cs = {arg,instance,menu,parent,h,w,y,x,style,title,cls,extra};
-        if (proc(handle,WM_CREATE,0,(LPARAM)&cs) == -1) {
+        if (proc(handle,WM_CREATE,0,wide?(LPARAM)wide:(LPARAM)&cs) == -1) {
+            forget_controls(handle);
             NtUserDestroyWindow(handle);
             win->handle = NULL;
             return NULL;
@@ -92,7 +131,12 @@ EXPORT HWND WINAPI CreateWindowExA(DWORD extra, LPCSTR cls, LPCSTR title, DWORD 
     }
     return NULL;
 }
+EXPORT HWND WINAPI CreateWindowExA(DWORD extra,LPCSTR cls,LPCSTR title,DWORD style,int x,int y,
+                                    int w,int h,HWND parent,HMENU menu,HINSTANCE instance,LPVOID arg) {
+    return create_window(extra,cls,title,style,x,y,w,h,parent,menu,instance,arg,NULL);
+}
 EXPORT BOOL WINAPI ShowWindow(HWND handle, int cmd) {
+    if (is_control(handle)) return show_control(handle,cmd!=SW_HIDE);
     Window *win = find_window(handle);
     if (!win || !NtUserShowWindow(handle,cmd)) return FALSE;
     BOOL previous = win->visible;
@@ -122,9 +166,11 @@ EXPORT int WINAPI DrawTextA(HDC dc, LPCSTR s, int n, LPRECT rect, UINT format) {
     return NtUserDrawText(dc,s,n);
 }
 EXPORT BOOL WINAPI DestroyWindow(HWND handle) {
+    if (is_control(handle)) return destroy_control(handle);
     Window *win = find_window(handle);
     if (!win) return FALSE;
     win->proc(handle,WM_DESTROY,0,0);
+    forget_controls(handle);
     win->handle = NULL;
     return NtUserDestroyWindow(handle);
 }
@@ -163,7 +209,12 @@ EXPORT BOOL WINAPI PeekMessageA(MSG *out,HWND h,UINT low,UINT high,UINT flags) {
         if (!win->handle || !win->visible || (h && h!=win->handle)) continue;
         SfMessage m;
         if (SfWindowMessage(win->handle,&m,1)!=1) continue;
-        PostMessageA(win->handle,m.msg,m.key,m.param);
+        LPARAM param=m.param;
+        if (m.msg==WM_COMMAND && param) {
+            param=(LPARAM)control_handle(win->handle,m.param);
+            if (!param) continue;
+        }
+        PostMessageA(win->handle,m.msg,m.key,param);
         if (peek_posted(out,h,low,high,flags)) return TRUE;
     }
     return FALSE;
@@ -176,10 +227,13 @@ EXPORT BOOL WINAPI GetMessageA(MSG *out,HWND h,UINT low,UINT high) {
 }
 EXPORT BOOL WINAPI GetMessageW(MSG *out,HWND h,UINT low,UINT high) { return GetMessageA(out,h,low,high); }
 EXPORT LRESULT WINAPI SendMessageA(HWND h,UINT msg,WPARAM w,LPARAM l) {
+    if (is_control(h)) return control_message(h,msg,w,l,FALSE);
     Window *win=find_window(h);
     return win?win->proc(h,msg,w,l):0;
 }
-EXPORT LRESULT WINAPI SendMessageW(HWND h,UINT msg,WPARAM w,LPARAM l) { return SendMessageA(h,msg,w,l); }
+EXPORT LRESULT WINAPI SendMessageW(HWND h,UINT msg,WPARAM w,LPARAM l) {
+    return is_control(h)?control_message(h,msg,w,l,TRUE):SendMessageA(h,msg,w,l);
+}
 EXPORT LRESULT WINAPI DispatchMessageA(const MSG *m) {
     if (!m) return 0;
     if (m->message==WM_SIZE && m->wParam!=SIZE_MINIMIZED) {
@@ -210,12 +264,6 @@ EXPORT int WINAPI DrawTextW(HDC dc,LPCWSTR text,int n,LPRECT rect,UINT format) {
     int size=WideCharToMultiByte(CP_UTF8,0,text,n,utf8,sizeof(utf8),NULL,NULL);
     return size?DrawTextA(dc,utf8,n<0?size-1:size,rect,format):0;
 }
-EXPORT int WINAPI MessageBoxW(HWND owner,LPCWSTR text,LPCWSTR title,UINT flags) {
-    char t[96]="Message",s[256]={0};
-    if (title && !WideCharToMultiByte(CP_UTF8,0,title,-1,t,sizeof(t),NULL,NULL)) return 0;
-    if (text && !WideCharToMultiByte(CP_UTF8,0,text,-1,s,sizeof(s),NULL,NULL)) return 0;
-    return MessageBoxA(owner,s,t,flags);
-}
 EXPORT LRESULT WINAPI DefWindowProcA(HWND handle, UINT msg, WPARAM w, LPARAM l) {
     (void)w; (void)l;
     if (msg == WM_CLOSE) DestroyWindow(handle);
@@ -230,8 +278,9 @@ EXPORT HWND WINAPI CreateWindowExW(DWORD ex,LPCWSTR cls,LPCWSTR title,DWORD styl
                                     HWND owner,HMENU menu,HINSTANCE instance,LPVOID arg) {
     char name[64],text[96]={0};
     if (!IS_INTRESOURCE(cls) && !WideCharToMultiByte(CP_UTF8,0,cls,-1,name,sizeof(name),NULL,NULL)) return NULL;
-    if (title && !WideCharToMultiByte(CP_UTF8,0,title,-1,text,sizeof(text),NULL,NULL)) return NULL;
-    return CreateWindowExA(ex,IS_INTRESOURCE(cls)?(LPCSTR)cls:name,text,style,x,y,w,h,owner,menu,instance,arg);
+    if (title && !(style&WS_CHILD) && !WideCharToMultiByte(CP_UTF8,0,title,-1,text,sizeof(text),NULL,NULL)) return NULL;
+    CREATESTRUCTW cs={arg,instance,menu,owner,h,w,y,x,style,title,cls,ex};
+    return create_window(ex,IS_INTRESOURCE(cls)?(LPCSTR)cls:name,text,style,x,y,w,h,owner,menu,instance,arg,&cs);
 }
 EXPORT LRESULT WINAPI DefWindowProcW(HWND h,UINT msg,WPARAM w,LPARAM l) { return DefWindowProcA(h,msg,w,l); }
 EXPORT BOOL WINAPI SetProcessDPIAware(void) { return TRUE; }

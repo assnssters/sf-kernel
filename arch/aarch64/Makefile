@@ -8,9 +8,9 @@ ARMOBJ := $(patsubst %.c,$(ARMDIR)/%.o,$(ARMSRC)) $(ARMDIR)/entry.o
 ARMQEMU = qemu-system-aarch64 -accel tcg -machine virt,gic-version=2 -cpu max -smp 1 -m 256M \
           -global virtio-mmio.force-legacy=true -display none -monitor none -serial stdio -no-reboot \
           -netdev user,id=n0 -device virtio-net-device,netdev=n0 -kernel
-ARM_APP ?= $(ARMDIR)/hello
+ARM_APP ?= $(ARMDIR)/sfsh
 ARM_LIB ?= /usr/aarch64-linux-gnu/lib
-.PHONY: arm64 arm64-image test-arm64 arm64-boot
+.PHONY: arm64 arm64-image arm64-boot
 $(ARMDIR)/kernel/volume.o: ARMFLAGS += $(EXTFLAGS)
 $(ARMDIR)/$(EXT)/src/%.o: ARMFLAGS += $(EXTFLAGS)
 $(ARMDIR)/kernel/net.o: ARMFLAGS += $(IPFLAGS)
@@ -23,22 +23,13 @@ $(ARMDIR)/%.o: %.c include/kernel.h include/screen.h $(wildcard arch/aarch64/*.h
 $(ARMDIR)/entry.o: arch/aarch64/entry.S
 	@mkdir -p $(@D)
 	$(ARMCC) -c $< -o $@
-$(ARMDIR)/hello: examples/hello.c
+$(ARMDIR)/sfsh: user/sfsh.c
 	@mkdir -p $(@D)
 	$(ARMCC) $(ELFFLAGS) $< -o $@
-$(ARMDIR)/check: tests/arm64.c tests/pty.h tests/child_signal.h
-	@mkdir -p $(@D)
-	$(ARMCC) $(filter-out -static,$(ELFFLAGS)) -pthread $< -o $@
 $(ARMDIR)/%.elf: $(ARMDIR)/%.cpio $(ARMOBJ) arch/aarch64/link.ld
 	$(ARM_PREFIX)objcopy -I binary -O elf64-littleaarch64 -B aarch64 --rename-section .data=.archive,alloc,load,readonly,data,contents $< $@.o
 	$(ARM_PREFIX)ld --gc-sections -nostdlib -z noexecstack -T arch/aarch64/link.ld -o $@ $(ARMOBJ) $@.o
-$(ARMDIR)/hello.cpio: $(ARMDIR)/hello tools/pack.py
-	python3 tools/pack.py $(ARMDIR) $@ --arm64 $< $(ARM_LIB)
-$(ARMDIR)/check.cpio: $(ARMDIR)/check tools/pack.py
-	python3 tools/pack.py $(ARMDIR) $@ --arm64 $< $(ARM_LIB) --cmd probe
-test-arm64: $(ARMDIR)/hello.elf $(ARMDIR)/check.elf
-	python3 tools/arm64_test.py $(ARMQEMU)
-arm64-image: $(ARMOBJ) $(ARMDIR)/hello
+arm64-image: $(ARMOBJ) $(ARM_APP)
 	python3 tools/pack.py $(ARMDIR) $(ARMDIR)/app.cpio --arm64 "$(ARM_APP)" $(ARM_LIB) --cmd "$$CMD"
 	$(MAKE) --no-print-directory $(ARMDIR)/app.elf
 arm64: arm64-image

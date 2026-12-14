@@ -79,4 +79,5 @@
     X(NtUserDestroyWindow, 0x1005) \
     X(SfWindowMessage, 0x1006) \
     X(SfDisplay, 0x1007) \
-    X(SfWindowPixels, 0x1008)
+    X(SfWindowPixels, 0x1008) \
+    X(SfWindowControl, 0x1009)

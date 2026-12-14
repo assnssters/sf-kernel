@@ -13,7 +13,6 @@ if [ "${SF_GUI:-0}" = 1 ]; then display=; fi
 case "${1:-shell}" in
     shell) image=build/shell.img; set -- -nic none ;;
     gui) image=build/shell.img; display=; set -- -nic none ;;
-    test)  image=build/sf.img; runner=tools/test.py; set -- -nic none ;;
     sfos|exe)
         case ${SF_NIC:-virtio} in
             virtio) nic=virtio-net-pci,disable-modern=on ;;
@@ -25,10 +24,12 @@ case "${1:-shell}" in
         root=${SFOS_DIR:-state/sfos}/rootfs.ext4
         seed=${SFOS_FS:-"$PWD/../sfos/build/sfos.ext4"}
         if [ "$1" = exe ] || [ -n "${WIN_APPS:-}${SF_DNS:-}${SF_POLICY:-}" ]; then
-            if [ ! -f build/kernel.bin ] || [ ! -f build/root/Windows/System32/ntdll.dll ]; then
-                echo 'Missing kernel or Windows runtime. Run: make build/sfos/boot.img' >&2
+            if [ ! -f build/kernel.bin ] || [ ! -f build/sfos/profile ]; then
+                echo 'Missing build profile. Run: make build/sfos/boot.img' >&2
                 exit 1
             fi
+            read -r profile_windows profile_desktop < build/sfos/profile
+            export WINDOWS=${WINDOWS:-$profile_windows}
             mkdir -p "$(dirname "$root")"
             stage=$(mktemp -d "$(dirname "$root")/boot-XXXXXXXX")
             trap 'rm -rf -- "$stage"' EXIT
@@ -47,7 +48,7 @@ case "${1:-shell}" in
                 set -- --exe "$@"
             else
                 seed=${2:-"$seed"}
-                if [ -f build/screen/sfscreen ]; then export SF_DESKTOP=1; fi
+                if [ "$profile_desktop" != none ]; then export SF_DESKTOP=1; fi
                 set -- --cmd '/.sfinit sfos'
             fi
             python3 tools/pack.py build/root "$stage/apps.cpio" --external --win-base "$start" --options sf.quiet=1 "$@"
@@ -69,7 +70,7 @@ case "${1:-shell}" in
         fi
         set -- -netdev "user,id=net0$forward" -device "$nic,netdev=net0" \
             -drive "if=none,id=root,format=raw,file=$root" -device virtio-blk-pci,drive=root,disable-modern=on ;;
-    *) echo 'Usage: ./run.sh [shell|gui|test|sfos [sfos.ext4|sfos.ext4.gz]|exe file.exe [args...]]' >&2; exit 2 ;;
+    *) echo 'Usage: ./run.sh [shell|gui|sfos [sfos.ext4|sfos.ext4.gz]|exe file.exe [args...]]' >&2; exit 2 ;;
 esac
 if [ ! -r "$image" ]; then
     echo "Missing $image. Run: make $image" >&2

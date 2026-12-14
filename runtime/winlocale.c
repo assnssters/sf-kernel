@@ -60,6 +60,9 @@ EXPORT LPWSTR WINAPI lstrcpyW(LPWSTR out,LPCWSTR in) {
     while ((*dst++=*in++)) {}
     return out;
 }
+EXPORT LPWSTR WINAPI lstrcatW(LPWSTR out,LPCWSTR in) {
+    return out && lstrcpyW(out+wlen(out),in)?out:NULL;
+}
 static int put(LPCWSTR s,LPWSTR buf,int size) {
     int n=wlen(s)+1;
     if (!size) return n;

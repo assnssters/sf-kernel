@@ -153,16 +153,6 @@ EXPORT BOOLEAN WINAPI CreateSymbolicLinkW(LPCWSTR link,LPCWSTR target,DWORD flag
     char src[PATH_CAP],dst[PATH_CAP];
     return narrow(link,src) && narrow(target,dst) && CreateSymbolicLinkA(src,dst,flags);
 }
-/* WinMNG 2 compares Rust's canonical paths with the DOS drive returned by
- * GetVolumePathNamesForVolumeNameW. Rust treats verbatim and DOS drives as
- * distinct prefixes. Keep this compatibility fix local to that application. */
-static BOOL legacy_dos_paths(void) {
-    WCHAR image[PATH_CAP];
-    DWORD n=GetModuleFileNameW(NULL,image,PATH_CAP);
-    if (!n || n>=PATH_CAP) return FALSE;
-    while (n && image[n-1]!='\\') --n;
-    return CompareStringOrdinal(image+n,-1,L"winmng.exe",-1,TRUE)==CSTR_EQUAL;
-}
 static DWORD final_path(HANDLE h,void *dst,DWORD size,DWORD flags,BOOL wide) {
     char path[PATH_CAP];
     DWORD volume_type=flags&~FILE_NAME_OPENED;
@@ -179,7 +169,6 @@ static DWORD final_path(HANDLE h,void *dst,DWORD size,DWORD flags,BOOL wide) {
     } else if (volume_type==VOLUME_NAME_NT) {
         prefix=path[0]=='C'?"\\Device\\HarddiskVolume2":"\\Device\\HarddiskVolume1";
     } else {
-        if (!flags && legacy_dos_paths()) return copy_text(path,dst,size,wide);
         suffix=path;
     }
     char name[PATH_CAP+sizeof("\\\\?\\" SF_VOLUME)];

@@ -20,7 +20,7 @@ void ext2_init(void) {
     inode_size = *(u16 *)(buf + 88);
     CHECK(blocks <= sectors / (block_size/512) && per_group && inode_size >= 128 && !(block_size % inode_size));
     CHECK(!(*(u32 *)(buf + 96) & ~2u));
-    logstr("[ext2] IDE partition mounted read-only at /disk, block size="); number(block_size); putc('\n');
+    logstr("[ext2] boot partition mounted read-only at /disk, block size="); number(block_size); putc('\n');
 }
 struct PACKED Inode { u16 mode, uid; u32 size; u8 meta[32]; u32 data[15]; };
 static bool inode(u32 ino, struct Inode *out) {

@@ -1276,6 +1276,30 @@ static u32 window_service(u32 nr, u64 *a) {
     Object *o = object(fd,WINDOW_OBJ);
     if (!o) return nr==SfWindowPixels?INVALID_HANDLE:0;
     Window *win = o->window;
+    if (nr==SfWindowControl) {
+        if (!display_widgets(win->tty)) return 0;
+        SfControl c;
+        if (!copyin(&c,a[2],sizeof(c)) || !c.token) return 0;
+        unsigned index=(c.token-1)%SF_CONTROL_COUNT;
+        if (a[1]==SF_CONTROL_SET) {
+            if (c.kind<SF_BUTTON || c.kind>SF_DIALOG || c.text[SF_CONTROL_TEXT-1]) return 0;
+            if (!win->children) win->children=kmalloc(SF_CONTROL_COUNT*sizeof(c));
+            if (!win->children) return 0;
+            if (c.kind==SF_DIALOG && a[3]) {
+                Object *owner=object(slot(a[3]),WINDOW_OBJ);
+                if (owner && owner->window->tty==win->tty) win->owner=owner->window->serial;
+            }
+            win->children[index]=c;
+        } else {
+            if (!win->children || win->children[index].token!=c.token) return 0;
+            if (a[1]==SF_CONTROL_GET) return copyout(a[2],win->children+index,sizeof(c));
+            if (a[1]!=SF_CONTROL_REMOVE) return 0;
+            win->children[index]=(SfControl){0};
+        }
+        if (!++win->controls) ++win->controls;
+        if (win->visible) display_input(win->tty,(SfInput){.type=SF_WINDOWS});
+        return 1;
+    }
     if (nr==SfWindowMessage) {
         if (!win->queued) return display_active(win->tty)?0:UINT32_MAX;
         SfMessage *message=&win->messages[win->first];
@@ -1656,7 +1680,7 @@ static u32 dispatch(u32 nr, u64 *a) {
         return !rc?SUCCESS:rc==-E_ACCES?DENIED:rc==-E_FAULT?FAULT:rc==-E_NODEV?UNSUPPORTED:INVALID_PARAMETER;
     }
     case NtUserCreateWindowEx: case NtUserShowWindow: case NtUserDrawText: case NtUserDestroyWindow:
-    case SfWindowMessage: case SfWindowPixels:
+    case SfWindowMessage: case SfWindowPixels: case SfWindowControl:
         return window_service(nr,a);
     case NtUserMessageBox: {
         char title[96], message[256];

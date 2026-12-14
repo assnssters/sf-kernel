@@ -63,8 +63,12 @@ def imports(path):
         if not dll:
             break
         name = string(dll).lower()
-        if name.startswith('api-ms-win-crt-'):
+        if name == 'ntoskrnl.exe':
+            name = 'ntoskrnl.dll'
+        elif name.startswith('api-ms-win-crt-'):
             name = 'ucrtbase.dll'
+        elif name.startswith('api-ms-win-core-path-') or name == 'pathcch.dll':
+            name = 'kernelbase.dll'
         elif name.startswith(('api-ms-win-core-', 'ext-ms-win-kernel32-')):
             name = 'kernel32.dll'
         elif name.startswith('api-ms-win-security-'):
@@ -94,9 +98,6 @@ if __name__ == '__main__':
         forward(*args.forward)
         raise SystemExit
     files = sorted(args.directory.glob('*.dll'))
-    driver_api = args.directory/'ntoskrnl.exe'
-    if driver_api.is_file():
-        files.append(driver_api)
     if not files:
         parser.error('No DLLs found. Run make winapi first.')
     total, available = [], set()

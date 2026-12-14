@@ -38,6 +38,7 @@ bool complete(Ring *r,Used *done) {
 static Ring disk;
 static bool flushable,ata;
 static u64 capacity;
+static u32 media_start;
 static bool command(u32 type,u64 lba,void *buf,unsigned n) {
     struct { u32 type,res; u64 sector; } req={type,0,lba};
     volatile u8 status=255;
@@ -60,6 +61,11 @@ static bool ata_ready(bool data) {
     return false;
 }
 u64 block_init(void) {
+    capacity=media_root(&media_start);
+    if (capacity) {
+        logstr("[block] BIOS boot drive, partition 3\n");
+        return capacity;
+    }
     u16 port=virtio_device(0x1001,1<<9);
     if (port) {
         ring_init(&disk,port,0);
@@ -79,6 +85,7 @@ u64 block_init(void) {
 }
 bool data_sector(bool write,u64 lba,void *buf,unsigned n) {
     if (lba>=capacity || n>capacity-lba) return false;
+    if (media_start) return media_transfer(write,media_start+lba,buf,n);
     if (!ata) return command(write,lba,buf,n);
     u16 *p=buf;
     for (;n;n--,lba++) {
@@ -96,6 +103,7 @@ bool data_sector(bool write,u64 lba,void *buf,unsigned n) {
     return true;
 }
 bool data_flush(void) {
+    if (media_start) return true; /* EDD writes complete synchronously. */
     if (!ata) return !flushable || command(4,0,NULL,0);
     if (!ata_ready(false)) return false;
     outb(0x177,0xe7);

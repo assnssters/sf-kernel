@@ -4,7 +4,7 @@
 #include <ext4_fs.h>
 #include <ext4_inode.h>
 
-/* Separate from the boot disk. lwext4's physical I/O buffers must be DMA-able. */
+/* The block backend exposes the writable filesystem starting at sector zero. */
 bool external_root,volume_ready;
 u64 volume_sectors;
 static struct ext4_mountpoint *mounted;

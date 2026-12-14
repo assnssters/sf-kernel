@@ -14,6 +14,7 @@ static bool ready(bool request) {
  * MODE. Fall back to the standard sector-at-a-time PIO protocol otherwise. */
 bool read_sectors(u32 lba, unsigned count, void *out) {
     static bool probed, multiple;
+    if (media_root(NULL)) return media_transfer(false,lba,out,count);
     if (!count || count>8 || lba>(1u<<28)-count || !ready(false)) return false;
     outb(0x1f6, 0xe0 | (lba >> 24));
     for (int i = 0; i < 4; ++i) inb(0x3f6);

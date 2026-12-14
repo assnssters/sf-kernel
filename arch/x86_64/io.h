@@ -1,6 +1,8 @@
 #pragma once
 #include "kernel.h"
 u32 pci_bar0(u16,u16,bool);
+bool media_transfer(bool,u32,void *,unsigned);
+u32 media_root(u32 *);
 static inline u64 dma(const void *p) { return (u64)p>=DIRECT?(u64)p-DIRECT:(u64)p; }
 static inline u32 arch_counter(void) {
     u32 value;

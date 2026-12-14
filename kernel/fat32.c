@@ -38,7 +38,7 @@ void fat32_init(void) {
     vol.clusters = (total - overhead)/vol.spc;
     vol.root = *(u32 *)(buf+44);
     CHECK(valid(vol.root) && vol.clusters+2 <= (u64)fatsz*128);
-    logstr("[fat32] IDE partition mounted read-only at /fat\n");
+    logstr("[fat32] boot partition mounted read-only at /fat\n");
 }
 static bool matches(const Entry *e, const char *name) {
     char shortname[13];

@@ -795,7 +795,7 @@ void object_put(Object *o) {
 #ifndef __aarch64__
     if (o->type == WINDOW_OBJ) {
         if (o->window && o->window->visible) paint_window(o->window,false);
-        if (o->window) kfree(o->window->pixels);
+        if (o->window) { kfree(o->window->pixels); kfree(o->window->children); }
         kfree(o->window);
     }
 #endif

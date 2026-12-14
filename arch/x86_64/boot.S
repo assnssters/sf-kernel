@@ -14,6 +14,7 @@ real:
     sti
     cld
     mov %dl, drive
+    mov %dl, 0x5ff0
     mov $KERNEL_SECTORS, %bp
 load:
     mov $packet, %si

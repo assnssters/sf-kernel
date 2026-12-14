@@ -46,7 +46,7 @@ static void lock_environment(void) {
     char **vars=(char **)(*(char **)(peb+0x20)+PE_ENVP);
     static char *defaults[]={
         "SystemRoot=C:\\Windows", "windir=C:\\Windows", "SystemDrive=C:", "OS=Windows_NT",
-        "COMSPEC=C:\\Windows\\System32\\cmd.exe", "COMPUTERNAME=SF",
+        "COMPUTERNAME=SF",
         "ProgramFiles=C:\\Program Files", "ProgramW6432=C:\\Program Files",
         "ProgramFiles(x86)=C:\\Program Files (x86)", "CommonProgramFiles=C:\\Program Files\\Common Files",
         "ProgramData=C:\\ProgramData", "ALLUSERSPROFILE=C:\\ProgramData", "PUBLIC=C:\\Users\\Public",

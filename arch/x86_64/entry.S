@@ -64,6 +64,8 @@ gdt:
     .quad 0, 0
     /* Ring 3 compatibility code and a writable FS descriptor for the x86 TEB. */
     .quad 0x00cffa000000ffff, 0
+    /* Firmware disk calls use 32-bit code, 16-bit code and 16-bit data. */
+    .quad 0x00cf9a000000ffff, 0x00009a000000ffff, 0x000092000000ffff
 gdtr: .word . - gdt - 1
       .quad gdt
 .bss
@@ -76,6 +78,121 @@ dirs: .skip 16384
 stack: .skip 131072
 stack_end:
 saved_rsp: .skip 8
+
+/* A raw image can be on any EDD drive, including USB. The caller runs on
+ * the single kernel stack with interrupts off. Keep the transition below
+ * 64 KiB, the firmware stack at 0x20000..0x2ffff and the DAP at 0x9000. */
+.text
+.global bios_disk
+.set stub, 0x8000
+bios_disk:
+    push %rbx
+    push %rbp
+    push %r12
+    push %r13
+    push %r14
+    push %r15
+    mov %rsp, 0x9020
+    sidt 0x9030
+    mov %cr3, %rax
+    mov %rax, 0x9028
+    mov %cr4, %rax
+    mov %rax, 0x9040
+    mov %cr0, %rax
+    mov %rax, 0x9048
+    mov $firmware, %esi
+    mov $stub, %edi
+    mov $(firmware_end-firmware), %ecx
+    rep movsb
+    pushq $72
+    pushq $stub
+    lretq
+.code32
+firmware:
+    mov $16, %ax
+    mov %ax, %ds
+    mov %ax, %es
+    mov %ax, %ss
+    mov %cr0, %eax
+    and $0x7fffffff, %eax
+    mov %eax, %cr0
+    mov $0xc0000080, %ecx
+    rdmsr
+    mov %eax, 0x9050
+    and $~0x100, %eax
+    wrmsr
+    xor %eax, %eax
+    mov %eax, %cr4
+    ljmp $80, $(stub+pm16-firmware)
+.code16
+pm16:
+    mov $88, %ax
+    mov %ax, %ds
+    mov %ax, %es
+    mov %ax, %ss
+    mov %cr0, %eax
+    and $~1, %eax
+    mov %eax, %cr0
+    ljmp $0, $(stub+rm16-firmware)
+rm16:
+    xor %ax, %ax
+    mov %ax, %ds
+    mov %ax, %es
+    mov %ax, %fs
+    mov %ax, %gs
+    lidt (stub+ivt-firmware)
+    mov $0x2000, %ax
+    mov %ax, %ss
+    mov $0xfff0, %sp
+    mov 0x5ff0, %dl
+    mov $0x9000, %si
+    mov 0x9010, %ax
+    sti
+    int $0x13
+    cli
+    cld
+    mov $0, %ax
+    mov %ax, %ds
+    setnc 0x9012
+    lgdt (stub+firmware_gdtr-firmware)
+    mov %cr0, %eax
+    or $1, %eax
+    mov %eax, %cr0
+    ljmpl $72, $(stub+pm32-firmware)
+ivt: .word 1023
+     .long 0
+firmware_gdtr: .word gdtr-gdt-1
+               .long gdt
+.code32
+pm32:
+    mov $16, %ax
+    mov %ax, %ds
+    mov %ax, %es
+    mov %ax, %ss
+    mov 0x9040, %eax
+    mov %eax, %cr4
+    mov 0x9028, %eax
+    mov %eax, %cr3
+    mov $0xc0000080, %ecx
+    mov 0x9050, %eax
+    xor %edx, %edx
+    wrmsr
+    mov 0x9048, %eax
+    mov %eax, %cr0
+    ljmp $8, $bios_return
+firmware_end:
+.code64
+bios_return:
+    lidt 0x9030
+    mov 0x9020, %rsp
+    pop %r15
+    pop %r14
+    pop %r13
+    pop %r12
+    pop %rbp
+    pop %rbx
+    movzbl 0x9012, %eax
+    ret
 
 .text
 .global syscall_entry, resume
