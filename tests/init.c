@@ -18,6 +18,7 @@
 #include "pty.h"
 
 #define CHECK(cond) do { if (!(cond)) { dprintf(2,"FAIL init.c line %d errno %d %s\n",__LINE__,errno,#cond); _exit(1); } } while (0)
+#include "child_signal.h"
 #define SAY(text) write(1,text "\n",sizeof(text))
 static volatile sig_atomic_t caught;
 static void handler(int sig) { caught = sig; }
@@ -289,6 +290,7 @@ int main(void) {
     memory();
     lifecycle();
     tasks();
+    child_signal_check();
     CHECK(!pty_check());
     SAY("[pass] PTY isolation, canonical and raw I/O, resize, interrupt and hangup");
     windows_console();

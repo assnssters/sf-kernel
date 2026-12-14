@@ -383,10 +383,17 @@ i64 file_write(int, u64, size_t, u64 *);
 i64 file_copy(int,u64,int,u64,size_t,unsigned);
 
 enum Abi { LINUX, WINDOWS };
-enum State { UNUSED, READY, ZOMBIE, WAIT_CHILD, WAIT_THREAD, FUTEX, SLEEPING, MUTEX_WAIT, IO_WAIT, WAIT_SERVICE, WAIT_SHUTDOWN };
+enum State { UNUSED, READY, ZOMBIE, WAIT_CHILD, WAIT_THREAD, FUTEX, SLEEPING, MUTEX_WAIT, IO_WAIT, WAIT_SERVICE, WAIT_SHUTDOWN, WAIT_SIGNAL };
 typedef struct { u64 handler, flags, restorer, mask; } Action;
+typedef struct {
+    int signo,error,code,pad;
+    union { u64 value; struct { int pid; u32 uid; }; };
+    int status;
+    u8 other[100];
+} SignalInfo;
+_Static_assert(sizeof(SignalInfo)==128,"Linux siginfo_t");
 #ifdef __aarch64__
-void arm_deliver(unsigned,Action *);
+void arm_deliver(unsigned,Action *,u64,const SignalInfo *);
 #endif
 typedef struct {
     u32 uid[3],gid[3],groups[32],ngroups;
@@ -412,6 +419,8 @@ typedef struct task_struct {
     u64 fs, gs, clear_tid, wake_at, wait_key, wait_out, thread_stack;
     u64 pending, sigmask;
     int sender[64];
+    int child_status;
+    u32 child_uid;
     Action actions[64];
     char name[PATH_MAX];
     char comm[16];

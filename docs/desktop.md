@@ -18,6 +18,7 @@ Install `qemu-system-gui` for an interactive QEMU window. The automated tests us
 Use an Ubuntu 26.04 x86-64 host with the [kernel build tools](../README.md#build-and-boot) and [SFOS 1.1](../README.md#sfos-and-winmng). From the kernel checkout, install the additional KDE dependencies and build the guest.
 
 ```sh
+git submodule update --init --depth 1 -- user/sf-desktop
 xargs sudo apt-get install -y --no-install-recommends < user/sf-desktop/plasma/ubuntu-26.04.txt
 make -j4 plasma-image SFOS_FS=/path/to/sfos-v1.1.0-amd64.ext4.gz
 make plasma-gui

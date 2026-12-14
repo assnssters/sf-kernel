@@ -476,13 +476,14 @@ make -s -j8 test DOCKER_EXPORT="$PWD/export.tar"
 
 `make test-windows` kiểm tra hai lần khởi động SFOS, các ứng dụng Windows nguyên bản, runtime, driver thử nghiệm và `./run.sh exe`. Tiến trình con ghi đầu tệp qua vùng nhớ dùng chung. Tiến trình cha ghi 7 byte cuối sau khi đóng các handle. Bài thử đọc lại cả hai phần trên ext4 ngay sau khi khởi động lại, trước khi chạy lại chương trình tạo tệp. Xem [log Windows](docs/windows.log), [ảnh console](docs/windows.png) và [log APT](docs/apt.log) để đối chiếu các lượt kiểm tra riêng.
 
-`./run.sh test` kiểm tra [40 mốc trên cổng serial](docs/serial.log) và mã thoát. PID 1 dùng musl tĩnh gọi `fork` và `execve` để chạy lần lượt các chương trình ELF và PE. Chương trình Windows cuối cùng ghi `win32` vào `\Device\HarddiskVolume1\Tmp\shared.txt`. PID 1 đọc lại đúng 5 byte từ `/tmp/shared.txt` trước khi báo thành công.
+`./run.sh test` kiểm tra [41 mốc trên cổng serial](docs/serial.log) và mã thoát. PID 1 dùng musl tĩnh gọi `fork` và `execve` để chạy lần lượt các chương trình ELF và PE. Chương trình Windows cuối cùng ghi `win32` vào `\Device\HarddiskVolume1\Tmp\shared.txt`. PID 1 đọc lại đúng 5 byte từ `/tmp/shared.txt` trước khi báo thành công.
 
 Cả x86-64 và ARM64 hỗ trợ tối đa 16 cặp PTY qua `/dev/ptmx` và `/dev/pts`. [Bài thử chung](tests/pty.h) kiểm tra hàng đợi riêng, chế độ nhập theo dòng và nhập thô, đổi kích thước, Ctrl+C và đóng kết nối.
 
 - [PID 1 Linux](tests/init.c) và [ứng dụng Windows](tests/windows.c) đọc thanh ghi `CS` để kiểm tra đặc quyền Ring 3. PID 1 cũng kiểm tra mã thoát của từng tiến trình con.
 - Dòng `vector=14 ... error=0x7` xuất hiện vì một tiến trình con cố ý ghi vào trang chỉ đọc. Tiến trình cha kiểm tra `SIGSEGV` rồi tiếp tục. Bộ thử còn đối chiếu số trang trống sau khi bỏ ánh xạ 5 MiB, sau hai lần `execve` với tệp bị cắt ngắn và sau 32 chu kỳ `fork`/`exit`/`wait`.
 - [Bản PIE dùng musl](tests/dynamic.c) tạo và chờ một pthread, tranh chấp mutex và kiểm tra TLS riêng. Bộ thử tín hiệu kiểm tra `SA_SIGINFO`, `ucontext_t`, mặt nạ tín hiệu và `rt_sigreturn`.
+- [Bài thử tiến trình con](tests/child_signal.h) trên x86-64 và ARM64 kiểm tra hai trường hợp `SIGCHLD` đến trước hoặc trong lúc shell chờ bằng `sigsuspend`. Shell phải đọc được mã thoát qua `waitpid` và khôi phục đúng mặt nạ tín hiệu sau khi xử lý.
 - [client.exe](tests/client.c) nhập hàm của [plugin.dll](tests/plugin.def) chỉ theo ordinal 7. [DLL thử nghiệm](tests/plugin.c) xác nhận callback TLS chạy trước `DllMain`, dữ liệu của hai luồng độc lập và cả luồng lẫn tiến trình đều nhận thông báo khi thoát.
 - [window.exe](examples/window.c) dùng `WinMain` với `-mwindows`. Nó nhận `exec` khi được PID 1 Linux gọi và chuỗi rỗng khi tự làm PID 1. `native.exe` kiểm tra đường dẫn khác hoa thường, Registry, chờ mutex, bảo vệ bộ nhớ, `WM_CREATE`, `WM_PAINT`, `DrawTextA`, `WM_DESTROY` và `MessageBoxA`.
 

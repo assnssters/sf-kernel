@@ -373,7 +373,38 @@ static int reap(Task *parent, Task *child, u64 out) {
     child->state = UNUSED;
     return child->tid;
 }
+static int queue_signal(Task *t,unsigned sig,const Task *child) {
+    if (!t || t->state==ZOMBIE || t->state==WAIT_SHUTDOWN) return -E_SRCH;
+    if (sig>64) return -E_INVAL;
+    if (!sig) return 0;
+    if (t->actions[sig-1].handler==1 || ((sig==17 || sig==28) && !t->actions[sig-1].handler)) return 0;
+    u64 bit=1ull<<(sig-1);
+    if (!(t->pending&bit)) {
+        t->sender[sig-1]=child?child->pid:current->pid;
+        if (sig==17) {
+            t->child_status=child?child->status:-1;
+            t->child_uid=child?child->cred.uid[0]:current->cred.uid[0];
+        }
+        t->pending|=bit;
+    }
+    if (!(t->sigmask & bit) && t->state!=READY && t->state!=WAIT_SIGNAL) {
+#ifndef __aarch64__
+        /* A Win32 Ctrl+C handler runs on its own thread, even when the
+         * receiving thread is blocked in a non-alertable wait. */
+        if (t->abi==WINDOWS && sig==2 && t->vm->console_handler) return 0;
+        if (t->state==WAIT_SERVICE) scm_detach(t->tid,0);
+#endif
+        task_wake(t,-E_INTR);
+    }
+    return 0;
+}
+int send_signal(int tid,unsigned sig) {
+    return queue_signal(task_find(tid?tid:current->pid),sig,NULL);
+}
 static void notify_parent(Task *child) {
+    if (child->nt_child || child->tid!=child->pid) return;
+    /* Complete waitpid before queuing SIGCHLD so a handler cannot turn a
+     * successful wait into EINTR. Shells can also wait via sigsuspend. */
     for (int i=0;i<MAX_TASK;i++) {
         Task *p=tasks+i;
         if (p->state==WAIT_CHILD && child_of(p,child,(int)p->wait_key)) {
@@ -381,6 +412,8 @@ static void notify_parent(Task *child) {
             break;
         }
     }
+    Task *parent=process_find(child->ppid);
+    if (parent && parent->abi==LINUX) queue_signal(parent,17,child);
 }
 int wait_child(int pid, u64 out, unsigned options) {
     bool found = false;
@@ -498,27 +531,6 @@ void task_exit(int code, bool group) {
     finish_code(current, (code & 255) << 8,code);
 }
 
-int send_signal(int tid, unsigned sig) {
-    if (!tid) tid = current->pid;
-    Task *t = task_find(tid);
-    if (!t || t->state == ZOMBIE || t->state==WAIT_SHUTDOWN) return -E_SRCH;
-    if (sig > 64) return -E_INVAL;
-    if (!sig) return 0;
-    if (t->actions[sig-1].handler == 1 || ((sig==17 || sig==28) && !t->actions[sig-1].handler)) return 0;
-    u64 bit = 1ull << (sig-1);
-    t->sender[sig-1] = current->pid;
-    t->pending |= bit;
-    if (!(t->sigmask & bit) && t->state != READY) {
-#ifndef __aarch64__
-        /* A Win32 Ctrl+C handler runs on its own thread, even when the
-         * receiving thread is blocked in a non-alertable wait. */
-        if (t->abi==WINDOWS && sig==2 && t->vm->console_handler) return 0;
-        if (t->state==WAIT_SERVICE) scm_detach(t->tid,0);
-#endif
-        task_wake(t,-E_INTR);
-    }
-    return 0;
-}
 void task_fault(unsigned sig) {
     if (current->abi==WINDOWS || current->actions[sig-1].handler <= 1 ||
         (current->sigmask & (1ull << (sig-1)))) process_abort(current->pid,sig);
@@ -538,7 +550,7 @@ struct SigFrame {
         struct SigContext regs;
         u64 mask;
     } uc;
-    struct { int signo, error, code, pad; u64 value; u8 other[104]; } info;
+    SignalInfo info;
     u8 fp[512];
 };
 _Static_assert(offsetof(struct SigFrame,uc.regs) == 48 && offsetof(struct SigFrame,info) == 312,
@@ -560,8 +572,22 @@ static void deliver(void) {
     Action a = current->actions[idx];
     if (a.handler == 1 || (!a.handler && (idx==16 || idx==27))) return;
     if (!a.handler || idx == 8) { process_abort(current->pid,idx+1); return; }
+    /* Run the handler under the temporary mask, but restore the mask from
+     * before sigsuspend when the handler returns. */
+    u64 restore=current->sigmask;
+    if (current->state==WAIT_SIGNAL) {
+        restore=current->wait_key;
+        current->state=READY;
+    }
+    SignalInfo info={.signo=idx+1,.pid=current->sender[idx]};
+    if (idx==16 && current->child_status>=0) {
+        int status=current->child_status;
+        info.uid=current->child_uid;
+        info.code=(status&127)?2:1; /* CLD_KILLED or CLD_EXITED */
+        info.status=(status&127)?status&127:status>>8;
+    }
 #ifdef __aarch64__
-    arm_deliver(idx,&a);
+    arm_deliver(idx,&a,restore,&info);
 }
 #else
     Frame *f = &current->frame;
@@ -572,15 +598,14 @@ static void deliver(void) {
     sf.restorer = a.restorer;
     sf.uc.flags = 6;
     sf.uc.stack_flags = 2;
-    sf.uc.mask = current->sigmask;
+    sf.uc.mask = restore;
     sf.uc.regs = (struct SigContext){
         f->r8,f->r9,f->r10,f->r11,f->r12,f->r13,f->r14,f->r15,f->rdi,f->rsi,
         f->rbp,f->rbx,f->rdx,f->rax,f->rcx,f->rsp,f->rip,f->flags,
-        0x23,0,0,0x1b,f->error,f->vector,current->sigmask,0,fp,{0}
+        0x23,0,0,0x1b,f->error,f->vector,restore,0,fp,{0}
     };
     memcpy(sf.fp,current->fp,sizeof(sf.fp));
-    sf.info.signo = idx+1;
-    sf.info.value = current->sender[idx];
+    sf.info = info;
     if (f->vector < 32) {
         sf.info.code = 1;
         sf.info.value = f->rip;
@@ -650,7 +675,10 @@ Frame *schedule(bool timer) {
                 task_wake(t,t->frame.rax);
             } else if (t->state > ZOMBIE && t->wake_at && t->wake_at <= ticks)
                 task_wake(t, t->state == FUTEX ? -E_TIMEDOUT : t->state == SLEEPING ? 0 : 0x102);
-            if (t->state != READY || t->suspended) continue;
+            if (t->suspended) continue;
+            if (t->state==WAIT_SIGNAL) {
+                if (!(t->pending & ~t->sigmask)) continue;
+            } else if (t->state!=READY) continue;
             current = t;
             deliver();
             if (t->state != READY) continue;

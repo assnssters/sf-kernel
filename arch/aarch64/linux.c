@@ -15,7 +15,7 @@ static const u16 calls[]={
     CALL(85,283),CALL(86,286),CALL(87,287),
     CALL(88,280),CALL(93,60),CALL(94,231),CALL(96,218),CALL(98,202),CALL(99,273),CALL(100,274),CALL(101,35),
     CALL(103,38),CALL(113,228),CALL(114,229),CALL(115,230),CALL(124,24),CALL(129,62),CALL(130,200),
-    CALL(131,234),CALL(134,13),CALL(135,14),CALL(139,15),CALL(148,118),CALL(150,120),CALL(154,109),
+    CALL(131,234),CALL(133,130),CALL(134,13),CALL(135,14),CALL(136,127),CALL(139,15),CALL(148,118),CALL(150,120),CALL(154,109),
     CALL(155,121),CALL(156,124),CALL(157,112),CALL(160,63),CALL(166,95),CALL(167,157),CALL(169,96),
     CALL(172,39),CALL(173,110),CALL(174,102),CALL(175,107),CALL(176,104),CALL(177,108),CALL(178,186),
     CALL(198,41),CALL(199,53),CALL(200,49),CALL(201,50),CALL(202,43),CALL(203,42),CALL(204,51),CALL(205,52),
@@ -36,21 +36,20 @@ void arm_call(Frame *frame) {
 }
 
 typedef struct {
-    int sig,err,code,pad;
-    u64 value,unused[13];
+    SignalInfo info;
     u64 flags,link,stack,stack_flags,stack_size,mask[16],align;
     u64 fault,x[31],sp,pc,pstate,pad2;
     u32 magic,size,fpsr,fpcr;
     u8 fp[512],reserved[4096-528];
 } SignalFrame;
 _Static_assert(offsetof(SignalFrame,fault)==304 && offsetof(SignalFrame,magic)==592,"rt_sigframe");
-void arm_deliver(unsigned idx,Action *a) {
+void arm_deliver(unsigned idx,Action *a,u64 restore,const SignalInfo *info) {
     Frame *f=&current->frame;
-    SignalFrame sf={.sig=idx+1,.value=current->sender[idx],.stack_flags=2,.mask={current->sigmask},
+    SignalFrame sf={.info=*info,.stack_flags=2,.mask={restore},
                     .sp=f->rsp,.pc=f->rip,.pstate=f->flags,.magic=0x46508001,.size=528,.fpsr=f->fpsr,.fpcr=f->fpcr};
     if (idx==10 || idx==3) {
-        sf.fault=sf.value=idx==10?SYSREG(far_el1):f->rip;
-        sf.code=1;
+        sf.fault=sf.info.value=idx==10?SYSREG(far_el1):f->rip;
+        sf.info.code=1;
     }
     memcpy(sf.x,f->x,sizeof(sf.x)); memcpy(sf.fp,current->fp,sizeof(sf.fp));
     u64 sp=(f->rsp-sizeof(sf))&~15ull;

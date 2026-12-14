@@ -22,7 +22,7 @@ required = [r'PMM heap page isolation', r'ELF64 /init pid=1 ring=3', r'PID 1 mus
             r'munmap reclaims data and empty page tables before exit',
             r'failed ELF and PE execve preserve process', r'32 fork exit wait cycles reclaim all pages',
             r'signals rt_sigreturn clone futex', r'timer concurrent processes', r'Linux ELF execve',
-            r'Linux SA_SIGINFO ucontext signal mask',
+            r'Linux SA_SIGINFO ucontext signal mask', r'SIGCHLD before and during sigsuspend',
             r'PT_INTERP /lib/ld-musl-x86_64.so.1', r'dynamic PIE musl pid=',
             r'musl pthread mutex TLS join',
             r'PT_INTERP /lib64/ld-linux-x86-64.so.2', r'Hello from a Linux main\(\) on SF',

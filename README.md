@@ -25,7 +25,7 @@ make -j8 all build/shell.img build/sfos/boot.img
 ./run.sh gui
 ```
 
-`./run.sh test` boots the kernel and checks [40 serial markers](docs/serial.log) and the exit status. `./run.sh gui` opens the small offline Bash image. For a serial terminal, use `./run.sh` or `make shell`. At the `sf#` prompt, try `uname -a`, `hello.exe | cat` and, in the QEMU window, `xstart`.
+`./run.sh test` boots the kernel and checks [41 serial markers](docs/serial.log) and the exit status. `./run.sh gui` opens the small offline Bash image. For a serial terminal, use `./run.sh` or `make shell`. At the `sf#` prompt, try `uname -a`, `hello.exe | cat` and, in the QEMU window, `xstart`.
 
 ### KDE Plasma on SFOS
 
@@ -261,7 +261,7 @@ make -j8 test-arm64
 make arm64
 ```
 
-The [ARM64 guide](docs/arm64.md) covers custom programs and Alpine. The port boots at EL1 with a PL011 serial console, GICv2 and legacy VirtIO MMIO. The Linux tests run at EL0 and cover dynamic linking, signals, fork isolation, pthreads, UDP, DHCP and ext4 writeback.
+The [ARM64 guide](docs/arm64.md) covers custom programs and Alpine. The port boots at EL1 with a PL011 serial console, GICv2 and legacy VirtIO MMIO. The Linux tests run at EL0 and cover dynamic linking, signals, fork isolation, pthreads, UDP, DHCP and ext4 writeback. The [child exit test](tests/child_signal.h) runs on both x86-64 and ARM64. It checks that a shell can receive `SIGCHLD` before or during `sigsuspend`, read the exit status with `waitpid` and recover its original signal mask.
 
 ## Automated verification
 

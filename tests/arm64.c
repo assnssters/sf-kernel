@@ -17,7 +17,8 @@
 #include <unistd.h>
 #include "pty.h"
 
-#define CHECK(x) do { if (!(x)) { printf("FAIL %d %s errno=%d\n",__LINE__,#x,errno); return 1; } } while (0)
+#define CHECK(x) do { if (!(x)) { dprintf(2,"FAIL %d %s errno=%d\n",__LINE__,#x,errno); _exit(1); } } while (0)
+#include "child_signal.h"
 static __thread int local=17;
 static volatile sig_atomic_t received;
 static void signal_handler(int sig) { received=sig; }
@@ -50,6 +51,7 @@ int main(int argc,char **argv) {
     CHECK(waitpid(child,&status,0)==child && WIFSIGNALED(status) && WTERMSIG(status)==SIGSEGV);
     CHECK(*page==7 && !munmap(page,4096));
     puts("[pass] fork, read-only fault, waitpid and private memory");
+    child_signal_check();
     pthread_t thread;
     local=27;
     void *result;

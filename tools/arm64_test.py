@@ -27,7 +27,8 @@ with tempfile.TemporaryDirectory(dir=build) as d:
     disk=Path(d)/'arm.ext4'
     create(root,disk)
     boot('check',['[elf] PT_INTERP /lib/ld-linux-aarch64.so.1','[pass] AArch64 args','[pass] fork',
-                  '[pass] glibc pthread','[pass] PTY isolation','[pass] virtio-mmio ext4','[pass] ARM64 sf0','[pass] lwIP UDP'],
+                  '[pass] SIGCHLD before and during sigsuspend','[pass] glibc pthread','[pass] PTY isolation',
+                  '[pass] virtio-mmio ext4','[pass] ARM64 sf0','[pass] lwIP UDP'],
          '-drive',f'if=none,id=root,format=raw,file={disk}','-device','virtio-blk-device,drive=root')
     subprocess.run(['e2fsck','-fn',disk],check=True)
     if subprocess.check_output(['debugfs','-R','cat /arm.txt',disk])!=b'SF arm64':

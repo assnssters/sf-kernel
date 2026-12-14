@@ -329,7 +329,10 @@ static int sigaction(unsigned sig, u64 act, u64 old, size_t size) {
     Action *a = &current->actions[sig-1], new;
     if (act && !copyin(&new, act, sizeof(new))) return -E_FAULT;
     if (old && !copyout(old, a, sizeof(*a))) return -E_FAULT;
-    if (act) *a = new;
+    if (act) {
+        *a = new;
+        if (a->handler==1 || (!a->handler && (sig==17 || sig==28))) current->pending&=~(1ull<<(sig-1));
+    }
     return 0;
 }
 static int sigmask(int how, u64 ptr, u64 old, size_t size) {
@@ -709,6 +712,20 @@ static i64 dispatch(Syscall *f) {
     case 102: case 104: case 105: case 106: case 107: case 108:
     case 115: case 116: case 117: case 118: case 119: case 120: case 125: case 126:
         return identity_call(f->rax,a,b,c);
+    case 127: { /* rt_sigpending */
+        u64 pending=current->pending & current->sigmask;
+        if (b>sizeof(pending)) return -E_INVAL;
+        return copyout(a,&pending,b)?0:-E_FAULT;
+    }
+    case 130: { /* rt_sigsuspend */
+        u64 old=current->sigmask;
+        if (!a) return -E_FAULT;
+        int rc=sigmask(2,a,0,b);
+        if (rc) return rc;
+        current->wait_key=old;
+        current->state=WAIT_SIGNAL;
+        return -E_INTR;
+    }
     case 137: {
         char path[PATH_MAX]; int rc=path_at(-100,a,path);
         return rc?rc:statfs(lookup(path,false),b);
