@@ -1,0 +1,180 @@
+Import directory uid=65534
+SF kernel x86_64
+[cpu] long mode GDT/TSS IDT syscall PIT=100Hz
+[mm] E820 free pages=97757
+[pass] PMM heap page isolation fork copy reclaim
+[video] VBE 640x480x32
+[ext2] IDE partition mounted read-only at /disk, block size=4096
+[fat32] IDE partition mounted read-only at /fat
+[block] virtio-blk
+[volume] ext mounted rw
+[vfs] external root mounted on /
+[vfs] dev, proc, sys, tmp mounted
+[net] DHCP 10.0.2.15 gateway 10.0.2.2 DNS 10.0.2.3
+[exec] ELF64 /usr/bin/busybox pid=1 ring=3 entry=0x4c7c80
+Linux sf 6.1.0-sf SF kernel x86_64 GNU/Linux
+[exec] ELF64 /usr/bin/busybox pid=3 ring=3 entry=0x4c7c80
+NAME=BusyBox
+ID=busybox
+usr/bin
+/bin/busybox
+[exec] ELF64 /usr/bin/busybox pid=1 ring=3 entry=0x4c7c80
+ok
+[init] status=0 ticks=22 timer switches=10
+e2fsck 1.47.2 (1-Jan-2025)
+Pass 1: Checking inodes, blocks, and sizes
+Pass 2: Checking directory structure
+Pass 3: Checking directory connectivity
+Pass 4: Checking reference counts
+Pass 5: Checking group summary information
+/tmp/tmp1re126hs/rootfs.ext4: 36/4464 files (2.8% non-contiguous), 1867/8906 blocks
+Import tar uid=65534
+SF kernel x86_64
+[cpu] long mode GDT/TSS IDT syscall PIT=100Hz
+[mm] E820 free pages=97757
+[pass] PMM heap page isolation fork copy reclaim
+[video] VBE 640x480x32
+[ext2] IDE partition mounted read-only at /disk, block size=4096
+[fat32] IDE partition mounted read-only at /fat
+[block] virtio-blk
+[volume] ext mounted rw
+[vfs] external root mounted on /
+[vfs] dev, proc, sys, tmp mounted
+[net] DHCP 10.0.2.15 gateway 10.0.2.2 DNS 10.0.2.3
+[exec] ELF64 /usr/bin/busybox pid=1 ring=3 entry=0x4c7c80
+Linux sf 6.1.0-sf SF kernel x86_64 GNU/Linux
+[exec] ELF64 /usr/bin/busybox pid=3 ring=3 entry=0x4c7c80
+NAME=BusyBox
+ID=busybox
+usr/bin
+/bin/busybox
+[exec] ELF64 /usr/bin/busybox pid=1 ring=3 entry=0x4c7c80
+ok
+[init] status=0 ticks=22 timer switches=10
+e2fsck 1.47.2 (1-Jan-2025)
+Pass 1: Checking inodes, blocks, and sizes
+Pass 2: Checking directory structure
+Pass 3: Checking directory connectivity
+Pass 4: Checking reference counts
+Pass 5: Checking group summary information
+/tmp/tmp1re126hs/rootfs.ext4: 36/4464 files (2.8% non-contiguous), 1867/8906 blocks
+Import tar.gz uid=65534
+SF kernel x86_64
+[cpu] long mode GDT/TSS IDT syscall PIT=100Hz
+[mm] E820 free pages=97757
+[pass] PMM heap page isolation fork copy reclaim
+[video] VBE 640x480x32
+[ext2] IDE partition mounted read-only at /disk, block size=4096
+[fat32] IDE partition mounted read-only at /fat
+[block] virtio-blk
+[volume] ext mounted rw
+[vfs] external root mounted on /
+[vfs] dev, proc, sys, tmp mounted
+[net] DHCP 10.0.2.15 gateway 10.0.2.2 DNS 10.0.2.3
+[exec] ELF64 /usr/bin/busybox pid=1 ring=3 entry=0x4c7c80
+Linux sf 6.1.0-sf SF kernel x86_64 GNU/Linux
+[exec] ELF64 /usr/bin/busybox pid=3 ring=3 entry=0x4c7c80
+NAME=BusyBox
+ID=busybox
+usr/bin
+/bin/busybox
+[exec] ELF64 /usr/bin/busybox pid=1 ring=3 entry=0x4c7c80
+ok
+[init] status=0 ticks=49 timer switches=10
+e2fsck 1.47.2 (1-Jan-2025)
+Pass 1: Checking inodes, blocks, and sizes
+Pass 2: Checking directory structure
+Pass 3: Checking directory connectivity
+Pass 4: Checking reference counts
+Pass 5: Checking group summary information
+/tmp/tmp1re126hs/rootfs.ext4: 36/4464 files (2.8% non-contiguous), 1867/8906 blocks
+Import tar.xz uid=65534
+SF kernel x86_64
+[cpu] long mode GDT/TSS IDT syscall PIT=100Hz
+[mm] E820 free pages=97757
+[pass] PMM heap page isolation fork copy reclaim
+[video] VBE 640x480x32
+[ext2] IDE partition mounted read-only at /disk, block size=4096
+[fat32] IDE partition mounted read-only at /fat
+[block] virtio-blk
+[volume] ext mounted rw
+[vfs] external root mounted on /
+[vfs] dev, proc, sys, tmp mounted
+[net] DHCP 10.0.2.15 gateway 10.0.2.2 DNS 10.0.2.3
+[exec] ELF64 /usr/bin/busybox pid=1 ring=3 entry=0x4c7c80
+Linux sf 6.1.0-sf SF kernel x86_64 GNU/Linux
+[exec] ELF64 /usr/bin/busybox pid=3 ring=3 entry=0x4c7c80
+NAME=BusyBox
+ID=busybox
+usr/bin
+/bin/busybox
+[exec] ELF64 /usr/bin/busybox pid=1 ring=3 entry=0x4c7c80
+ok
+[init] status=0 ticks=25 timer switches=10
+e2fsck 1.47.2 (1-Jan-2025)
+Pass 1: Checking inodes, blocks, and sizes
+Pass 2: Checking directory structure
+Pass 3: Checking directory connectivity
+Pass 4: Checking reference counts
+Pass 5: Checking group summary information
+/tmp/tmp1re126hs/rootfs.ext4: 36/4464 files (2.8% non-contiguous), 1867/8906 blocks
+Import tar.zst uid=65534
+SF kernel x86_64
+[cpu] long mode GDT/TSS IDT syscall PIT=100Hz
+[mm] E820 free pages=97757
+[pass] PMM heap page isolation fork copy reclaim
+[video] VBE 640x480x32
+[ext2] IDE partition mounted read-only at /disk, block size=4096
+[fat32] IDE partition mounted read-only at /fat
+[block] virtio-blk
+[volume] ext mounted rw
+[vfs] external root mounted on /
+[vfs] dev, proc, sys, tmp mounted
+[net] DHCP 10.0.2.15 gateway 10.0.2.2 DNS 10.0.2.3
+[exec] ELF64 /usr/bin/busybox pid=1 ring=3 entry=0x4c7c80
+Linux sf 6.1.0-sf SF kernel x86_64 GNU/Linux
+[exec] ELF64 /usr/bin/busybox pid=3 ring=3 entry=0x4c7c80
+NAME=BusyBox
+ID=busybox
+usr/bin
+/bin/busybox
+[exec] ELF64 /usr/bin/busybox pid=1 ring=3 entry=0x4c7c80
+ok
+[init] status=0 ticks=25 timer switches=10
+e2fsck 1.47.2 (1-Jan-2025)
+Pass 1: Checking inodes, blocks, and sizes
+Pass 2: Checking directory structure
+Pass 3: Checking directory connectivity
+Pass 4: Checking reference counts
+Pass 5: Checking group summary information
+/tmp/tmp1re126hs/rootfs.ext4: 36/4464 files (2.8% non-contiguous), 1867/8906 blocks
+Import raw uid=65534
+SF kernel x86_64
+[cpu] long mode GDT/TSS IDT syscall PIT=100Hz
+[mm] E820 free pages=97757
+[pass] PMM heap page isolation fork copy reclaim
+[video] VBE 640x480x32
+[ext2] IDE partition mounted read-only at /disk, block size=4096
+[fat32] IDE partition mounted read-only at /fat
+[block] virtio-blk
+[volume] ext mounted rw
+[vfs] external root mounted on /
+[vfs] dev, proc, sys, tmp mounted
+[net] DHCP 10.0.2.15 gateway 10.0.2.2 DNS 10.0.2.3
+[exec] ELF64 /usr/bin/busybox pid=1 ring=3 entry=0x4c7c80
+Linux sf 6.1.0-sf SF kernel x86_64 GNU/Linux
+[exec] ELF64 /usr/bin/busybox pid=3 ring=3 entry=0x4c7c80
+NAME=BusyBox
+ID=busybox
+usr/bin
+/bin/busybox
+[exec] ELF64 /usr/bin/busybox pid=1 ring=3 entry=0x4c7c80
+ok
+[init] status=0 ticks=27 timer switches=9
+e2fsck 1.47.2 (1-Jan-2025)
+Pass 1: Checking inodes, blocks, and sizes
+Pass 2: Checking directory structure
+Pass 3: Checking directory connectivity
+Pass 4: Checking reference counts
+Pass 5: Checking group summary information
+/tmp/tmp1re126hs/rootfs.ext4: 36/4464 files (2.8% non-contiguous), 1867/8906 blocks

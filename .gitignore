@@ -1,3 +1,5 @@
 /build/
 /sfrun
+/state/may/
+/state/sfos/
 __pycache__/

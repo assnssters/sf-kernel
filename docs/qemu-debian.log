@@ -32,11 +32,11 @@ BUG_REPORT_URL="https://bugs.debian.org/"
 [elf] PT_INTERP /usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2
 [exec] ELF64 /usr/bin/ls pid=4 ring=3 entry=0x7f000001ab70
 [strace] pid=4 nr=334 ENOSYS
-bin   dev  home  lib64	     media  opt   root	sbin  sys  usr
-boot  etc  lib	 lost+found  mnt    proc  run	srv   tmp  var
+Windows  boot  etc   lib    lost+found	mnt  proc  run	 srv  tmp  var
+bin	 dev   home  lib64  media	opt  root  sbin  sys  usr
 [elf] PT_INTERP /usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2
 [exec] ELF64 /usr/bin/apt pid=5 ring=3 entry=0x7f000001ab70
 [strace] pid=5 nr=334 ENOSYS
 apt 2.6.2 (amd64)
 [strace] ENOSYS nr=334 count=5
-[init] status=0 ticks=91 timer switches=8
+[init] status=0 ticks=116 timer switches=8

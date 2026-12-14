@@ -6,7 +6,7 @@ SF kernel x86_64
 [ext2] IDE partition mounted read-only at /disk, block size=4096
 [fat32] IDE partition mounted read-only at /fat
 [vfs] dev, proc, sys, tmp mounted
-[pe] DLLs=4 IAT=78 DIR64=11 exe=0x1400013f0
-[exec] PE32+ /init pid=1 ring=3 entry=0x180001297
+[pe] DLLs=4 IAT=139 DIR64=39 exe=0x1400013f0
+[exec] PE32+ /init pid=1 ring=3 entry=0x180001888
 MinGW WinMain received '' and displayed MessageBoxA
 [init] status=0 ticks=2 timer switches=0

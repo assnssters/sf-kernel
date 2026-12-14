@@ -1,44 +1,17 @@
-Host UID 65534
-ptrace ('-r', 'root', '--', '/bin/id', '-u'), status=0
-65534
-ptrace ('-0', '-r', 'root', '-b', 'shared:/shared', '-w', '/root', '--', '/bin/sh', '-c', '/bin/show ptrace | cat'), status=0
-/root
-NAME=BusyBox
-ID=busybox
-/bin/busybox
-0
-ptrace ('-r', 'root', '--', '/bin/wget', '-qO-', 'http://127.0.0.1:34041/sf'), status=0
-native-network
-ptrace ('-r', 'root', '--', '/bin/foreign'), status=126
-sfrun: incompatible ELF machine 183. Use an x86-64 rootfs or a matching host.
-sfrun: /bin/foreign: Exec format error
-trap ('-r', 'root', '--', '/bin/id', '-u'), status=0
-65534
-trap ('-0', '-r', 'root', '-b', 'shared:/shared', '-w', '/root', '--', '/bin/sh', '-c', '/bin/show trap | cat'), status=0
-/root
-NAME=BusyBox
-ID=busybox
-/bin/busybox
-0
-trap ('-r', 'root', '--', '/bin/wget', '-qO-', 'http://127.0.0.1:34041/sf'), status=0
-native-network
-trap ('-r', 'root', '--', '/bin/foreign'), status=126
-sfrun: incompatible ELF machine 183. Use an x86-64 rootfs or a matching host.
-sfrun: /bin/foreign: Exec format error
-ptrace ('--image', 'disk', '--', '/bin/sh', '-ec', 'mkdir -m 750 /data; echo persistent > /data/name; busybox ln /data/name /data/other; echo discard > /data/old; busybox ln -s /data/name /data/target'), status=0
-trap ('--image', 'disk', '--', '/bin/sh', '-ec', 'cat /data/target; echo changed >> /data/other; busybox mv /data/other /data/new; busybox rm /data/old; busybox chmod 640 /data/new'), status=0
-persistent
-ptrace ('-r', 'disk', '--', '/bin/cat', '/data/name'), status=0
-persistent
-changed
-trap ('--image', 'disk', '--', '/bin/sh', '-ec', 'test ! -e /data/old; test ! -e /data/other; busybox stat -c "%i %h %a" /data/name /data/new /data'), status=0
-18779984 2 640
-18779984 2 640
-18779983 2 750
-e2fsck 1.47.2 (1-Jan-2025)
-Pass 1: Checking inodes, blocks, and sizes
-Pass 2: Checking directory structure
-Pass 3: Checking directory connectivity
-Pass 4: Checking reference counts
-Pass 5: Checking group summary information
-/tmp/tmpkbmo5v1_/disk: 37/8192 files (2.7% non-contiguous), 2128/8192 blocks
+[pass] ptrace host UID 65534, guest -0 UID/GID 0
+[pass] ptrace bind cwd symlink shebang pipe descendants exit status
+[pass] ptrace default binds and guest /proc/self/exe
+[pass] ptrace foreign ELF rejected
+[pass] ptrace unprivileged tar root and BusyBox wget via host TCP
+[pass] ptrace lwext4 save, reopen, read and unlink
+[pass] ptrace hard link to existing inode and retargeted symlink survive reopen
+[pass] ptrace e2fsck -fn clean
+[pass] sigsys host UID 65534, guest -0 UID/GID 0
+[pass] sigsys bind cwd symlink shebang pipe descendants exit status
+[pass] sigsys default binds and guest /proc/self/exe
+[pass] sigsys foreign ELF rejected
+[pass] sigsys unprivileged tar root and BusyBox wget via host TCP
+[pass] sigsys lwext4 save, reopen, read and unlink
+[pass] sigsys hard link to existing inode and retargeted symlink survive reopen
+[pass] sigsys e2fsck -fn clean
+Native verified 16 checkpoints

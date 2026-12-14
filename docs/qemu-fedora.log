@@ -45,6 +45,7 @@ VARIANT_ID=container
 [elf] PT_INTERP /usr/lib64/ld-linux-x86-64.so.2
 [exec] ELF64 /usr/bin/ls pid=4 ring=3 entry=0x7f000001de40
 [strace] pid=4 nr=334 ENOSYS
+Windows
 afs
 bin
 boot
@@ -74,4 +75,4 @@ dnf5 plugin API version 2.0
 libdnf5 version 5.2.17.0
 libdnf5 plugin API version 2.2
 [strace] ENOSYS nr=334 count=5
-[init] status=0 ticks=211 timer switches=6
+[init] status=0 ticks=250 timer switches=8

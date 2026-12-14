@@ -1,13 +1,14 @@
-/* Small C runtime for the 64-bit MinGW MSVCRT startup ABI. */
+/* Small C runtime for the MinGW MSVCRT startup ABI. */
 #define _CRTBLD
 #include <locale.h>
 #include <limits.h>
 #include <stdint.h>
 #include <stddef.h>
 #include <stdarg.h>
+#include "pe_start.h"
 
 #define EXPORT __declspec(dllexport)
-#define IMPORT __declspec(dllimport)
+#define IMPORT __declspec(dllimport) __stdcall
 IMPORT void *VirtualAlloc(void *, size_t, unsigned, unsigned);
 IMPORT int VirtualFree(void *, size_t, unsigned);
 IMPORT void *GetStdHandle(unsigned);
@@ -24,7 +25,6 @@ static int app_type;
 static void *math_error;
 static void (*callbacks[64])(void);
 static unsigned count;
-static unsigned char streams[3][48];
 static void (*handlers[32])(int);
 static uint64_t locks[64][5];
 
@@ -32,7 +32,11 @@ EXPORT void _lock(unsigned id) { EnterCriticalSection(locks[id % 64]); }
 EXPORT void _unlock(unsigned id) { LeaveCriticalSection(locks[id % 64]); }
 EXPORT int *_errno(void) {
     char *teb;
+#ifdef __i386__
+    __asm__("movl %%fs:0x18,%0" : "=r"(teb));
+#else
     __asm__("movq %%gs:0x30,%0" : "=r"(teb));
+#endif
     return (int *)(teb+0x300);
 }
 EXPORT char *strerror(int err) {
@@ -57,19 +61,24 @@ EXPORT struct lconv *localeconv(void) {
     };
     return &c;
 }
+EXPORT int __lconv_init(void) { return localeconv()->decimal_point?0:-1; }
 
 EXPORT void __set_app_type(int type) { app_type = type; }
 EXPORT void __setusermatherr(void *fn) { math_error = fn; }
-EXPORT void *__iob_func(void) { return streams; }
 EXPORT int _ismbblead(unsigned char c) { (void)c; return 0; }
 EXPORT int __getmainargs(int *argc, char ***argv, char ***env, int expand, void *startup) {
     (void)expand; (void)startup;
     _acmdln = GetCommandLineA();
     char *peb;
+#ifdef __i386__
+    __asm__("movl %%fs:0x30,%0" : "=r"(peb));
+    char *params=*(char **)(peb+0x10);
+#else
     __asm__("movq %%gs:0x60,%0" : "=r"(peb));
     char *params = *(char **)(peb+0x20);
-    *argv = (char **)(params+0x100);
-    *env = *argv+17;
+#endif
+    *argv = (char **)(params+PE_ARGV);
+    *env = (char **)(params+PE_ENVP);
     *argc = 0;
     while ((*argv)[*argc]) ++*argc;
     return 0;
@@ -95,17 +104,54 @@ EXPORT SignalHandler signal(int sig, SignalHandler action) {
     handlers[sig] = action;
     return old;
 }
-EXPORT void *malloc(size_t size) {
-    if (size > SIZE_MAX-16) return NULL;
-    size_t *header = VirtualAlloc(NULL, size+16, 0x3000, 4);
-    if (!header) { *_errno() = 12; return NULL; }
-    *header = size;
-    return header+2;
+EXPORT int raise(int sig) {
+    if ((unsigned)sig>=32) return -1;
+    SignalHandler h=handlers[sig];
+    if (!h) ExitProcess(128+sig);
+    if (h!=(SignalHandler)1) { handlers[sig]=NULL; h(sig); }
+    return 0;
 }
-EXPORT void free(void *p) { if (p) VirtualFree((size_t *)p-2,0,0x8000); }
+/* Reuse small blocks instead of consuming an NT allocation per object. */
+typedef struct Block { size_t size; struct Block *next; } Block;
+static Block *bins[10];
+static unsigned bucket(size_t size) {
+    unsigned i=0;
+    while (i<10 && size>((size_t)32<<i)-sizeof(Block)) ++i;
+    return i;
+}
+EXPORT void *malloc(size_t size) {
+    if (size > SIZE_MAX-sizeof(Block)) return NULL;
+    unsigned i=bucket(size);
+    Block *b;
+    if (i==10) b=VirtualAlloc(NULL,size+sizeof(Block),0x3000,4);
+    else {
+        _lock(0);
+        if (!bins[i]) {
+            char *page=VirtualAlloc(NULL,65536,0x3000,4);
+            if (page) for (unsigned pos=0;pos<65536;pos+=32u<<i) {
+                b=(Block *)(page+pos); b->next=bins[i]; bins[i]=b;
+            }
+        }
+        b=bins[i];
+        if (b) bins[i]=b->next;
+        _unlock(0);
+    }
+    if (!b) { *_errno()=12; return NULL; }
+    b->size=size;
+    return b+1;
+}
+EXPORT void free(void *p) {
+    if (!p) return;
+    Block *b=(Block *)p-1;
+    unsigned i=bucket(b->size);
+    if (i==10) VirtualFree(b,0,0x8000);
+    else { _lock(0); b->next=bins[i]; bins[i]=b; _unlock(0); }
+}
+void *memset(void *,int,size_t);
 EXPORT void *calloc(size_t n, size_t size) {
     if (size && n > SIZE_MAX/size) return NULL;
-    return malloc(n*size); /* VirtualAlloc returns zeroed pages. */
+    void *p=malloc(n*size);
+    return p?memset(p,0,n*size):NULL;
 }
 EXPORT void *memcpy(void *dest, const void *src, size_t n) {
     unsigned char *out = dest;
@@ -118,7 +164,7 @@ EXPORT void *realloc(void *p, size_t size) {
     if (!size) { free(p); return NULL; }
     void *next = malloc(size);
     if (!next) return NULL;
-    size_t old = ((size_t *)p)[-2];
+    size_t old = ((Block *)p)[-1].size;
     memcpy(next,p,old < size ? old : size);
     free(p);
     return next;
@@ -146,58 +192,99 @@ EXPORT int strncmp(const char *a, const char *b, size_t n) {
     return 0;
 }
 EXPORT int strcmp(const char *a, const char *b) { return strncmp(a,b,SIZE_MAX); }
-static int write_text(void *stream, const char *s, unsigned len) {
-    unsigned n;
-    void *h = GetStdHandle(stream == streams[2] ? -12 : -11);
-    if (!WriteFile(h,s,len,&n,NULL) || n != len) return -1;
-    return n;
+EXPORT int wcsncmp(const wchar_t *a,const wchar_t *b,size_t n) {
+    while (n && *a && *a==*b) { a++; b++; n--; }
+    return n?(int)*a-(int)*b:0;
 }
-EXPORT int fputc(int ch, void *stream) {
-    char byte = ch;
-    return write_text(stream,&byte,1) == 1 ? (unsigned char)byte : -1;
+EXPORT int wcscmp(const wchar_t *a,const wchar_t *b) { return wcsncmp(a,b,SIZE_MAX); }
+EXPORT void *memmove(void *dest,const void *src,size_t n) {
+    if ((uintptr_t)dest<=(uintptr_t)src) return memcpy(dest,src,n);
+    while (n) { --n; ((char *)dest)[n]=((const char *)src)[n]; }
+    return dest;
 }
-EXPORT int puts(const char *s) {
-    if (write_text(streams[1],s,strlen(s)) < 0) return -1;
-    return write_text(streams[1],"\n",1);
+EXPORT int memcmp(const void *a,const void *b,size_t n) {
+    const unsigned char *x=a,*y=b;
+    while (n--) { int d=*x++-*y++; if (d) return d; }
+    return 0;
 }
-EXPORT int vfprintf(void *stream, const char *format, va_list ap) {
-    int written = 0;
-    while (*format) {
-        const char *s = format;
-        char buf[32];
-        size_t n;
-        if (*format != '%') {
-            while (*format && *format != '%') ++format;
-            n = format-s;
-        } else {
-            ++format;
-            char spec = *format++;
-            if (spec == 's') {
-                s = va_arg(ap,const char *);
-                n = strlen(s);
-            } else if (spec == '%' || spec == 'c') {
-                buf[0] = spec == '%' ? '%' : va_arg(ap,int);
-                s = buf; n = 1;
-            } else if (spec == 'd' || spec == 'x' || spec == 'u' || spec == 'p') {
-                unsigned base = spec == 'd' || spec == 'u' ? 10 : 16;
-                uintptr_t val = spec == 'p' ? (uintptr_t)va_arg(ap,void *) : va_arg(ap,unsigned);
-                int negative = spec == 'd' && (int)val < 0;
-                if (negative) val = 0u-(unsigned)val;
-                char *end = buf+sizeof(buf), *p = end;
-                do { *--p = "0123456789abcdef"[val%base]; val /= base; } while (val);
-                if (negative) *--p = '-';
-                s = p; n = end-p;
-            } else return -1;
-        }
-        if (write_text(stream,s,n) < 0) return -1;
-        written += n;
+EXPORT void *memchr(const void *p,int c,size_t n) {
+    const unsigned char *s=p;
+    for (size_t i=0;i<n;i++) if (s[i]==(unsigned char)c) return (void *)(s+i);
+    return NULL;
+}
+EXPORT char *strchr(const char *s,int c) { return memchr(s,c,strlen(s)+1); }
+EXPORT char *strrchr(const char *s,int c) {
+    const char *last=NULL;
+    do { if (*s==(char)c) last=s; } while (*s++);
+    return (char *)last;
+}
+EXPORT char *strstr(const char *s,const char *needle) {
+    size_t n=strlen(needle);
+    if (!n) return (char *)s;
+    while (*s) { if (!strncmp(s,needle,n)) return (char *)s; s++; }
+    return NULL;
+}
+EXPORT char *strncpy(char *dst,const char *s,size_t n) {
+    size_t i=0;
+    while (i<n && s[i]) { dst[i]=s[i]; ++i; }
+    return memset(dst+i,0,n-i),dst;
+}
+EXPORT size_t strnlen(const char *s,size_t n) { size_t i=0; while (i<n && s[i]) i++; return i; }
+EXPORT size_t wcsnlen(const wchar_t *s,size_t n) { size_t i=0; while (i<n && s[i]) i++; return i; }
+EXPORT size_t strspn(const char *s,const char *set) { size_t i=0; while (s[i] && strchr(set,s[i])) i++; return i; }
+EXPORT char *strcat(char *dst,const char *s) { strcpy(dst+strlen(dst),s); return dst; }
+EXPORT char *_strdup(const char *s) { char *p=malloc(strlen(s)+1); return p?strcpy(p,s):NULL; }
+EXPORT int isspace(int c) { return c==' ' || (c>=9 && c<=13); }
+EXPORT int isalpha(int c) { return (c|32)>='a' && (c|32)<='z'; }
+EXPORT int isdigit(int c) { return c>='0' && c<='9'; }
+EXPORT int isalnum(int c) { return isalpha(c) || isdigit(c); }
+EXPORT int tolower(int c) { return isalpha(c)?c|32:c; }
+EXPORT int toupper(int c) { return isalpha(c)?c&~32:c; }
+EXPORT int _strnicmp(const char *s,const char *t,size_t n) {
+    while (n--) { int d=tolower((unsigned char)*s)-tolower((unsigned char)*t++); if (d || !*s++) return d; }
+    return 0;
+}
+EXPORT int _stricmp(const char *s,const char *t) { return _strnicmp(s,t,SIZE_MAX); }
+EXPORT long strtol(const char *s,char **end,int base) {
+    const char *p=s;
+    while (isspace(*p)) p++;
+    int negative=*p=='-';
+    if (*p=='+' || negative) p++;
+    if ((!base || base==16) && p[0]=='0' && tolower(p[1])=='x') { p+=2; base=16; }
+    if (!base) base=*p=='0'?8:10;
+    unsigned limit=LONG_MAX+(unsigned)negative, v=0;
+    if (end) *end=(char *)s;
+    if (base<2 || base>36) { *_errno()=22; return 0; }
+    for (;isalnum(*p);p++) {
+        int d=isdigit(*p)?*p-'0':tolower(*p)-'a'+10;
+        if (d>=base) break;
+        if (v>(limit-d)/base) { v=limit; *_errno()=34; }
+        else v=v*base+d;
+        if (end) *end=(char *)p+1;
     }
-    return written;
+    return negative?0u-v:v;
 }
-EXPORT int fprintf(void *stream, const char *format, ...) {
-    va_list ap;
-    va_start(ap,format);
-    int written = vfprintf(stream,format,ap);
-    va_end(ap);
-    return written;
+EXPORT int atoi(const char *s) { return strtol(s,NULL,10); }
+EXPORT long atol(const char *s) { return strtol(s,NULL,10); }
+EXPORT char *setlocale(int category,const char *name) {
+    if (category<0 || category>5 || (name && *name && strcmp(name,"C") && strcmp(name,".UTF-8"))) return NULL;
+    return "C";
+}
+/* In-place heapsort keeps stack usage bounded. */
+typedef int (*Compare)(const void *,const void *);
+static void swap(char *a,char *b,size_t n) { while (n--) { char c=*a; *a++=*b; *b++=c; } }
+EXPORT void qsort(void *data,size_t n,size_t size,Compare cmp) {
+    if (!size || n<2 || n>SIZE_MAX/size) return;
+    char *base=data;
+    for (size_t root=n/2;n>1;) {
+        if (!root) swap(base,base+(--n)*size,size);
+        else --root;
+        size_t i=root;
+        while (i<n/2) {
+            size_t j=2*i+1;
+            if (j+1<n && cmp(base+j*size,base+(j+1)*size)<0) ++j;
+            if (cmp(base+i*size,base+j*size)>=0) break;
+            swap(base+i*size,base+j*size,size); i=j;
+        }
+    }
 }

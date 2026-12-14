@@ -6,7 +6,7 @@ SF kernel x86_64
 [ext2] IDE partition mounted read-only at /disk, block size=4096
 [fat32] IDE partition mounted read-only at /fat
 [vfs] dev, proc, sys, tmp mounted
-[exec] ELF64 /init pid=1 ring=3 entry=0x401950
+[exec] ELF64 /init pid=1 ring=3 entry=0x401998
 [pass] PID 1 musl user space
 [pass] FAT32 fragmented cluster chain
 [pass] VFS ext2 dev proc sys tmp FD getdents64
@@ -27,18 +27,18 @@ SF kernel x86_64
 [elf] PT_INTERP /lib64/ld-linux-x86-64.so.2
 [exec] ELF64 /bin/glibc pid=41 ring=3 entry=0x7f00000232c0
 Hello from a Linux main() on SF
-[pe] DLLs=3 IAT=59 DIR64=10 exe=0x140001420
-[exec] PE32+ /bin/hello.exe pid=42 ring=3 entry=0x180001297
+[pe] DLLs=3 IAT=120 DIR64=38 exe=0x140001420
+[exec] PE32+ /bin/hello.exe pid=42 ring=3 entry=0x180001888
 Hello from a MinGW main() on SF
-[pe] DLLs=4 IAT=78 DIR64=11 exe=0x1400013f0
-[exec] PE32+ /bin/window.exe pid=43 ring=3 entry=0x180001297
+[pe] DLLs=4 IAT=139 DIR64=39 exe=0x1400013f0
+[exec] PE32+ /bin/window.exe pid=43 ring=3 entry=0x180001888
 MinGW WinMain received 'exec' and displayed MessageBoxA
-[pe] DLLs=4 IAT=98 DIR64=10 exe=0x140001420
-[exec] PE32+ /bin/client.exe pid=44 ring=3 entry=0x180001297
+[pe] DLLs=4 IAT=159 DIR64=38 exe=0x140001420
+[exec] PE32+ /bin/client.exe pid=44 ring=3 entry=0x180001888
 [pass] DLL ordinal import DllMain TLS main=3101 worker=2102
 [pass] DLL process detach
-[pe] DLLs=3 IAT=53 DIR64=1 exe=0x14000122a
-[exec] PE32+ /bin/native.exe pid=46 ring=3 entry=0x180001297
+[pe] DLLs=3 IAT=91 DIR64=1 exe=0x14000122a
+[exec] PE32+ /bin/native.exe pid=46 ring=3 entry=0x180001888
 [pass] Windows PE32+ ring=3 ntdll kernel32
 [pass] NT handles device paths CreateFile ReadFile WriteFile
 [pass] NT mutex timeout handoff VirtualProtect VirtualQuery
@@ -48,4 +48,4 @@ MinGW WinMain received 'exec' and displayed MessageBoxA
 [pass] user32 MessageBoxA framebuffer
 [pass] Windows to Linux shared VFS
 ALL TESTS PASSED
-[init] status=0 ticks=98 timer switches=66
+[init] status=0 ticks=161 timer switches=65

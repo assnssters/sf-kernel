@@ -1,246 +1,269 @@
-# SF kernel x86-64
+# SF Kernel
 
-SF chạy chương trình từ rootfs **Linux amd64** với musl hoặc glibc theo hai cách. Trong QEMU, kernel SF tự khởi động qua BIOS, nạp chương trình ở Ring 3 và xử lý syscall. Trên máy Linux x86-64, `sfrun` chạy mã máy trực tiếp bằng CPU của máy chủ, không cần quyền root hay QEMU. Bản QEMU còn hỗ trợ **PE32+ Windows** và có shell `sfsh` riêng.
+**English** · [Tiếng Việt](README.vi.md) · [QEMU test runs](https://github.com/assnssters/sf-kernel/actions/workflows/qemu.yml) · [Releases](https://github.com/assnssters/sf-kernel/releases)
 
-[Lần chạy đầy đủ](docs/suite.log) đạt **180 checkpoint, 0 ca bỏ qua**, gồm 37 checkpoint gốc. Cả sáu rootfs đều chạy được bốn lệnh kiểm chứng trên QEMU và hai backend của `sfrun`. [Bảng kết quả](#ma-trận-rootfs-amd64) có log từng phiên.
+SF boots in QEMU and runs Linux and Windows programs from the same Bash prompt. On x86-64, the kernel selects the ABI from the executable header. Linux ELF64, Windows PE32+ (AMD64) and PE32 (i386) processes run in Ring 3 and share a scheduler, files, pipes and an IPv4 stack. The [ARM64 port](docs/arm64.md) runs Linux AArch64 programs on QEMU `virt`.
 
-![Alpine chạy uname, cat, ls và apk trên SF trong QEMU](docs/rootfs-window.png)
+![SFOS in QEMU with an X11 clock, a Wayland memory monitor and a Win32 Notes window](docs/desktop.png)
 
-## Biên dịch và kiểm thử
+## Build and boot
 
-Máy kiểm thử dùng Ubuntu 26.04 x86-64, GNU Make 4.4.1, Python 3.14.4, e2fsprogs 1.47.2 và QEMU 10.2.1. Bộ thử đầy đủ cần GNU Make từ 4.3, GCC, binutils, libc tĩnh, musl-tools, MinGW-w64 x86-64, QEMU hệ x86, e2fsprogs với `mke2fs -d` hỗ trợ tar qua libarchive, dosfstools, Python từ 3.11, GNU tar, gzip, xz và zstd. Pillow dùng để chụp VGA. `curl` dùng để tải rootfs. Bộ thử dùng `file` để nhận diện BusyBox tĩnh trên máy. Nếu thiếu bản tĩnh, nó thử tải gói `busybox-static` qua APT và giải nén bằng `dpkg-deb`.
+These commands target the current source tree on Ubuntu 26.04 x86-64. The build uses GNU Make 4.3 or later and Python 3.11 or later. Install `qemu-system-gui` for an interactive desktop. The tests run headless with QEMU TCG.
 
 ```sh
-make clean
-make -s -j8 test
-make screenshot
+sudo apt-get update
+sudo apt-get install build-essential binutils linux-libc-dev python3 python3-pil \
+    musl-tools gcc-mingw-w64-x86-64 gcc-mingw-w64-i686 qemu-system-x86 qemu-system-gui e2fsprogs dosfstools \
+    curl ca-certificates openssl file busybox-static tar gzip xz-utils zstd fakeroot \
+    ncurses-base libwayland-dev libwayland-bin wayland-protocols libxcb1-dev \
+    libxkbcommon0 xkb-data git x11-utils wayland-utils x11proto-dev libvterm-dev fonts-dejavu-mono
+git submodule update --init --depth 1 -- user/sf-desktop
+make -j8 all build/shell.img build/sfos/boot.img
+./run.sh test
+./run.sh gui
 ```
 
-`make clean` xóa cả ảnh làm việc trong `build/`. Có thể chạy thẳng `make test` để giữ ảnh `build/rootfs.ext4`. [Bộ điều phối](tools/suite.py) dùng đĩa kiểm thử riêng, chạy các giai đoạn theo thứ tự và lưu kết quả vào `build/suite.log`.
+`./run.sh test` boots the kernel and checks [40 serial markers](docs/serial.log) and the exit status. `./run.sh gui` opens the small offline Bash image. For a serial terminal, use `./run.sh` or `make shell`. At the `sf#` prompt, try `uname -a`, `hello.exe | cat` and, in the QEMU window, `xstart`.
 
-[Công cụ lấy rootfs](tools/distros.py) lưu archive và ảnh ext trong `~/.cache/sf-kernel/`. Có thể đổi thư mục bằng `SF_CACHE`. Công cụ đối chiếu SHA-256 của năm archive distro với giá trị đã ghim. Khi mất mạng, bộ thử dùng bản đã lưu và ghi `SKIP` kèm lý do cho những ca thiếu dữ liệu. Tổng checkpoint chỉ tính các ca đã chạy thành công. Lỗi checksum, lỗi chạy hoặc sai kết quả làm bộ thử thất bại.
+### Desktop and terminals
 
-| Lệnh | Kết quả |
+`xstart` launches [SF Desktop](https://github.com/assnssters/sf-desktop) with Clock (X11), Memory (Wayland) and Notes (Win32). Use `xstart --empty` for the panel and desktop shortcuts. Press **Alt+Space** to search or select the Windows category. Open **Settings** to adjust resolution, scale, effects and wallpaper. Try `xstart --resolution 1280x800 --scale 125`. The [desktop guide](docs/desktop.md) covers applications, workspaces and keyboard controls. Click **Save** in Notes to write `~/Documents/Notes.txt` on SFOS or `/tmp/Notes.txt` on the offline Bash image.
+
+Use `xstart terminal` to open a graphical Bash session. Press **Ctrl+Alt+T** to start another one. Each window has its own working directory, command history and foreground job. Run `tty` to see the device name, or `stty size` to check the grid after maximizing. `exit` closes that shell.
+
+![Two independent Bash windows running on SF Kernel in QEMU](docs/terminals.png)
+
+| Key | Action |
 | --- | --- |
-| `make` | Tạo ảnh đĩa raw `build/sf.img` dung lượng 49 MiB |
-| `make run` | In serial trực tiếp ra terminal và thoát cùng PID 1 |
-| `make test` | Chạy cả QEMU và hai backend native, tính tổng từ các bộ thử vừa qua |
-| `make screenshot` | Chụp [cửa sổ PE32+](docs/window.png) vào `build/window.png` và ghi [log](docs/capture.log) |
-| `make gui` | Mở cửa sổ QEMU, giữ hình cuối sau khi PID 1 thoát |
-| `make clean` | Xóa `build/` và tệp `sfrun`, kể cả ảnh làm việc trong `build/` |
+| Alt+Space | Search applications and settings |
+| Ctrl+Alt+T | Open another Terminal window |
+| Alt+1 / Alt+2 | Switch desktops. Hold Shift to move the focused window too |
+| Alt+D | Show the desktop or restore the windows it hid |
+| Alt+Tab / Alt+Shift+Tab | Cycle through windows on this desktop |
+| Alt+Enter / Alt+M | Maximize or restore / minimize |
+| Alt+F4 | Close the focused window |
+| Ctrl+Alt+F1 through F4 | Switch between the four text consoles |
+| Esc | Dismiss a menu, send Esc to the focused Terminal or return to the console |
+| Alt+Esc | End the desktop session from Terminal |
 
-Để dùng `make gui` hoặc `make app-gui`, cần phiên đồ họa và QEMU có GTK hoặc SDL. Trên Ubuntu có thể cài thêm `qemu-system-gui`. Đóng cửa sổ QEMU để kết thúc phiên xem.
+Run `sf-xwininfo -root` and `sf-wayland-info` on tty2 to inspect a desktop running on tty1. The terminals share files. Type `exit` on tty1 to flush the volume and shut down.
 
-Hai ảnh nén `build/sf.img.gz` và `build/shell.img.gz` đã được giải nén và [khởi động dưới UID 65534](docs/release-images.log). Ảnh đầu chạy bộ thử gốc. Ảnh sau vào `sfsh` để nhập lệnh qua serial.
+On both architectures, opening `/dev/ptmx` allocates one of 16 pseudo-terminal pairs. Use `grantpt`, `unlockpt` and `ptsname` to open the slave in `/dev/pts`. Each pair has its own input queue, terminal settings, window size and foreground process group. The [shared guest test](tests/pty.h) runs against musl on x86-64 and glibc on ARM64.
 
-## Shell của SF
+## SFOS and WinMNG
 
-```sh
-make shell
-```
-
-[`sfsh`](user/sfsh.c) chạy ở PID 1. `make shell` mở [phiên tương tác](docs/interactive-shell.log) qua serial COM1. [TTY](arch/x86_64/tty.c) hỗ trợ nhập theo dòng, echo, sửa dòng, `termios` và nhóm tiến trình chạy ở tiền cảnh. Trong [bài thử serial](docs/shell.log), Ctrl-C ngắt `cat` và trả trạng thái 130 cho `$?`. Ctrl-D ở dòng trống kết thúc shell. `make shell-screenshot` dùng QMP gửi phím qua PS/2 và [ghi lại phiên](docs/shell-capture.log) trước khi chụp framebuffer.
-
-![Phiên sfsh dùng PS/2 và VGA](docs/shell-window.png)
-
-Các lệnh dưới đây đã chạy trong `sfsh`. Shell tìm chương trình theo `PATH`, hỗ trợ biến môi trường, dấu nháy, pipeline, `<`, `>`, `>>`, `;`, `&&`, `||` và `&`. `mount` trong ví dụ gắn một vùng tmpfs.
+[SFOS 1.1](https://github.com/assnssters/sfos/releases/tag/v1.1.0) is a separate Ubuntu-based filesystem. To start a persistent installation, download the compressed filesystem once or build `../sfos/build/sfos.ext4` in a sibling checkout.
 
 ```sh
-help
-cd /tmp; pwd
-export CARD=green; echo "$CARD test"
-echo first >file; echo second >>file; cat <file | cat
-false && echo bad || echo $?; true && echo done
-mount -t tmpfs none /mnt; echo yes >/mnt/a; cat /mnt/a; umount /mnt
-ps
-glibc
-hello.exe
-true &
+curl -fLO https://github.com/assnssters/sfos/releases/download/v1.1.0/sfos-v1.1.0-amd64.ext4.gz
+echo '77c16363063ae079ba41ae4a74d59d0b9672510ac35e2555a3e66bd85d5e9489  sfos-v1.1.0-amd64.ext4.gz' | sha256sum -c -
+./run.sh sfos sfos-v1.1.0-amd64.ext4.gz
 ```
 
-## Khởi động rootfs trong QEMU
+The first boot creates `state/sfos/rootfs.ext4`. Later boots reuse it, including after `make clean`. `SFOS_DIR` selects a different state directory. `SFOS_FS` selects the seed for a new volume. For a graphical session run `SF_GUI=1 ./run.sh sfos`, then `xstart`. `make sfos` and `make sfos-gui` rebuild the boot disk before starting QEMU.
 
-`ROOTFS` nhận thư mục, tar chứa cây tệp như đầu ra của `docker export`, tar.gz, tar.xz, tar.zst hoặc ảnh raw chứa trực tiếp ext2, ext3 hay ext4. [Công cụ nhập](tools/rootfs.py) nhận ra thư mục bao ngoài archive qua cấu trúc cây. Kernel phân giải liên kết tuyệt đối từ `/` của khách, hỗ trợ `/bin` liên kết tới `usr/bin`, đọc `#!` và nạp đúng `PT_INTERP` từ rootfs. Cùng một đường nạp được dùng cho mọi distro.
-
-Với đầu vào thư mục, tài khoản chạy `make boot` cần đọc được các tệp nguồn. Với tar, `mke2fs` lấy dữ liệu và thông tin chủ sở hữu trực tiếp từ archive, kể cả tệp có mode `0000`. Khi cần bỏ thư mục bao ngoài, tạo thư mục cha còn thiếu hoặc xử lý hardlink, công cụ tạo tar tạm cạnh ảnh đầu ra. [Bài thử riêng với `sf-docker-export.tar`](docs/docker-export.log) chạy cùng bốn lệnh trên Alpine trong QEMU và cả hai backend native.
-
-Hai lệnh dưới đây dùng archive Alpine đã tải khi chạy `make test` với cache mặc định. Lệnh đầu [tự tìm shell](docs/interactive-boot.log). Lệnh sau [chỉ định `/bin/sh`](docs/interactive-cmd.log) và đặt đĩa ở đường dẫn riêng. Gõ `exit` để kết thúc mỗi phiên.
+At `sfos#`, try the following commands. Use `exit` before opening the same volume again.
 
 ```sh
-make boot ROOTFS="$HOME/.cache/sf-kernel/sf-alpine.tar.gz"
-make boot ROOTFS="$HOME/.cache/sf-kernel/sf-alpine.tar.gz" CMD=/bin/sh ROOT_DISK=build/session.ext4
+apt update
+apt install -y hello bc file x11-apps iproute2 pciutils net-tools
+dpkg --audit
+ip -br a
+ip route
+lsblk -f
+lspci -n
+lscpu -ye
+ps aux
 ```
 
-QEMU dùng một vCPU TCG, 128 MiB RAM cho bản thử gốc và 384 MiB cho `make boot`. Khi thiếu `CMD`, SF tìm tệp thực thi theo thứ tự `sh`, `bash`, `busybox sh`, rồi đến `init`. Các thư mục `/dev`, `/proc`, `/sys` và `/tmp` do VFS của SF cung cấp. Với `OPTIONS=sf.strace=1`, kernel ghi số syscall trả `ENOSYS` theo PID và tổng hợp tần suất khi PID 1 thoát.
+SFOS puts `/.sfbin` at the end of `PATH` so BusyBox commands such as `ip` and `ifconfig` work before installation and distribution packages take priority afterward. The kernel exposes live process, thread, descriptor and memory information in [procfs](kernel/proc.c), block devices, CPU, PCI, framebuffer and network information in [sysfs](kernel/sysfs.c), and device nodes in `/dev`. Hardware reports describe the QEMU guest. The `NETLINK_ROUTE` interface supports read-only link, address and IPv4 route queries.
 
-`CMD` được tách thành `argv` theo dấu nháy. Để dùng toán tử của shell, truyền cả chuỗi lệnh cho `/bin/sh -c`. Lệnh sau đã tạo [ảnh Alpine](docs/rootfs-window.png) ở đầu trang và [log serial](docs/rootfs-capture.log).
+`make test-apt SFOS_FS=/path/to/sfos.ext4.gz` uses a disposable volume. The [two-boot test log](docs/apt.log) shows Ubuntu repository verification, package installation, `man-db` ownership, `dpkg --audit`, hardware tools and package reinstallation after reboot. The test runs `e2fsck -fn` after each shutdown. Installing `x11-apps` tests packaging. Application compatibility depends on the [X11 subset](docs/desktop.md#implementation-and-limits).
+
+To run a local copy of [WinMNG](docs/winmng.md), start SFOS with a TCP port forwarded to host loopback. Omit `WIN_APPS` if the program already exists on the guest volume.
 
 ```sh
-make -s boot-screenshot ROOTFS="$HOME/.cache/sf-kernel/sf-alpine.tar.gz" ROOT_DISK=build/capture.ext4 CMD="/bin/sh -c 'uname -a && cat /etc/os-release && ls / && apk --version'"
+SF_FORWARD=8765:8765 WIN_APPS=./winmng.exe ./run.sh sfos
 ```
 
-**Lưu dữ liệu qua lần boot tiếp theo.** `make boot` và `make boot-screenshot` chuẩn bị `build/boot.img` cùng đĩa ghi được `ROOT_DISK`, mặc định là `build/rootfs.ext4`. Mỗi lần truyền lại thư mục, archive hoặc một ảnh nguồn khác, công cụ tạo lại đĩa làm việc. Để giữ dữ liệu, đặt `ROOTFS` trùng đường dẫn `ROOT_DISK` trong lần boot tiếp theo. Kernel đồng bộ đĩa khi PID 1 thoát. `/tmp` nằm trong RAM.
-
-## Chạy trực tiếp trên Linux bằng sfrun
-
-Để biên dịch riêng `sfrun`, cần GCC, các header của Linux, libc tĩnh và Make. GNU tar cùng chương trình giải nén tương ứng cần cho đầu vào archive. Cả hai [backend](host/backend.c) dùng chung [trình nạp ELF và ld.so](host/loader.c), [bộ dịch đường dẫn](host/paths.c) và [bảng syscall amd64](host/amd64.h).
+Inside SFOS, start the application and follow its first-run prompts.
 
 ```sh
-make sfrun
-./sfrun -r "$HOME/.cache/sf-kernel/sf-alpine.tar.gz" -0 -- /bin/sh
+cd /Windows/Apps
+./winmng.exe
 ```
 
-[Hai phiên shell tương tác](docs/interactive-native.log) đã chạy dưới UID 65534 trên máy chủ. Các ví dụ sau dùng thư mục BusyBox, ghi `hello` ra `build/shared/out` từ Alpine, rồi chạy `apt` của Debian bằng backend `trap`. Xem [kết quả Alpine và Debian](docs/examples-native.log).
+Open `http://127.0.0.1:8765/` on the host. Press Ctrl+C to stop the console instance before starting the service on the same port.
+
+For a [graphical WinMNG session](docs/winmng.md#run-winmng-in-sf-desktop), add `SF_GUI=1` to the host command. In SFOS, run `cd /Windows/Apps`, then `xstart terminal`. Run `./winmng.exe` in the new window. Press **Ctrl+Alt+T** to open another shell. You can interrupt a command there while WinMNG continues serving requests in the first window.
+
+![QEMU showing WinMNG listening on port 8765 in one Terminal and an interrupted cat in another](docs/winmng-terminal.png)
+
+### Windows services
+
+Register WinMNG once from the guest Bash prompt. Keep the single quotes and the space after `binPath=`.
 
 ```sh
-./sfrun -r "$HOME/.cache/sf-kernel/sf-busybox" -- /bin/sh -c 'uname -a && cat /etc/os-release && ls / && busybox --help'
-mkdir -p build/shared
-./sfrun -r "$HOME/.cache/sf-kernel/sf-alpine.tar.gz" -b build/shared:/mnt -w /root -0 -- /bin/sh -c 'id && pwd && cat /etc/os-release && echo hello > /mnt/out'
-cat build/shared/out
-./sfrun --backend trap -r "$HOME/.cache/sf-kernel/sf-debian.tar.gz" -- /bin/sh -c 'uname -a && cat /etc/os-release && ls / && apt --version'
+sc.exe create WinMNG binPath= 'C:\Apps\winmng.exe --windows-service --root C:\Users\root\.winmng'
+sc.exe start WinMNG
+sc.exe query WinMNG
 ```
 
-| Tùy chọn | Tác dụng |
+`4 RUNNING` and a nonzero PID mean that WinMNG reported readiness. `sc.exe stop WinMNG` waits for `1 STOPPED` and PID 0. You can then restart it immediately.
+
+Run `sc.exe config WinMNG start= auto` to start the service on subsequent SFOS boots. Use `exit` on tty1 to notify running services and flush the volume. Reuse the same volume and pass `WIN_APPS` on each boot if that is how you provided the EXE. Check `sc.exe qc WinMNG` for `START_TYPE: 2` and `sc.exe query WinMNG` for readiness. Use `start= demand` for manual startup (the default), `start= disabled` to block starts or `sc.exe delete WinMNG` to remove the registration.
+
+The [local service manager](docs/winmng.md#run-winmng-as-a-windows-service) supports 16 separate-process service definitions. Services use `/dev/null` for standard streams and have no controlling console. `make test-services` checks the Windows APIs, automatic startup, policy, shutdown writes and timeouts over six boots.
+
+After login, the [WinMNG dashboard](docs/winmng.md#dashboard) shows Linux and Windows processes, CPU usage, RAM, the ext4 volume at `C:\` and traffic on `sf0`. Allow one refresh interval for rates. Open [File Manager](docs/winmng.md#file-manager) to browse `C:\`, edit UTF-8 text, transfer files, inspect folder sizes and work with ZIP, TAR and TAR.GZ archives.
+
+Open [Monitor](docs/winmng.md#monitor) for screenshots or a live view of `xstart`. At 1280×800 with 125% desktop scaling, the default 70% JPEG is 896×560. The automatic service on tty1 can capture the console or desktop while tty1 is visible. Switching to another terminal blocks both new captures and an active stream. The kernel also checks `screen-capture` permission.
+
+Install `python3-websockets` (version 15 or newer) for `make test-winmng WINMNG=./winmng.exe`. This check signs in with a temporary first-run password in console mode and again after automatic service startup on a disposable volume. It compares screenshots and [live JPEG updates](docs/winmng-launcher.png) with QEMU's VGA output and checks resource counters, file contents across reboots, partial downloads, archive contents, recursive deletion, logout, immediate restarts and profile persistence.
+
+## Run Windows programs
+
+`./run.sh exe` launches an AMD64 PE32+ or i386 PE32 file directly in a QEMU guest. It forwards binary stdout and stderr separately and returns the low eight bits of the exit code. A redirected stdin stream is read to EOF before boot and shares the 64 MiB archive limit with the runtime and applications.
+
+```sh
+./run.sh exe build/root/bin/hello.exe
+printf '[20,22]' | ./run.sh exe ./jq.exe add
+WIN_APPS='./plugin.dll' ./run.sh exe ./client.exe
+WIN_APPS='./jq.exe ./sqlite3.exe' ./run.sh sfos
+```
+
+The launcher uses the SFOS volume when available. Without a volume or seed, `exe` creates a separate `state/sfos/exe.ext4`. `WIN_APPS` adds applications and their DLLs to the boot image for that run. From SFOS you can also run files copied to the volume.
+
+| Windows | Guest filesystem |
 | --- | --- |
-| `-r` | Dùng trực tiếp thư mục, giải nén archive vào cây tạm hoặc nhận diện ảnh ext qua superblock |
-| `--image` | Đọc và ghi lại ảnh ext bằng lwext4, không cần mount hay loop device |
-| `-b host:guest` | Ánh xạ thêm đường dẫn, có thể dùng nhiều lần. Đường dẫn khách phải tuyệt đối |
-| `-w /root` | Đổi thư mục làm việc trước khi chạy chương trình |
-| `-0` | Mô phỏng UID và GID 0 cho chương trình, quyền trên máy chủ vẫn do Linux kiểm tra |
-| `--backend ptrace` | Mặc định. Dùng `SECCOMP_RET_TRACE` và theo dõi cả tiến trình con |
-| `--backend trap` | Dùng `SECCOMP_RET_TRAP`, handler `SIGSYS` và hàm gọi syscall trực tiếp trong tiến trình |
+| `C:\` | `/Windows` |
+| `C:\Windows\System32` and `C:\System32` | `/Windows/System32` |
+| `C:\Windows\SysWOW64` and `C:\SysWOW64` | `/Windows/SysWOW64` |
+| `C:\Apps` | `/Windows/Apps` |
+| `C:\Users\root` | `/root` |
+| `C:\Program Files` and `C:\ProgramData` | `/Windows/Program Files` and `/Windows/ProgramData` |
+| `Z:\` | `/` |
 
-`sfrun` tự ánh xạ `/dev`, `/proc`, `/sys`, `/tmp` và `/etc/resolv.conf` của máy chủ nếu có. Mạng dùng trực tiếp socket Linux. Chương trình con tiếp tục thấy đường dẫn khách, kể cả `/proc/self/exe`. Với đầu vào thư mục, thao tác ghi tác động trực tiếp lên cây nguồn. Với archive, chỉ các thay đổi trong đường dẫn được ánh xạ ra máy chủ tồn tại sau phiên chạy.
+`make winapi` lists exports in the built [runtime](runtime/). Run `python3 tools/winapi.py --check ./example.exe` to check imports by name and ordinal. An executable can resolve every import and still require unsupported behavior. The [Windows suite](tools/windows_test.py) runs the MinGW ABI tests, a software driver, jq, LZ4, Zstandard and three SQLite tools. It verifies file contents after reboot and exercises the host launcher.
 
-## Dùng chung ảnh ext4 giữa QEMU và sfrun
+`CreateToolhelp32Snapshot` captures process and thread lists with independent cursors. `OpenProcess` on another process accepts query and synchronization rights. Image paths, times, resident and private memory, handle counts, I/O counters and the single-account `SF\root` identity are available through query handles. A wait requires `SYNCHRONIZE`. The [MinGW tests](tests/win11.c) cover both ELF and PE processes and verify that duplicating a handle cannot grant additional rights.
 
-[`sfrun --image`](host/image.c) khóa ảnh để ghi, tạo cây làm việc trong `TMPDIR` hoặc `/tmp`, rồi đồng bộ thay đổi khi các tiến trình kết thúc. Cần quyền ghi ảnh và dung lượng tạm đủ cho cây đã giải nén. Ví dụ này tạo ảnh Alpine, ghi từ QEMU, nối thêm một dòng bằng `sfrun` rồi khởi động lại từ đúng đĩa đã sửa.
+### Windows commands and WOW64
 
-```sh
-tools/mkrootfs.sh "$HOME/.cache/sf-kernel/sf-alpine.tar.gz" build/alpine.ext4
-make -s boot ROOTFS=build/alpine.ext4 CMD="/bin/sh -c 'echo QEMU > /root/probe && cat /root/probe'" OPTIONS=sf.strace=1
-./sfrun --backend trap --image build/rootfs.ext4 -- /bin/sh -c 'cat /root/probe && echo sfrun >> /root/probe'
-make -s boot ROOTFS=build/rootfs.ext4 CMD="/bin/sh -c 'cat /root/probe'"
-e2fsck -fn build/rootfs.ext4
-```
-
-[Log chạy trực tiếp](docs/interop.log) cho thấy lần boot cuối đọc được hai dòng `QEMU` và `sfrun`. `e2fsck -fn` hoàn thành cả năm bước với mã thoát 0. Trong [bài thử tự động](docs/interop-suite.log), hai backend lần lượt ghi `ptrace` và `trap` vào cùng ảnh dưới UID 65534. [SHA-256 của đĩa làm việc](docs/working-disk.log) giữ nguyên qua cả `make -s -j8 test-interop` và `make -s -j8 test`.
-
-## Dùng chương trình riêng làm PID 1
-
-`make app` thay `/init` trong bản đóng gói riêng, tạo `build/app.cpio` và `build/app.img`, rồi khởi động ảnh đó. Có thể thay chương trình mà không phải liên kết lại kernel. Tệp được nhận dạng theo header nên tên `/init` dùng được cho cả `.exe`. Môi trường ban đầu có `argv[0] = "/init"`, `argc = 1` và `PATH=/bin`. Các chương trình thử trong `/bin` được bỏ khỏi ảnh ứng dụng.
-
-Biên dịch cùng [mã nguồn C](examples/hello.c) cho hai ABI và chạy từng bản bằng các lệnh sau.
+At the guest Bash prompt, `winrun` searches for a Windows executable and returns its exit status. `cmd.exe` also works interactively. Names use ASCII case folding and may omit `.exe`. The search order is the application directory, current directory, System32, Windows and the semicolon-separated Windows `PATH`. Explicit paths stay in the specified directory. The loader checks the file header and rejects ELF programs, renamed ELF files and DLLs with Windows error 193.
 
 ```sh
-make -j8
-musl-gcc -Os examples/hello.c -o build/hello
-x86_64-w64-mingw32-gcc -Os examples/hello.c -o build/hello.exe
-make app APP=build/hello
-make app APP=build/hello.exe
+winrun cmd /c ver
+cmd.exe /c 'set Greeting=hello world && echo %Greeting%'
+winrun tasklist
+winrun reg add 'HKCU\Software\SF' /v Theme /d Blue
+winrun reg query 'HKCU\Software\SF'
+winrun calc '6*7'
+xstart terminal --cmd
 ```
 
-[Hai bản](docs/app.log) lần lượt in `Hello from a Linux main() on SF` và `Hello from a MinGW main() on SF`. Trên máy có bản GNU `uname` ở `/usr/bin/gnuuname`, lệnh `make app APP=/usr/bin/gnuuname` đã nạp trực tiếp tệp này qua glibc, in `Linux` và thoát với trạng thái 0.
+Use `cmd /?` inside Command Prompt for built-ins. `/c` runs a command and exits, `/k` continues interactively and `/q` suppresses prompts. Commands support `%NAME%`, `%CD%`, `%ERRORLEVEL%`, `&`, `&&` and `||`. Use Bash for pipelines, redirection and shell scripts.
 
-Các ví dụ dưới đây dùng ứng dụng có sẵn sau khi biên dịch.
+| Purpose | Included utilities |
+| --- | --- |
+| Processes, identity and services | `taskmgr`, `tasklist`, `systeminfo`, `hostname`, `whoami`, `sc` |
+| Registry and network | `regedit`, `reg`, `ipconfig`, `getmac` |
+| Files and text | `explorer`, `tree`, `more`, `find`, `findstr`, `fc`, `attrib`, `xcopy`, `where`, `notepad` |
+| Other | `timeout`, `calc` |
+
+These commands cover a subset of Windows options. `findstr` uses literal matching, `more` streams text, `xcopy` copies a single file and `calc` evaluates one operation on two integers. The registry lasts until reboot. In a desktop session `taskmgr`, `regedit`, `explorer` and `calc` open Win32 windows without arguments. `notepad.exe FILE` opens the Notes editor there and displays the file on the text console.
+
+The [i386 runtime](runtime/i386/) supplies `ntdll`, `kernel32` and `msvcrt` for a subset of 32-bit console applications. Use `python3 tools/winapi.py build/root/Windows/SysWOW64 --check ./example32.exe` for its imports. `make test-wincli` exercises HIGHLOW relocation, Unicode arguments and files, TLS callbacks, a suspended thread, an x64 child and the command tools. The GUI runtime and software driver are AMD64 only.
+
+### Windows console programs
+
+`CONIN$` and `CONOUT$` follow the controlling console or graphical PTY even when Bash redirects a standard stream. [Console handles](docs/desktop.md#windows-console-handles) retain their direction and access rights through duplication and inheritance. `ReadConsoleW` and `WriteConsoleW` convert between UTF-16 and the terminal's UTF-8 byte stream. `GetConsoleScreenBufferInfo` reports the current grid size.
+
+`AttachConsole`, `FreeConsole` and `GetConsoleProcessList` support process attachment, detachment and enumeration. Attachment is limited to the originating terminal session and display VT; raw `Z:\dev\pts\N`, `/dev/console` and VT paths cannot bypass the same boundary. An attached child keeps explicit non-null standard handles, while missing streams are connected to its console. A detached process or SCM service cannot attach to an unrelated session or open a physical console behind redirected streams.
+
+`CreateProcessW` supports `DETACHED_PROCESS` and `CREATE_NO_WINDOW` for running children without the parent's console. Use `STARTF_USESTDHANDLES` to redirect a child to files or pipes. Missing standard streams return `NULL` from `GetStdHandle`. The [PE regression](tests/windows.c) checks attachment errors, console process lists, same-PTY access, rejection of another PTY and VT, pipe output across Ctrl+C, and process lifetime after its main thread exits.
+
+### Windows file operations
+
+`CreateFileA/W` checks read, write and delete sharing in both directions across Windows processes and hard links. An open for attributes alone reserves no access. `DuplicateHandle` can reduce file rights while the original sharing restrictions stay in force. Redirection through `STARTUPINFO` preserves the selected rights for each standard stream, including append-only output.
+
+`CopyFileExA/W` reports progress in 64 KiB chunks. `PROGRESS_STOP` keeps the partial file, `PROGRESS_CANCEL` removes it and `PROGRESS_QUIET` suppresses further callbacks. `NtQueryDirectoryFile` returns batches of UTF-16 names. Duplicates share a cursor and reopening a directory starts an independent scan. [The Windows tests](tests/winfiles.c) cover relative opens after a parent rename and deleting a symbolic link without deleting its target.
+
+Ordinary deletion marks an open name as pending until the last open closes. A POSIX disposition removes the name when the requesting open and its duplicates close. Existing handles can still read, write and resize the file. `make test-storage` checks that writes reach surviving hard links on ext2, ext3 and ext4 and that a replacement file stays independent. After the last link disappears, SF keeps the open file in RAM, subject to the 128 MiB cache limit and available memory.
+
+### Windows shared memory
+
+`CreateFileMappingA/W` creates a [section](kernel/section.c) backed by a file or by zeroed RAM (`INVALID_HANDLE_VALUE`). Another process can call `OpenFileMappingA/W` by name or use an inherited or duplicated handle. Names are case-sensitive. Plain names and `Local\` refer to the current terminal session. `Global\` spans sessions. Closing the last handle frees the name. Existing views stay mapped until unmap or process exit.
+
+Independent mappings of the same file share pages across processes and hard links. `ReadFile` and `WriteFile` see the shared data. `FILE_MAP_COPY` gives the caller a private page on the first write, including writes from `ReadFile`. `FlushViewOfFile`, unmapping a writable shared view and process exit write changed shared pages back to the file. To request a disk flush, follow `FlushViewOfFile` with `FlushFileBuffers` on the file handle.
+
+You can rename the mapped file or its parent directory. SF blocks deletion, replacement and truncation below the largest active section until its handles and views close. Extending a file fills the new bytes with zeros.
+
+SF supports `SEC_COMMIT` with `PAGE_READONLY`, `PAGE_READWRITE` and `PAGE_WRITECOPY` up to 128 MiB per section. View offsets and fixed `MapViewOfFileEx` addresses must be 64 KiB aligned. Executable views, `SEC_IMAGE` and security descriptors are unsupported. `make test-windows` checks the data after reboot. `make test-policy` checks [disk-write restrictions](docs/policy.md) on named and inherited sections.
+
+## Linux filesystems and standalone programs
+
+`make boot` accepts a Linux root directory, a flat tar archive (including `docker export`), gzip, xz or zstd compressed tar, a raw ext2/3/4 filesystem or `.ext4.gz`. A root filesystem supplies its own ELF interpreter and libraries. The default [init](user/init.c) tries Bash, sh and BusyBox. `CMD` overrides init with a program and arguments. Use a shell for pipelines or redirection.
 
 ```sh
-make app APP=build/root/bin/client.exe DLLS=build/root/bin/plugin.dll
-make app APP=build/root/bin/native.exe
-make app-screenshot APP=build/root/bin/window.exe
-make app-gui APP=build/root/bin/window.exe
+curl -fL https://dl-cdn.alpinelinux.org/alpine/v3.21/releases/x86_64/alpine-minirootfs-3.21.3-x86_64.tar.gz -o alpine.tar.gz
+make boot ROOTFS=alpine.tar.gz CMD="/bin/sh -c 'uname -a && apk --version'"
+tools/mkrootfs.sh alpine.tar.gz state/alpine/rootfs.ext4
+make boot BOOT_DIR=state/alpine ROOTFS=state/alpine/rootfs.ext4
 ```
 
-- `DLLS` nhận danh sách đường dẫn cách nhau bằng khoảng trắng và đặt các DLL cạnh `/init`. Trình nạp tìm trong `/Windows/System32` trước, sau đó tìm trong thư mục chứa tệp thực thi. Mỗi DLL cần có tên riêng, kể cả khi bỏ qua hoa thường.
-- `make app-image APP=build/hello` chỉ tạo ảnh đĩa. Mỗi lần chạy một đích `app*` sẽ tạo lại `build/app.img`.
-- `make app-screenshot` chụp framebuffer sau khi PID 1 thoát thành công và ghi `build/app-window.png` cùng `build/app-capture.log`. Có thể xem [ảnh WinMain chạy riêng](docs/winmain.png) và [log khởi động](docs/winmain.log).
+Using the same path for `ROOTFS` and `BOOT_DIR/rootfs.ext4` preserves writes. Other inputs are imported on each run. `/tmp` lives in RAM. Set `OPTIONS=sf.strace=1` to log unimplemented Linux syscalls.
 
-## Từ BIOS đến user space
+For a single executable as PID 1, use `make app APP=build/root/bin/glibc` or `make app APP=build/root/bin/client.exe DLLS=build/root/bin/plugin.dll`. `make app-screenshot APP=build/root/bin/window.exe` captures the framebuffer.
 
-1. [Boot sector](arch/x86_64/boot.S) dài 512 byte. BIOS nạp nó ở `0x7c00`. Bootloader đọc kernel từ LBA 1, lấy bản đồ RAM E820, thiết lập video VBE và chuyển sang protected mode.
-2. [Mã khởi động](arch/x86_64/entry.S) tạo bảng trang, bật long mode, NX và `syscall`, đặt stack rồi gọi [`kernel_main`](kernel/main.c). Kernel thiết lập GDT, TSS, IDT, PIC và PIT 100 Hz.
-3. [Bộ nhớ](kernel/memory.c) dùng bitmap trang vật lý 4 KiB, heap có tách và gộp khối, cùng bảng trang riêng cho từng không gian địa chỉ. `fork` sao chép các trang người dùng. `munmap` thu hồi cả bảng trang rỗng.
-4. [VFS](kernel/vfs.c) mở hai phân vùng qua IDE và đọc `/boot/initramfs.cpio` định dạng `newc` từ ext2. Bản gốc dùng cây tệp trong initramfs. Với `make boot`, initramfs chứa `.sfroot` mang tùy chọn và tham số cho PID 1, còn `/` nằm trên [đĩa ext ghi được](kernel/volume.c). Kernel tạo các thiết bị console, null, zero, random, các nút `/proc`, `/sys` và vùng ghi `/tmp` trong RAM.
-5. Khi phát hiện virtio-net, [phân hệ mạng](kernel/net.c) khởi tạo card và yêu cầu cấp địa chỉ qua DHCP. [`run_init`](kernel/task.c) mở ba descriptor console, nạp chương trình đầu tiên rồi dùng `iretq` để vào Ring 3. Bộ lập lịch round-robin lưu và phục hồi thanh ghi, trạng thái FPU/SSE, FS, GS và bảng trang. Các tác vụ có thể chờ bằng futex, mutex, bộ đếm thời gian hoặc chờ tác vụ khác kết thúc.
+### Native Linux runner
 
-| Vị trí trên đĩa BIOS | Nội dung | Truy cập trong bản gốc |
-| --- | --- | --- |
-| LBA 0 và vùng trước phân vùng đầu | MBR, `build/kernel.bin` và vùng đệm | BIOS đọc lúc khởi động |
-| LBA 2048, 8 MiB | ext2, block 4096 byte, chứa initramfs và các tệp thử | `/disk`, chỉ đọc |
-| LBA 18432, 40 MiB | FAT32, tệp `CHAIN.TXT` nằm ở hai cụm 3 và 5 | `/fat`, chỉ đọc |
+`make sfrun` builds a separate x86-64 Linux runner. It runs ELF binaries and scripts as an ordinary host user. Both the ptrace and SIGSYS backends use the host CPU, kernel and network. `-0` emulates guest UID/GID 0. Bind mounts expose host paths and guest changes to them persist. This runner provides path and syscall compatibility without security isolation.
 
-`build/kernel.elf` giữ symbol và thông tin gỡ lỗi. `build/kernel.bin` là phần mã nhị phân mà bootloader nạp. [Công cụ đóng gói](tools/disk.py) tạo cả hai hệ thống tệp trực tiếp trong tệp ảnh, không cần mount trên máy biên dịch.
+```sh
+make -j8 sfrun
+mkdir -p share
+./sfrun -r alpine.tar.gz -b "$PWD/share:/share" -w /root -0 -- /bin/sh
+./sfrun --backend sigsys --image state/alpine/rootfs.ext4 -- /bin/cat /etc/os-release
+```
 
-### Đĩa dữ liệu và mạng
+The image backend locks the volume, extracts a temporary tree, then writes changes back and calls `fsync`. See the [six-rootfs matrix](docs/distros.md) and [interoperability test](tools/interop.py).
 
-[Trình điều khiển PCI](arch/x86_64/virtio.c) dùng virtio-blk với hàng đợi tách đôi và hỗ trợ flush. SF dùng ATA PIO trên kênh IDE thứ hai khi không có virtio-blk. Kernel và `sfrun` cùng dùng [lwext4](third_party/lwext4/) tại bản `b2d8fe025940cf4091fc40334aedd64d56034cdc`, bổ sung hỗ trợ `metadata_csum_seed`. Thư viện xử lý block, extent và inode với cache 64 block. Xem [giấy phép lwext4](third_party/lwext4/LICENSE).
+## Networking, TLS and process policy
 
-Trong [bài thử lưu trữ](tests/storage.c), đĩa được gắn tại `/vol`. Với từng cặp ext2/ATA, ext3/virtio và ext4/virtio, lần boot đầu tạo tệp, ghi dữ liệu, cắt ngắn, nối thêm, đổi tên, tạo liên kết, đặt quyền và đồng bộ. Lần boot sau đọc lại đúng 65.536 byte, UID/GID `123/234`, mode `0640`, mtime `222` và liên kết tượng trưng. Cả ba ảnh đều [qua `e2fsck -fn`](docs/storage.log).
+- [Networking](docs/network.md) uses one lwIP stack for Linux sockets and Winsock. On x86-64, choose `SF_NIC=virtio` (default), `SF_NIC=e1000` or `SF_NIC=rtl8139` with `make boot`, `make sfos` or `./run.sh sfos`. `make test-nics` checks both ABIs on all three adapters.
+- In Alpine, run `busybox ifconfig -a` and `busybox route -n` to inspect `lo`, `sf0`, traffic counters and IPv4 routes. Windows exposes `sf0` through `GetAdaptersAddresses` and `GetIfTable2`. Both ABIs support scatter/gather UDP and `FIONREAD`. Linux also supports Unix-domain streams and datagrams with descriptor passing.
+- External guests get IPv4, a gateway and DNS via DHCP. `SF_DNS=IPv4[:port]` overrides the resolver. The optional port applies to the kernel resolver. Raw IPv4 supports protocols 1–254. QEMU user networking limits external traffic.
+- When the guest lacks a CA bundle, the packer supplies distribution-selected Mozilla roots. Set `SF_CA_BUNDLE=/path/to/roots.pem` when packing to supply a PEM bundle, or use an empty value to disable the fallback. `make test-tls` checks trusted HTTPS and rejection of incorrect hostnames and untrusted issuers.
+- [Process policy](docs/policy.md) applies executable-specific rules to both ABIs. Use `SF_POLICY=policy.json ./run.sh sfos` with `audit` or `enforce`. Restrictions accumulate across fork, threads, exec and service launches. The permissions cover disk writes, IPv4, raw sockets, writable executable pages, mounts, registry changes and Windows service control.
 
-[lwIP](third_party/lwip/) bản `STABLE-2_2_1_RELEASE` xử lý Ethernet, ARP, IPv4, ICMP, UDP, TCP, DHCP và DNS với virtio-net. Xem [giấy phép lwIP](third_party/lwip/COPYING). [Bài thử socket](docs/sockets.log) bao gồm `AF_INET`, `AF_UNIX` theo đường dẫn và tên trừu tượng, `socketpair`, `bind`, `listen`, `connect`, `accept4`, `shutdown`, `poll`, `select` và `epoll`.
+## ARM64
 
-Trong [phiên Alpine qua mạng user của QEMU](docs/network.log), DHCP cấp `10.0.2.15`, gateway `10.0.2.2` và DNS `10.0.2.3`. BusyBox ping gateway nhận lại 1/1 gói. `nslookup` hỏi máy chủ DNS thử nghiệm qua UDP và nhận `sf.test` trỏ tới `10.0.2.2`. `wget` lấy dữ liệu từ máy chủ HTTP trên host và [bộ thử](tools/network.py) đối chiếu đủ 8.192 byte giữa hai dấu mốc. Hai máy chủ cục bộ giúp chạy lại bài thử khi ngoại tuyến. Phiên riêng dùng `nslookup example.org` đã nhận [bản ghi A và AAAA](docs/dns.log) qua DNS của QEMU.
+```sh
+sudo apt-get install gcc-aarch64-linux-gnu libc6-dev-arm64-cross binutils-aarch64-linux-gnu qemu-system-arm
+make -j8 test-arm64
+make arm64
+```
 
-## Hai ABI trên cùng kernel
+The [ARM64 guide](docs/arm64.md) covers custom programs and Alpine. The port boots at EL1 with a PL011 serial console, GICv2 and legacy VirtIO MMIO. The Linux tests run at EL0 and cover dynamic linking, signals, fork isolation, pthreads, UDP, DHCP and ext4 writeback.
 
-**Linux.** [Trình nạp ELF](kernel/exec.c) hỗ trợ `ET_EXEC`, PIE, `PT_LOAD`, `PT_INTERP`, `argv`, `envp` và `auxv`. Với ảnh thử tích hợp, Makefile chép trình liên kết động musl, trình liên kết động glibc và `libc.so.6` từ máy biên dịch. Có thể đặt `MUSL_LOADER`, `GLIBC_LOADER` và `GLIBC` nếu các tệp nằm ở vị trí khác. Với rootfs ngoài, trình liên kết động và thư viện được lấy trực tiếp từ cây tệp của khách.
+## Automated verification
 
-[Bộ xử lý syscall Linux](kernel/linux.c) thực hiện một phần ABI x86-64. [Chương trình thử ABI](tests/abi.c) kiểm tra `mmap` tệp theo offset, `mremap`, `statfs`, `statx`, `flock` qua `dup`, `prlimit64`, `getrandom`, khôi phục robust mutex sau `EOWNERDEAD` và hẹn giờ `ITIMER_REAL`. `SIGALRM` định kỳ ngắt `poll` với `EINTR`. [Log nhập rootfs](docs/imports.log) còn kiểm tra shebang, các điểm gắn ảo, đổi tên thư mục lồng nhau trong tmpfs và đọc tệp đang mở sau khi xóa.
+Run `./test-qemu.sh` for all three suites, or choose one. [GitHub Actions](.github/workflows/qemu.yml) runs them independently on pushes to `main`, pull requests and manual dispatch. It retains serial logs and screenshots for 14 days.
 
-**Windows.** [Trình nạp PE](kernel/pe.c) ánh xạ các section, áp dụng relocation `DIR64`, điền IAT theo tên hoặc ordinal và tạo PEB, TEB cùng thông tin TLS. Các DLL `ntdll.dll`, `kernel32.dll`, `user32.dll` và `msvcrt.dll` được biên dịch từ [mã nguồn của SF](runtime/). `ntdll.dll` chạy callback TLS và `DllMain` ở Ring 3. Các lệnh `syscall` của DLL đi vào [phân hệ NT trong kernel](kernel/nt.c) theo [bảng số dịch vụ của SF](include/nt_services.h). Kernel quản lý handle, tệp, bộ nhớ ảo, luồng, mutex, Registry và trạng thái cửa sổ. Các hàm Win32 gọi lại mã ứng dụng ở Ring 3.
+| Command | Checks |
+| --- | --- |
+| `./test-qemu.sh core` | x86-64 kernel, Bash, sfsh, PE32, Windows commands, PS/2, storage, rootfs formats, Linux sockets, Winsock, services, policy, HTTPS and desktop |
+| `./test-qemu.sh arm64` | Static and dynamic AArch64 programs and the persisted ext4 file |
+| `./test-qemu.sh sfos` | Desktop on SFOS, Windows ABI, upstream executables, reboot and host launcher |
+| `WINMNG=./winmng.exe ./test-qemu.sh sfos` | Also run your local WinMNG build on a temporary volume |
 
-## Kết quả kiểm thử
+`JOBS` sets build parallelism. The suites run one guest at a time locally. Logs are in `build/qemu-*.log` and captures in `build/*.png`. The SFOS suite uses `SFOS_FS` or `../sfos/build/sfos.ext4` if available. Otherwise it downloads and checks the SHA-256 of SFOS 1.1. Downloads are cached under `SF_CACHE` or `~/.cache/sf-kernel`. `make test` adds the distribution matrix and native backends. Provide `DOCKER_EXPORT=/path/to/alpine.tar` for the Docker export check.
 
-[Dòng cuối của `make -s -j8 test`](docs/suite.log) ghi `SF suite verified 180 checkpoints, 0 skipped cases`.
+## Implementation and limits
 
-[Bản dựng sạch từ gói nguồn](docs/unprivileged.log) cũng đạt 180 checkpoint dưới UID/GID 65534 với `PATH=/usr/bin:/bin`. Cache ban đầu chỉ có năm archive và cây BusyBox. Cả sáu ảnh ext4 được tạo mới đều qua `e2fsck -fn`. `debugfs` xác nhận tệp `dbus-daemon-launch-helper` của Arch giữ mode `04110`, UID 0, GID 81. Hai tệp `shadow` và `gshadow` của Fedora giữ mode `0000`.
+The [BIOS boot sector](arch/x86_64/boot.S) loads a freestanding C and assembly kernel. The [VFS](kernel/vfs.c) reads an ext2 boot archive and mounts optional persistent storage through lwext4. The [ELF loader](kernel/exec.c) handles static binaries, PIE and `PT_INTERP`. The [PE loader](kernel/pe.c) maps sections, relocates images, resolves imports and sets up the PEB, TEB and TLS. SF DLLs call the [NT subsystem](kernel/nt.c).
 
-| Bộ thử | Checkpoint | Bằng chứng |
-| --- | ---: | --- |
-| Kernel gốc, ELF64 và PE32+ | 37 | [Serial từ BIOS tới khi PID 1 thoát](docs/serial.log) |
-| Shell và TTY | 16 | [Pipeline, chuyển hướng, Ctrl-C và Ctrl-D](docs/shell.log) |
-| Lưu trữ | 9 | [Ghi, đọc sau reboot và fsck trên ba loại ext](docs/storage.log) |
-| Nhập rootfs và Linux ABI | 17 | [Thư mục, bốn dạng tar, UID/GID, quyền, hardlink, ảnh raw, VFS và ABI](docs/imports.log) |
-| Sáu rootfs trong QEMU | 24 | [Ma trận bên dưới](#ma-trận-rootfs-amd64) |
-| Socket | 5 | [Socket cục bộ, UDP và TCP](docs/sockets.log) |
-| Mạng QEMU | 4 | [DHCP, ICMP, DNS và HTTP](docs/network.log) |
-| Sáu rootfs với `sfrun` | 48 | [24 ptrace và 24 trap](#ma-trận-rootfs-amd64) |
-| Tích hợp native dưới UID 65534 | 16 | [Bind, tiến trình con, HTTP, kiến trúc và ghi ảnh](docs/native.log) |
-| Dùng chung ảnh ext4 | 4 | [QEMU → ptrace → trap → QEMU và fsck](docs/interop-suite.log) |
-| **Tổng** | **180** | **0 ca bỏ qua** |
+Both QEMU targets use one CPU. The kernel has 64 task slots, 32 descriptors per table, a 512 KiB user stack and 191-byte paths. The Linux and Windows APIs are partial. Windows executables, the graphical desktop and the in-process software driver are x86-64 guest features. Complete SEH, Windows hardware drivers, full X11 and Wayland toolkit compatibility and physical boards remain unsupported. Registry and tmpfs contents are volatile. The ext4 implementation runs without journaling.
 
-### Ma trận rootfs amd64
-
-Mỗi ô kết quả liên kết tới log của bốn lệnh. Ba lệnh đầu là `uname -a`, `cat /etc/os-release` và `ls /`. Lệnh thứ tư xem phiên bản công cụ của distro. Rootfs BusyBox độc lập được tạo từ binary tĩnh, các symlink applet và `/etc/os-release` do bộ thử tạo. Rootfs này dùng `busybox --help` vì không có trình quản lý gói.
-
-| Rootfs | Lệnh thứ tư và kết quả | SF trong QEMU | `sfrun` ptrace | `sfrun` trap |
-| --- | --- | ---: | ---: | ---: |
-| BusyBox tĩnh | `busybox --help` → 1.37.0 | [4/4](docs/qemu-busybox.log) | [4/4](docs/ptrace-busybox.log) | [4/4](docs/trap-busybox.log) |
-| Alpine 3.21.3, musl | `apk --version` → 2.14.6 | [4/4](docs/qemu-alpine.log) | [4/4](docs/ptrace-alpine.log) | [4/4](docs/trap-alpine.log) |
-| Debian 12 bookworm slim, glibc | `apt --version` → 2.6.2 | [4/4](docs/qemu-debian.log) | [4/4](docs/ptrace-debian.log) | [4/4](docs/trap-debian.log) |
-| Ubuntu Base 24.04.4, glibc | `apt --version` → 2.8.3 | [4/4](docs/qemu-ubuntu.log) | [4/4](docs/ptrace-ubuntu.log) | [4/4](docs/trap-ubuntu.log) |
-| Arch bootstrap 2026.12.01, glibc | `pacman --version` → 7.1.0 | [4/4](docs/qemu-arch.log) | [4/4](docs/ptrace-arch.log) | [4/4](docs/trap-arch.log) |
-| Fedora 43 Minimal, glibc | `dnf --version` → dnf5 5.2.17.0 | [4/4](docs/qemu-fedora.log) | [4/4](docs/ptrace-fedora.log) | [4/4](docs/trap-fedora.log) |
-
-Trong QEMU, `uname` nhận `Linux sf 6.1.0-sf` từ kernel SF. Với `sfrun`, nó nhận thông tin kernel của máy chủ. Bộ thử native hạ quyền xuống UID/GID 65534 nếu được khởi chạy bằng root. `-0` thay đổi kết quả truy vấn danh tính trong chương trình. [Bài thử bind](tools/native.py) kiểm tra chủ sở hữu tệp trên máy chủ vẫn là UID thường.
-
-Trong sáu log QEMU trên, syscall duy nhất trả `ENOSYS` là `rseq` (334), chủ ý để libc dùng đường dự phòng. Alpine không phát sinh `ENOSYS` trong ma trận hoặc bài thử mạng. Các kết quả xác nhận bốn lệnh trên từng rootfs. Việc cài đặt, nâng cấp gói và khởi động đầy đủ các dịch vụ của distro chưa được kiểm chứng.
-
-### Các kiểm tra gốc
-
-- [PID 1 Linux](tests/init.c) và [ứng dụng Windows](tests/windows.c) đọc thanh ghi `CS` để kiểm tra đặc quyền Ring 3. PID 1 cũng kiểm tra mã thoát của từng tiến trình con.
-- Dòng `vector=14 ... error=0x7` xuất hiện vì một tiến trình con cố ý ghi vào trang chỉ đọc. Tiến trình cha kiểm tra `SIGSEGV` rồi tiếp tục. Bộ thử còn đối chiếu số trang trống sau khi bỏ ánh xạ 5 MiB, sau hai lần `execve` với tệp bị cắt ngắn và sau 32 chu kỳ `fork`/`exit`/`wait`.
-- [Bản PIE dùng musl](tests/dynamic.c) tạo và chờ một pthread, tranh chấp mutex và kiểm tra TLS riêng. Bộ thử tín hiệu kiểm tra `SA_SIGINFO`, `ucontext_t`, mặt nạ tín hiệu và `rt_sigreturn`.
-- [client.exe](tests/client.c) nhập hàm của [plugin.dll](tests/plugin.def) chỉ theo ordinal 7. [DLL thử nghiệm](tests/plugin.c) xác nhận callback TLS chạy trước `DllMain`, dữ liệu của hai luồng độc lập và cả luồng lẫn tiến trình đều nhận thông báo khi thoát.
-- [window.exe](examples/window.c) dùng `WinMain` với `-mwindows`. Nó nhận `exec` khi được PID 1 Linux gọi và chuỗi rỗng khi tự làm PID 1. `native.exe` kiểm tra đường dẫn khác hoa thường, Registry, chờ mutex, bảo vệ bộ nhớ, `WM_CREATE`, `WM_PAINT`, `DrawTextA`, `WM_DESTROY` và `MessageBoxA`.
-
-## Giới hạn hiện tại
-
-- **Kiến trúc.** Đã kiểm chứng QEMU PC x86-64 với BIOS, một CPU, VBE 640×480×32 và thiết bị virtio PCI dạng transitional. Chưa kiểm chứng trên phần cứng thật. `sfrun` cần Linux x86-64 có seccomp và backend mặc định cần `ptrace`. Cả hai chế độ từ chối ELF sai kiến trúc. [Ca thử ELF machine 183](docs/native.log) hướng dẫn chọn rootfs x86-64. Chưa hỗ trợ aarch64 hoặc Termux.
-- **Tài nguyên của kernel SF.** Tối đa 24 tác vụ gồm cả luồng, 32 descriptor hoặc handle mỗi bảng, 2.048 nút VFS, stack người dùng 512 KiB và stack kernel 128 KiB. Đường dẫn tối đa 191 byte. `execve` nhận tối đa 16 đối số và 16 biến môi trường, mỗi chuỗi tối đa 511 byte, chưa tính byte NUL.
-- **Linux ABI trong QEMU.** `mmap` hỗ trợ `MAP_PRIVATE` với giới hạn 64 MiB mỗi lần. Tệp trên đĩa được nạp toàn bộ khi đọc, tối đa 128 MiB và còn phụ thuộc RAM trống. `fork` sao chép trang. `prlimit64` cho thay đổi `RLIMIT_NOFILE` trong giới hạn hiện tại. Robust futex chưa có kế thừa ưu tiên. Các đồng hồ dựa vào PIT 100 Hz tính từ lúc boot. `getrandom` dùng bộ sinh giả ngẫu nhiên đơn giản. `/proc` và `/sys` mới cung cấp một phần giao diện Linux.
-- **Hệ thống tệp.** Ảnh raw phải chứa trực tiếp hệ thống tệp ext. Trình đọc chưa xử lý bảng phân vùng của ảnh nguồn, SquashFS hay nhiều lớp OCI. Mã lwext4 hiện tắt journaling và xattr. `e2fsck` được kiểm tra sau khi tắt máy bình thường. Mỗi tệp tmpfs tối đa 64 KiB. `/tmp` của SF và Registry mất sau reboot.
-- **Đĩa BIOS.** Vùng nạp kernel tối đa 512 KiB. Trình đọc ext2 trên đĩa BIOS hỗ trợ block trực tiếp và gián tiếp một cấp, giới hạn initramfs ở `(12 + 1024) × 4096 = 4.243.456` byte. Giới hạn này chỉ áp dụng cho initramfs. FAT32 trên đĩa BIOS chỉ đọc và hỗ trợ tên ngắn 8.3.
-- **Mạng trong QEMU.** SF hỗ trợ IPv4 với tập con các tùy chọn socket Linux. Chưa hỗ trợ kết nối IPv6, phân mảnh hoặc ghép lại gói IP. Bài thử HTTP dùng BusyBox `wget` qua mạng user của QEMU.
-- **Chạy trực tiếp.** `sfrun` dịch các syscall trong bảng amd64 và chia sẻ thiết bị, mạng, `/proc` và `/tmp` của máy chủ. Đây là lớp tương thích có quyền của tài khoản đang chạy. Backend `trap` dành riêng `SIGSYS`. Hai backend dùng descriptor 197 để giữ cấu hình khi `exec`. Với `--image`, dữ liệu được ghi lại khi kết thúc phiên. Việc đồng bộ bao phủ tệp thường, thư mục, symlink, hardlink, quyền cơ bản và mtime.
-- **Windows.** Tối đa 12 module PE, kể cả EXE. API NT và Win32 mới bao phủ một phần. Chưa hỗ trợ PE 32-bit, export chuyển tiếp, SEH đầy đủ hoặc số syscall riêng của từng bản Windows. Đường dẫn và khóa Registry phía NT giới hạn ở ASCII. Các callback cửa sổ chạy đồng bộ. `MessageBoxA` vẽ lên framebuffer rồi trả về ngay.
+The tree includes [lwIP](third_party/lwip/), [lwext4](third_party/lwext4/LICENSE), [musl math](third_party/musl-math/COPYRIGHT), [nanoprintf](third_party/nanoprintf.h), [Wine 11.0 argument parsing](third_party/wine/) and a [WinUI title bar reference](third_party/winui/). Desktop images include distribution notices in `/.sfgui/NOTICES`.

@@ -174,9 +174,7 @@ struct ext4_sblock {
 	uint8_t  encrypt_algos[4];	/* Encryption algorithms in use  */
 	uint8_t  encrypt_pw_salt[16];	/* Salt used for string2key algorithm */
 	uint32_t lpf_ino;		/* Location of the lost+found inode */
-	uint32_t project_quota_inum;
-	uint32_t checksum_seed;	/* s_checksum_seed at offset 0x270 */
-	uint32_t padding[98];	/* Padding to the end of the block */
+	uint32_t padding[100];	/* Padding to the end of the block */
 	uint32_t checksum;		/* crc32c(superblock) */
 };
 
@@ -283,7 +281,7 @@ struct ext4_sblock {
 #define EXT4_SUPPORTED_FINCOM                              \
 	(EXT4_FINCOM_FILETYPE | EXT4_FINCOM_META_BG |      \
 	 EXT4_FINCOM_EXTENTS | EXT4_FINCOM_FLEX_BG |       \
-	 EXT4_FINCOM_64BIT | EXT4_FINCOM_BG_USE_META_CSUM)
+	 EXT4_FINCOM_64BIT)
 
 #define EXT4_SUPPORTED_FRO_COM                             \
 	(EXT4_FRO_COM_SPARSE_SUPER |                       \

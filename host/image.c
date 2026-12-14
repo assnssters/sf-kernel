@@ -1,9 +1,11 @@
-#define _GNU_SOURCE
-#include "run.h"
-#include <dirent.h>
+/* Host block adapter for the same lwext4 configuration as kernel/volume.c.
+ * Native mmap/exec need ordinary Linux files. Materialize a private tree, then
+ * reconcile its changes after the last guest task exits. Keep dirty blocks
+ * private until all filesystem operations, including unmount, have succeeded. */
+#include "sf.h"
 #include <errno.h>
 #include <fcntl.h>
-#include <stdio.h>
+#include <ftw.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/file.h>
@@ -12,211 +14,253 @@
 #include <ext4.h>
 
 static int disk;
-static int noop(struct ext4_blockdev *dev) { (void)dev; return 0; }
-static int read_blocks(struct ext4_blockdev *dev,void *buf,uint64_t pos,uint32_t cnt) {
-    (void)dev; return pread(disk,buf,512ul*cnt,pos*512)==512l*cnt?0:EIO;
-}
-static int write_blocks(struct ext4_blockdev *dev,const void *buf,uint64_t pos,uint32_t cnt) {
-    (void)dev; return pwrite(disk,buf,512ul*cnt,pos*512)==512l*cnt?0:EIO;
-}
-EXT4_BLOCKDEV_STATIC_INSTANCE(dev,512,0,noop,read_blocks,write_blocks,noop,NULL,NULL);
+static bool writable,changed;
+static uint64_t length;
+static unsigned char **pages;
+static const char *root;
+static size_t prefix_len;
+static unsigned char buffer[65536];
 
-/* Keep the inode relationship in both directions while staging a writable tree.
-   Paths alone cannot distinguish a chmod, a replacement and a new hard link. */
-struct Entry {
-    struct Entry *next_host,*next_disk;
-    ino_t host;
-    uint32_t original,committed;
-    struct timespec ctime;
-    char *first;
-};
-#define BUCKETS 4096
-static struct Entry *by_host[BUCKETS],*by_disk[BUCKETS];
-static struct Entry *disk_entry(uint32_t ino) {
-    for (struct Entry *e=by_disk[ino%BUCKETS];e;e=e->next_disk)
-        if (e->original==ino) return e;
-    return NULL;
+static size_t page_size(uint64_t i) {
+    return length-i*4096<4096?length-i*4096:4096;
 }
-static struct Entry *host_entry(ino_t ino) {
-    struct Entry **head=&by_host[ino%BUCKETS];
-    for (struct Entry *e=*head;e;e=e->next_host) if (e->host==ino) return e;
-    struct Entry *e=calloc(1,sizeof(*e));
-    if (e) { e->host=ino; e->next_host=*head; *head=e; }
-    return e;
-}
-static int file_copy(const char *path,const char *host,bool out,int mode) {
-    int fd=open(host,out?O_CREAT|O_EXCL|O_WRONLY:O_RDONLY|O_NOFOLLOW,0600);
-    if (fd<0) return errno;
-    ext4_file f; int rc=ext4_fopen(&f,path,out?"r":"w");
-    if (rc) { close(fd); return rc; }
-    char buf[65536]; size_t n;
-    while (!rc) {
-        if (out) {
-            rc=ext4_fread(&f,buf,sizeof(buf),&n);
-            if (rc || !n) break;
-            if (write(fd,buf,n)!=(ssize_t)n) rc=EIO;
-        } else {
-            ssize_t bytes=read(fd,buf,sizeof(buf));
-            if (bytes<=0) { if (bytes<0) rc=errno; break; }
-            rc=ext4_fwrite(&f,buf,bytes,&n); if (n!=(size_t)bytes) rc=EIO;
+static int io(void *data,uint64_t lba,uint32_t count,bool write) {
+    if (lba>length/512 || count>length/512-lba) return EIO;
+    unsigned char *p=data;
+    while (count) {
+        uint64_t i=lba/8;
+        unsigned off=lba%8,blocks=count<8-off?count:8-off;
+        size_t n=blocks*512;
+        if (write && !pages[i]) {
+            pages[i]=malloc(4096);
+            if (!pages[i]) return ENOMEM;
+            if (pread(disk,pages[i],page_size(i),i*4096)!=(ssize_t)page_size(i)) return EIO;
         }
-    }
-    if (!rc && out && fchmod(fd,mode&0777)) rc=errno;
-    if (close(fd) && !rc) rc=errno;
-    int result=ext4_fclose(&f);
-    return rc?rc:result;
-}
-static int unpack(const char *root,const char *path) {
-    ext4_dir dir; int rc=ext4_dir_open(&dir,path); if (rc) return rc;
-    const ext4_direntry *e;
-    while (!rc && (e=ext4_dir_entry_next(&dir))) {
-        char name[256]={0},child[PATH_MAX],host[PATH_MAX];
-        memcpy(name,e->name,e->name_length);
-        if (!strcmp(name,".") || !strcmp(name,"..")) continue;
-        if (strchr(name,'/') || snprintf(child,sizeof(child),"%s%s%s",path,strcmp(path,"/")?"/":"",name)>=PATH_MAX ||
-            snprintf(host,sizeof(host),"%s%s",root,child)>=PATH_MAX) { rc=EINVAL; break; }
-        struct ext4_inode inode; uint32_t ino;
-        if ((rc=ext4_raw_inode_fill(child,&ino,&inode))) break;
-        struct timespec t[2]={{inode.access_time,0},{inode.modification_time,0}};
-        if (S_ISDIR(inode.mode)) {
-            if (mkdir(host,0700)) rc=errno;
-            else rc=unpack(root,child);
-            if (!rc && (chmod(host,inode.mode&01777) || utimensat(AT_FDCWD,host,t,0))) rc=errno;
-        } else if (S_ISLNK(inode.mode)) {
-            char link[PATH_MAX]={0}; size_t len;
-            rc=ext4_readlink(child,link,sizeof(link)-1,&len);
-            if (!rc && symlink(link,host)) rc=errno;
-        } else if (S_ISREG(inode.mode)) {
-            struct Entry *item=disk_entry(ino);
-            if (item) {
-                if (link(item->first,host)) rc=errno;
-            } else {
-                rc=file_copy(child,host,true,inode.mode);
-                if (!rc && utimensat(AT_FDCWD,host,t,0)) rc=errno;
-            }
-            struct stat st;
-            if (!rc && lstat(host,&st)) rc=errno;
-            if (rc) break;
-            if (!item) {
-                item=host_entry(st.st_ino);
-                if (!item) { rc=ENOMEM; break; }
-                item->original=ino;
-                item->next_disk=by_disk[ino%BUCKETS]; by_disk[ino%BUCKETS]=item;
-                if (inode.links_count>1 && !(item->first=strdup(host))) { rc=ENOMEM; break; }
-            }
-            item->ctime=st.st_ctim;
-        }
-    }
-    ext4_dir_close(&dir); return rc;
-}
-static int sync_file(const char *path,const char *host,const struct stat *st,uint32_t ino,struct ext4_inode *orig) {
-    struct Entry *e=host_entry(st->st_ino);
-    if (!e) return ENOMEM;
-    int rc=0;
-    if (e->committed) {
-        if (e->committed==ino) return 0;
-        if (ino && (rc=ext4_fremove(path))) return rc;
-        return ext4_flink(e->first,path);
-    }
-    if (ino && ino!=e->original) {
-        if ((rc=ext4_fremove(path))) return rc;
-        ino=0;
-    }
-    bool changed=!ino || st->st_size!=orig->size_lo || st->st_mtim.tv_sec!=orig->modification_time ||
-                 st->st_mtim.tv_nsec || e->ctime.tv_sec!=st->st_ctim.tv_sec || e->ctime.tv_nsec!=st->st_ctim.tv_nsec;
-    if (changed) {
-        if (!(st->st_mode&0400) && chmod(host,st->st_mode|0400)) return errno;
-        if ((rc=file_copy(path,host,false,0))) return rc;
-        if ((rc=ext4_mtime_set(path,st->st_mtime))) return rc;
-    }
-    if (!ino || ((st->st_mode^orig->mode)&0777)) {
-        if ((rc=ext4_mode_set(path,st->st_mode&0777))) return rc;
-    }
-    if (st->st_nlink>1) {
-        if (!ino && (rc=ext4_raw_inode_fill(path,&ino,orig))) return rc;
-        free(e->first); e->first=strdup(path);
-        if (!e->first) return ENOMEM;
-        e->committed=ino;
+        if (write) memcpy(pages[i]+off*512,p,n);
+        else if (pages[i]) memcpy(p,pages[i]+off*512,n);
+        else if (pread(disk,p,n,lba*512)!=(ssize_t)n) return EIO;
+        count-=blocks; lba+=blocks; p+=n;
     }
     return 0;
 }
-static int update(const char *root,const char *path) {
-    char host[PATH_MAX]; if (snprintf(host,sizeof(host),"%s%s",root,path)>=PATH_MAX) return ENAMETOOLONG;
-    struct stat st; struct ext4_inode orig;
-    uint32_t ino=0;
-    int rc=ext4_raw_inode_fill(path,&ino,&orig);
-    if (rc && rc!=ENOENT) return rc;
-    bool exists=!rc;
-    if (lstat(host,&st)) {
-        if (errno!=ENOENT) return errno;
-        if (!exists) return 0;
-        return S_ISDIR(orig.mode)?ext4_dir_rm(path):ext4_fremove(path);
-    }
-    if (exists && ((orig.mode^st.st_mode)&S_IFMT)) {
-        rc=S_ISDIR(orig.mode)?ext4_dir_rm(path):ext4_fremove(path);
-        if (rc) return rc;
-        exists=false; ino=0;
-    }
-    if (S_ISREG(st.st_mode)) return sync_file(path,host,&st,ino,&orig);
-    if (S_ISLNK(st.st_mode)) {
-        char to[PATH_MAX]={0},before[PATH_MAX]={0}; size_t n;
-        if (readlink(host,to,sizeof(to)-1)<0) return errno;
-        if (exists) {
-            if (ext4_readlink(path,before,sizeof(before)-1,&n)) return EIO;
-            if (!strcmp(to,before)) return 0;
-            if (ext4_fremove(path)) return EIO;
-        }
-        return ext4_fsymlink(to,path);
-    }
-    if (!S_ISDIR(st.st_mode)) return 0;
-    if (!exists && (rc=ext4_dir_mk(path))) return rc;
-    if (strcmp(path,"/") && (!exists || ((orig.mode^st.st_mode)&01777))) {
-        if ((rc=ext4_mode_set(path,st.st_mode&01777))) return rc;
-    }
-    if ((st.st_mode&0500)!=0500 && chmod(host,st.st_mode|0700)) return errno;
-    DIR *dir=opendir(host); if (!dir) return errno;
-    rc=0; struct dirent *entry;
-    while (!rc && (entry=readdir(dir))) {
-        const char *name=entry->d_name;
-        if (!strcmp(name,".") || !strcmp(name,"..")) continue;
-        char child[PATH_MAX];
-        if (snprintf(child,sizeof(child),"%s%s%s",path,strcmp(path,"/")?"/":"",name)>=PATH_MAX) rc=ENAMETOOLONG;
-        else rc=update(root,child);
-    }
-    closedir(dir);
-    if (rc) return rc;
-    if (strcmp(path,"/") && (!exists || st.st_mtime!=orig.modification_time)) {
-        if ((rc=ext4_mtime_set(path,st.st_mtime))) return rc;
-    }
-    if (!exists) return 0;
-    ext4_dir original; if (ext4_dir_open(&original,path)) return EIO;
-    const ext4_direntry *e;
-    while (!rc && (e=ext4_dir_entry_next(&original))) {
-        if (e->inode_type!=EXT4_DE_DIR && e->inode_type!=EXT4_DE_REG_FILE && e->inode_type!=EXT4_DE_SYMLINK) continue;
-        char name[256]={0},child[PATH_MAX],file[PATH_MAX]; memcpy(name,e->name,e->name_length);
-        if (!strcmp(name,".") || !strcmp(name,"..")) continue;
-        if (snprintf(child,sizeof(child),"%s%s%s",path,strcmp(path,"/")?"/":"",name)>=PATH_MAX ||
-            snprintf(file,sizeof(file),"%s%s",root,child)>=PATH_MAX) { rc=ENAMETOOLONG; break; }
-        if (lstat(file,&st) && errno==ENOENT) rc=update(root,child);
-    }
-    ext4_dir_close(&original); return rc;
+static int noop(struct ext4_blockdev *d) { (void)d; return 0; }
+static int read_blocks(struct ext4_blockdev *d,void *p,uint64_t lba,uint32_t n) {
+    (void)d; return io(p,lba,n,false);
 }
-int image_open(const char *path,const char *root) {
-    disk=open(path,O_RDWR|O_CLOEXEC); struct stat st;
-    if (disk<0 || flock(disk,LOCK_EX|LOCK_NB) || fstat(disk,&st)) return -1;
-    dev.bdif->ph_bcnt=st.st_size/512; dev.part_size=st.st_size;
-    if (ext4_device_register(&dev,"disk") || ext4_mount("disk","/",false)) return -1;
-    int rc=unpack(root,"/");
-    if (rc) ext4_umount("/");
+static int write_blocks(struct ext4_blockdev *d,const void *p,uint64_t lba,uint32_t n) {
+    (void)d; return io((void *)p,lba,n,true);
+}
+EXT4_BLOCKDEV_STATIC_INSTANCE(device,512,0,noop,read_blocks,write_blocks,noop,NULL,NULL);
+
+typedef struct Entry {
+    struct Entry *next,*link_next;
+    struct stat before,after;
+    uint32_t inode;
+    char *target;
+    bool retargeted,hardlink;
+    char path[];
+} Entry;
+static Entry *index_by_name[8192],*links[4096],**entries;
+static size_t used,capacity;
+static Entry *entry(const char *name) {
+    unsigned hash=0;
+    for (const unsigned char *p=(const void *)name;*p;p++) hash=hash*31+*p;
+    Entry **slot=index_by_name+hash%COUNT(index_by_name);
+    for (Entry *e=*slot;e;e=e->next) if (!strcmp(e->path,name)) return e;
+    if (used==capacity) {
+        capacity=capacity?capacity*2:256;
+        entries=realloc(entries,capacity*sizeof(*entries));
+        if (!entries) die("image index");
+    }
+    Entry *e=calloc(1,sizeof(*e)+strlen(name)+1);
+    if (!e) die("image entry");
+    strcpy(e->path,name); e->next=*slot; *slot=e;
+    entries[used++]=e;
+    return e;
+}
+/* Index one path per hard-linked file. Extraction uses ext inodes, reconciliation
+ * uses the inodes from the private tree, which can differ from the ext ones. */
+static Entry *linked_file(Entry *e,bool save) {
+    uint64_t ino=save?e->after.st_ino:e->inode;
+    Entry **slot=links+ino%COUNT(links);
+    for (Entry *p=*slot;p;p=p->link_next)
+        if ((save?p->after.st_ino:p->inode)==ino) return p;
+    e->link_next=*slot; *slot=e;
+    return NULL;
+}
+static int copy_file(const char *path,const char *host,bool save) {
+    int fd=open(host,(save?O_RDONLY:O_WRONLY|O_CREAT|O_EXCL)|O_NOFOLLOW|O_CLOEXEC,0600);
+    if (fd<0) return errno;
+    ext4_file f;
+    int rc=ext4_fopen(&f,path,save?"w":"r");
+    if (!rc) {
+        for (;;) {
+            size_t n=0;
+            if (save) {
+                ssize_t bytes=read(fd,buffer,sizeof(buffer));
+                if (bytes<0) { rc=errno; break; }
+                if (!bytes) break;
+                rc=ext4_fwrite(&f,buffer,bytes,&n);
+                if (!rc && n!=(size_t)bytes) rc=ENOSPC;
+            } else {
+                rc=ext4_fread(&f,buffer,sizeof(buffer),&n);
+                if (rc || !n) break;
+                if (write(fd,buffer,n)!=(ssize_t)n) rc=EIO;
+            }
+            if (rc) break;
+        }
+        int err=ext4_fclose(&f); if (!rc) rc=err;
+    }
+    if (close(fd) && !rc) rc=errno;
     return rc;
 }
-int image_close(const char *root) {
-    int rc=update(root,"/");
-    if (ext4_umount("/")) rc=EIO;
-    if (fsync(disk)) rc=EIO;
-    for (int i=0;i<BUCKETS;i++) while (by_host[i]) {
-        struct Entry *e=by_host[i]; by_host[i]=e->next_host;
-        free(e->first); free(e);
+static int extract_tree(char *host,size_t len,unsigned depth) {
+    if (depth>256) return ELOOP;
+    ext4_dir d;
+    int rc=ext4_dir_open(&d,depth?host+prefix_len:"/"); if (rc) return rc;
+    const ext4_direntry *item;
+    while ((item=ext4_dir_entry_next(&d))) {
+        size_t n=item->name_length;
+        if (!n || memchr(item->name,'/',n) || memchr(item->name,0,n)) { rc=EIO; break; }
+        if (len+n+2>PATH_MAX) { rc=ENAMETOOLONG; break; }
+        host[len]='/'; memcpy(host+len+1,item->name,n); host[len+n+1]=0;
+        if (!strcmp(host+len,"/.") || !strcmp(host+len,"/..")) continue;
+        const char *path=host+prefix_len;
+        struct ext4_inode raw;
+        rc=ext4_raw_inode_fill(path,NULL,&raw); if (rc) break;
+        if (!S_ISREG(raw.mode) && !S_ISDIR(raw.mode) && !S_ISLNK(raw.mode)) continue;
+        Entry *e=entry(path);
+        e->inode=item->inode;
+        if (S_ISDIR(raw.mode)) {
+            if (mkdir(host,0700)) { rc=errno; break; }
+            rc=extract_tree(host,len+n+1,depth+1);
+        } else if (S_ISLNK(raw.mode)) {
+            size_t size;
+            rc=ext4_readlink(path,(char *)buffer,PATH_MAX-1,&size);
+            if (!rc) {
+                buffer[size]=0;
+                e->target=strdup((char *)buffer);
+                if (!e->target || symlink(e->target,host)) rc=errno;
+            }
+        } else {
+            e->hardlink=raw.links_count>1;
+            Entry *prev=e->hardlink?linked_file(e,false):NULL;
+            if (prev) {
+                char *old=(char *)buffer;
+                strcpy(old,root); strcat(old,prev->path);
+                if (link(old,host)) rc=errno;
+            } else rc=copy_file(path,host,false);
+        }
+        if (rc) break;
+        if (!S_ISLNK(raw.mode) && chmod(host,(raw.mode&0777)|(S_ISDIR(raw.mode)?0700:0600))) { rc=errno; break; }
+        struct timespec times[]={{raw.access_time,0},{raw.modification_time,0}};
+        if (utimensat(AT_FDCWD,host,times,AT_SYMLINK_NOFOLLOW) || lstat(host,&e->before)) { rc=errno; break; }
     }
-    close(disk); return rc;
+    host[len]=0; ext4_dir_close(&d);
+    return rc;
+}
+int image_unpack(const char *src,const char *dest) {
+    disk=open(src,O_RDWR|O_CLOEXEC);
+    writable=disk>=0;
+    if (!writable) disk=open(src,O_RDONLY|O_CLOEXEC);
+    if (disk<0 || flock(disk,(writable?LOCK_EX:LOCK_SH)|LOCK_NB)) return errno;
+    struct stat st;
+    if (fstat(disk,&st)) return errno;
+    if (!S_ISREG(st.st_mode) || st.st_size<2048 || st.st_size%512) return EINVAL;
+    device.part_size=length=st.st_size; device.bdif->ph_bcnt=length/512;
+    pages=calloc((length+4095)/4096,sizeof(*pages)); if (!pages) return ENOMEM;
+    int rc=ext4_device_register(&device,"root");
+    if (!rc) rc=ext4_mount("root","/",false);
+    if (rc) return rc;
+    root=dest; prefix_len=strlen(root);
+    char host[PATH_MAX]; strcpy(host,root);
+    rc=extract_tree(host,prefix_len,0);
+    /* Creating a subsequent hard link changes ctime for every other name. */
+    for (size_t i=0;!rc && i<used;i++) {
+        Entry *e=entries[i];
+        if (!e->hardlink) continue;
+        strcpy(host+prefix_len,e->path);
+        if (lstat(host,&e->before)) rc=errno;
+    }
+    return rc;
+}
+void image_detach(void) { close(disk); }
+static int inventory(const char *host,const struct stat *st,int type,struct FTW *info) {
+    if (!info->level) return 0;
+    if (type==FTW_DNR || type==FTW_NS) return EACCES;
+    if (S_ISREG(st->st_mode) || S_ISLNK(st->st_mode) || S_ISDIR(st->st_mode)) {
+        Entry *e=entry(host+prefix_len);
+        e->after=*st;
+        /* unlink followed by symlink can immediately reuse the same inode. */
+        if (S_ISLNK(st->st_mode) && e->target) {
+            ssize_t len=readlink(host,(char *)buffer,PATH_MAX);
+            if (len<0) return errno;
+            e->retargeted=(size_t)len!=strlen(e->target) || memcmp(e->target,buffer,len);
+        }
+    }
+    return 0;
+}
+static int order(const void *left,const void *right) {
+    return strcmp((*(Entry *const *)left)->path,(*(Entry *const *)right)->path);
+}
+static int update(Entry *e) {
+    struct stat *a=&e->before,*b=&e->after;
+    if (!b->st_mode) return 0;
+    const char *path=e->path;
+    char host[PATH_MAX];
+    if (strlen(path)+prefix_len>=sizeof(host)) return ENAMETOOLONG;
+    strcpy(host,root); strcat(host,path);
+    bool fresh=!a->st_mode;
+    int rc=0;
+    if (S_ISREG(b->st_mode)) {
+        if (fresh && b->st_nlink>1) {
+            Entry *prev=linked_file(e,true);
+            if (prev) { changed=true; return ext4_flink(prev->path,path); }
+        }
+        if (fresh || a->st_size!=b->st_size || a->st_mtime!=b->st_mtime ||
+            a->st_mtim.tv_nsec!=b->st_mtim.tv_nsec || a->st_ctime!=b->st_ctime ||
+            a->st_ctim.tv_nsec!=b->st_ctim.tv_nsec) {
+            changed=true; rc=copy_file(path,host,true);
+        }
+    } else if (S_ISDIR(b->st_mode)) {
+        if (fresh) { changed=true; rc=ext4_dir_mk(path); }
+    } else if (fresh) {
+        ssize_t size=readlink(host,(char *)buffer,PATH_MAX-1); if (size<0) return errno;
+        buffer[size]=0; changed=true; rc=ext4_fsymlink((char *)buffer,path);
+    }
+    if (!rc && !S_ISLNK(b->st_mode) && (fresh || a->st_mode!=b->st_mode)) {
+        changed=true; rc=ext4_mode_set(path,b->st_mode&07777);
+    }
+    if (!rc && (fresh || a->st_mtime!=b->st_mtime)) {
+        changed=true; rc=ext4_mtime_set(path,b->st_mtime);
+    }
+    return rc;
+}
+int image_save(void) {
+    int rc=nftw(root,inventory,32,FTW_PHYS);
+    if (rc) return rc<0?errno:rc;
+    qsort(entries,used,sizeof(*entries),order);
+    memset(links,0,sizeof(links));
+    /* Children are removed first. Create new parents before their contents. */
+    for (size_t i=used;i && !rc;i--) {
+        Entry *e=entries[i-1];
+        if (e->before.st_mode && (e->retargeted || e->before.st_ino!=e->after.st_ino ||
+                ((e->before.st_mode^e->after.st_mode)&S_IFMT))) {
+            changed=true;
+            rc=S_ISDIR(e->before.st_mode)?ext4_dir_rm(e->path):ext4_fremove(e->path);
+            e->before.st_mode=0;
+        } else if (S_ISREG(e->before.st_mode) && e->after.st_nlink>1) {
+            /* An existing path is a valid source even if a new name sorts first. */
+            linked_file(e,true);
+        }
+    }
+    for (size_t i=0;i<used && !rc;i++) rc=update(entries[i]);
+    if (!rc) rc=ext4_cache_flush("/");
+    if (!rc) rc=ext4_umount("/");
+    if (rc || !changed) return rc;
+    if (!writable) return EROFS;
+    for (uint64_t i=0;i*4096<length;i++) if (pages[i]) {
+        if (pwrite(disk,pages[i],page_size(i),i*4096)!=(ssize_t)page_size(i)) return EIO;
+    }
+    return fsync(disk)?errno:0;
 }
