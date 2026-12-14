@@ -38,7 +38,7 @@ static void normalize(char *path) {
     *end=0;
 }
 
-int win_open_path(const char *name,char *out,const Node *parent,unsigned mode) {
+int win_open_path(const char *name,char *out,const Node *parent,unsigned mode,u8 *console) {
     char buf[PATH_MAX];
     if (!name || (!*name && !parent) || !strcopy(buf,PATH_MAX,name)) return -E_INVAL;
     for (char *q=buf;*q;q++) if (*q=='\\') *q='/';
@@ -58,7 +58,10 @@ int win_open_path(const char *name,char *out,const Node *parent,unsigned mode) {
     if (extended) p+=4;
     if (iequal(p,"/Device/Null") || iequal(p,"NUL")) { strcopy(out,PATH_MAX,"/dev/null"); return 0; }
     if (iequal(p,"/Device/Console") || iequal(p,"CONIN$") || iequal(p,"CONOUT$") || iequal(p,"CON")) {
-        strcopy(out,PATH_MAX,"/dev/console"); return 0;
+        /* Follow the controlling session even when stdio has been redirected. */
+        if (console && iequal(p,"CONIN$")) *console=WIN_CONSOLE_INPUT;
+        if (console && iequal(p,"CONOUT$")) *console=WIN_CONSOLE_OUTPUT;
+        strcopy(out,PATH_MAX,"/dev/tty"); return 0;
     }
     if (!*p) return -E_INVAL;
     if (extended && device(p,SF_VOLUME)) {
@@ -117,8 +120,8 @@ components:
     }
     return 0;
 }
-int win_path(const char *name,char *out) { return win_open_path(name,out,NULL,WIN_FOLD); }
+int win_path(const char *name,char *out) { return win_open_path(name,out,NULL,WIN_FOLD,NULL); }
 int win_full_path(const char *name,char *out) {
     char path[PATH_MAX];
-    return win_open_path(name,path,NULL,WIN_FOLD|WIN_LEXICAL) || !dos_path(path,out) ? -E_INVAL : 0;
+    return win_open_path(name,path,NULL,WIN_FOLD|WIN_LEXICAL,NULL) || !dos_path(path,out) ? -E_INVAL : 0;
 }

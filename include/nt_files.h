@@ -3,6 +3,8 @@
 
 /* Private interface shared by kernel32 and the SF NT subsystem. */
 enum SfPathOp { SF_CWD, SF_CHDIR, SF_FULL, SF_INFO, SF_MKDIR, SF_RMDIR, SF_DELETE, SF_MODE, SF_TIMES, SF_MOVE, SF_LINK, SF_REALPATH, SF_SYMLINK };
+enum SfConsoleOp { SF_CONSOLE_GET_MODE, SF_CONSOLE_SET_MODE, SF_CONSOLE_SIZE, SF_CONSOLE_HANDLER,
+                   SF_CONSOLE_FLUSH, SF_CONSOLE_CHECK_OUTPUT, SF_CONSOLE_CHECK_INPUT };
 typedef struct {
     uint64_t pages,free,ticks,disk,available;
     uint32_t session,pid,processes,threads,handles;
@@ -44,7 +46,8 @@ typedef struct {
     uint64_t offset;
     char name[256];
 } SfDir;
+enum { SF_SPAWN_SUSPENDED=1, SF_SPAWN_DETACHED=2 };
 typedef struct {
     uint64_t path,cwd,argv,env,stdio[3];
-    uint32_t suspended,inherit;
+    uint32_t flags,inherit;
 } SfSpawnInfo;

@@ -6,7 +6,7 @@ typedef struct {
     Termios term;
     int foreground;
     unsigned head,ready,editing;
-    bool video;
+    bool video,vt_output;
     u8 queue[4096];
 } Terminal;
 typedef struct {
@@ -74,7 +74,8 @@ static void notify(Pty *p,unsigned sig) {
     if (!p->session || !p->input.foreground) return;
     for (unsigned i=0;i<MAX_TASK;i++) {
         Task *t=task_at(i);
-        if (t && t->tid==t->pid && t->sid==p->session && t->pgid==p->input.foreground) send_signal(t->tid,sig);
+        if (!t || t->sid!=p->session || t->pgid!=p->input.foreground) continue;
+        if (t->abi==WINDOWS?process_find(t->pid)==t:t->tid==t->pid) send_signal(t->tid,sig);
     }
 }
 void tty_end_session(int sid) {
@@ -271,6 +272,29 @@ void tty_poll(void) {
         u8 data=inb(0x60);
         if (status&32) mouse_byte(data); else key(data);
     }
+}
+#endif
+#ifndef __aarch64__
+/* CONIN$ and CONOUT$ have separate modes, shared across all opens of this
+ * terminal. Keep Linux termios settings outside the Win32 mask intact. */
+int tty_console_mode(Object *o,bool input,bool set,u32 *mode) {
+    Terminal *t=terminal(o->tty);
+    if (o->tty>=TTY_COUNT && pairs[o->tty-TTY_COUNT]->hung_up) return -E_IO;
+    if (!input) {
+        /* Processed output and line wrapping are always on. The graphical
+         * terminal also interprets virtual terminal sequences via libvterm. */
+        if (!set) *mode=3|(t->vt_output?4:0);
+        else if (*mode==3 || (*mode==7 && o->tty>=TTY_COUNT)) t->vt_output=!!(*mode&4);
+        else return -E_OPNOTSUPP;
+    } else if (!set) {
+        *mode=(t->term.local&3)|((t->term.local&8)>>1);
+    } else {
+        if ((*mode&~7u) || (*mode&6)==4) return -E_INVAL;
+        t->term.local=(t->term.local&~11u)|(*mode&3)|((*mode&4)<<1);
+        if (!(*mode&2)) { t->ready+=t->editing; t->editing=0; }
+    }
+    t->video=true;
+    return 0;
 }
 #endif
 int tty_ioctl(int fd,unsigned request,u64 ptr) {

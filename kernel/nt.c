@@ -13,7 +13,7 @@ enum Status {
     EMPTY_FILE=0xc000011e, MAPPED_ALIGNMENT=0xc0000220, USER_MAPPED_FILE=0xc0000243,
     NO_MORE_FILES=0x80000006, DELETE_PENDING=0xc0000056, DIR_NOT_EMPTY=0xc0000101,
     NOT_DIRECTORY=0xc0000103, IS_DIRECTORY=0xc00000ba, REPARSE_ENCOUNTERED=0xc000050b,
-    SHARING_VIOLATION=0xc0000043
+    SHARING_VIOLATION=0xc0000043, CANCELLED=0xc0000120
 };
 typedef struct { u16 length, maximum; u32 pad; u64 buffer; } Unicode;
 typedef struct { u64 size, root, name, flags, security, qos; } Attributes;
@@ -66,6 +66,18 @@ static u32 file_access(u32 access) {
     if (access&0x10000000) mask|=0x1f01ff;
     return mask;
 }
+/* Linux dup2 can put the same open PTY in all three slots. Classify each
+ * slot once, preserving the direction and reduced rights of NT children. */
+void nt_init_stdio(void) {
+    Files *f=current->files;
+    for (int fd=0;fd<3;fd++) {
+        Object *o=object(fd,FILE_OBJ);
+        if (!o || f->console[fd] || (o->node->kind!=CONSOLE && o->node->kind!=PTS)) continue;
+        f->console[fd]=fd?WIN_CONSOLE_OUTPUT:WIN_CONSOLE_INPUT;
+        unsigned mode=o->flags&3;
+        f->access[fd]=file_access((mode!=1?0x80000000u:0)|(mode!=0?0x40000000u:0));
+    }
+}
 /* Share reservations belong to the original open, even after a reduced-rights
  * duplicate outlives it. An open for attributes alone reserves no access.
  * A section must not prevent an already accepted disposition from committing. */
@@ -89,7 +101,7 @@ static u32 deletion_status(Node *node,bool ignore_readonly) {
     return !rc?SUCCESS:rc==-E_NOTEMPTY?DIR_NOT_EMPTY:rc==-E_BUSY?USER_MAPPED_FILE:
            rc==-E_NOENT?NOT_FOUND:DENIED;
 }
-static u32 file_path(u64 ptr,char *out,bool *inherit,u32 options) {
+static u32 file_path(u64 ptr,char *out,bool *inherit,u32 options,u8 *console) {
     Attributes attr;
     char buf[PATH_MAX];
     if (!copyin(&attr,ptr,sizeof(attr)) || (u32)attr.size < sizeof(attr) ||
@@ -100,15 +112,16 @@ static u32 file_path(u64 ptr,char *out,bool *inherit,u32 options) {
     unsigned mode=attr.flags&0x40?WIN_FOLD:0;
     if (options&FILE_OPEN_LINK) mode|=WIN_OPEN_LINK;
     if (attr.flags&0x1000) mode|=WIN_NO_REPARSE;
-    int rc=win_open_path(buf,out,root?root->node:NULL,mode);
+    int rc=win_open_path(buf,out,root?root->node:NULL,mode,console);
     return !rc?SUCCESS:rc==-E_NOENT?NOT_FOUND:rc==-E_NOTDIR?NOT_DIRECTORY:
            rc==-E_OPNOTSUPP?REPARSE_ENCOUNTERED:INVALID_PARAMETER;
 }
 static u32 create_file(u64 *a) {
     char path[PATH_MAX];
     bool inherit;
+    u8 console=0;
     u32 options=a[8],access=file_access(a[1]);
-    u32 status=file_path(a[2],path,&inherit,options);
+    u32 status=file_path(a[2],path,&inherit,options,&console);
     if (status) return status;
     if (!vm_check(current->vm,a[0],8,RW) || !vm_check(current->vm,a[3],16,RW)) return FAULT;
     if (iequal(path,"/Device/Afd/Mio")) {
@@ -141,10 +154,12 @@ static u32 create_file(u64 *a) {
     if (existing && (status=check_sharing(existing,requested,a[6],false))) return status;
     if (existing && on_close && (status=deletion_status(existing,false))) return status;
     int fd = open_file(path,flags,false);
-    if (fd < 0) return fd == -E_NOENT ? NOT_FOUND : fd == -E_EXIST ? EXISTS : fd == -E_BUSY ? USER_MAPPED_FILE : DENIED;
+    if (fd < 0) return fd == -E_NOENT || fd == -E_NXIO ? NOT_FOUND : fd == -E_EXIST ? EXISTS : fd == -E_BUSY ? USER_MAPPED_FILE : DENIED;
     current->files->handle_flags[fd]=inherit;
     current->files->access[fd]=access;
     Object *file=object(fd,FILE_OBJ);
+    if (file->node->kind==CONSOLE || file->node->kind==PTS)
+        current->files->console[fd]=console?console:write?WIN_CONSOLE_OUTPUT:WIN_CONSOLE_INPUT;
     file->nt_open=true;
     file->share_access=requested; file->share_allowed=a[6];
     file->delete_on_close=on_close;
@@ -156,9 +171,11 @@ static u32 io_file(u64 *a, bool write) {
     int fd = slot(a[0]);
     Object *file=object(fd,FILE_OBJ);
     if (!file && !object(fd,PIPE_OBJ)) return INVALID_HANDLE;
+    u8 console=current->files->console[fd];
+    if (console==(write?WIN_CONSOLE_INPUT:WIN_CONSOLE_OUTPUT)) return INVALID_HANDLE;
     u32 access=current->files->access[fd];
-    if (file && (file->node->kind==SYMLINK || (file->nt_open &&
-        !(access&(write?FILE_WRITE|FILE_APPEND:FILE_READ))))) return DENIED;
+    unsigned required=!write?FILE_READ:console?FILE_WRITE:FILE_WRITE|FILE_APPEND;
+    if (file && (file->node->kind==SYMLINK || ((file->nt_open || console) && !(access&required)))) return DENIED;
     if (!vm_check(current->vm,a[4],16,RW)) return FAULT;
     u64 offset = 0, *at = NULL;
     if (a[7]) {
@@ -170,12 +187,25 @@ static u32 io_file(u64 *a, bool write) {
         else file->pos=file->node->size;
     }
     i64 len = write ? file_write(fd,a[5],(u32)a[6],at) : file_read(fd,a[5],(u32)a[6],at);
-    if (current->state==IO_WAIT) return current->frame.rax;
+    if (current->state==IO_WAIT) {
+        current->wait_out=console==WIN_CONSOLE_INPUT?a[4]:0;
+        return current->frame.rax;
+    }
     account_io(write,len);
     IoStatus io = {len < 0 ? (len == -E_FAULT ? FAULT : DENIED) :
                    !write && !len && (u32)a[6] ? END_OF_FILE : SUCCESS, len > 0 ? len : 0};
     copyout(a[4],&io,sizeof(io));
     return io.status;
+}
+/* Processed Ctrl+C completes pending console reads. Other threads keep their
+ * waits, including socket polls, sleep deadlines and mutex ownership. */
+void nt_interrupt_console(void) {
+    IoStatus io={CANCELLED,0};
+    for (unsigned i=0;i<MAX_TASK;i++) {
+        Task *t=task_at(i);
+        if (!t || t->pid!=current->pid || t->state!=IO_WAIT || t->frame.rax!=NtReadFile || !t->wait_out) continue;
+        task_wake(t,copyout(t->wait_out,&io,sizeof(io))?CANCELLED:FAULT);
+    }
 }
 static bool directory_link(Node *node) {
     char path[PATH_MAX];
@@ -263,7 +293,7 @@ static u32 path_service(u64 *a) {
     }
     else {
         bool link=a[0]==SF_DELETE || a[0]==SF_RMDIR || a[0]==SF_MOVE || a[0]==SF_LINK || a[0]==SF_INFO || a[0]==SF_SYMLINK;
-        if (!userstr(buf,sizeof(buf),a[1]) || win_open_path(buf,path,NULL,WIN_FOLD|(link?WIN_OPEN_LINK:0))) return NOT_FOUND;
+        if (!userstr(buf,sizeof(buf),a[1]) || win_open_path(buf,path,NULL,WIN_FOLD|(link?WIN_OPEN_LINK:0),NULL)) return NOT_FOUND;
     }
     Node *node=lookup(path,false);
     if (!node && a[0]!=SF_MKDIR && a[0]!=SF_SYMLINK) return NOT_FOUND;
@@ -288,7 +318,7 @@ static u32 path_service(u64 *a) {
         /* A relative link must keep its target relative to the link's own
          * directory, including after the directory moves. */
         if (buf[0]=='/' || buf[0]=='\\' || buf[1]==':') {
-            if (win_open_path(buf,dst,NULL,WIN_FOLD|WIN_OPEN_LINK)) return INVALID_PARAMETER;
+            if (win_open_path(buf,dst,NULL,WIN_FOLD|WIN_OPEN_LINK,NULL)) return INVALID_PARAMETER;
         } else {
             strcopy(dst,sizeof(dst),buf);
             for (char *p=dst;*p;p++) if (*p=='\\') *p='/';
@@ -310,7 +340,7 @@ static u32 path_service(u64 *a) {
     case SF_MODE: rc=vfs_setattr(node,CHMOD,(node->mode&~0222u)|(a[2]&1?0:0200),0); break;
     case SF_TIMES: rc=vfs_setattr(node,TIMES,a[2],a[3]); break;
     case SF_MOVE: case SF_LINK: {
-        if (!userstr(buf,sizeof(buf),a[2]) || win_open_path(buf,dst,NULL,WIN_FOLD|WIN_OPEN_LINK)) return INVALID_PARAMETER;
+        if (!userstr(buf,sizeof(buf),a[2]) || win_open_path(buf,dst,NULL,WIN_FOLD|WIN_OPEN_LINK,NULL)) return INVALID_PARAMETER;
         Node *old=lookup(dst,false);
         if (old && (!a[3] || a[0]==SF_LINK)) return EXISTS;
         if (node->delete_pending || (old && old->delete_pending)) return DELETE_PENDING;
@@ -623,18 +653,20 @@ static u32 spawn(u64 *a) {
         Node *dir=lookup(cwd,false);
         if (!dir || dir->kind!=DIRECTORY) return NOT_FOUND;
     } else strcopy(cwd,sizeof(cwd),current->cwd);
-    int stdio[3]={-1,-1,-1};
+    if (req.flags&~(SF_SPAWN_SUSPENDED|SF_SPAWN_DETACHED)) return INVALID_PARAMETER;
+    NtSpawn opts={.stdio={-1,-1,-1},.suspended=req.flags&SF_SPAWN_SUSPENDED,
+                  .detached=req.flags&SF_SPAWN_DETACHED,.inherit=req.inherit};
     for (int i=0;i<3;i++) if (req.stdio[i]) {
         int fd=slot(req.stdio[i]);
         if (!object(fd,FILE_OBJ) && !object(fd,PIPE_OBJ)) return INVALID_HANDLE;
-        stdio[i]=fd;
+        opts.stdio[i]=fd;
     }
     Args *args=kmalloc(sizeof(*args));
     if (!args) return NO_MEMORY;
     args->argc=copy_strings(req.argv,args->argv); args->envc=copy_strings(req.env,args->env);
     if (args->argc<=0 || args->envc<0) { kfree(args); return INVALID_PARAMETER; }
     int proc=install(PROCESS_OBJ,0),thread=install(THREAD_OBJ,0);
-    int id=proc<0 || thread<0?-E_NOMEM:nt_spawn(path,cwd,args,stdio,req.suspended,req.inherit,0);
+    int id=proc<0 || thread<0?-E_NOMEM:nt_spawn(path,cwd,args,&opts);
     kfree(args);
     if (id<0) {
         close_fd(proc); close_fd(thread);
@@ -708,7 +740,10 @@ static u32 wait_set(u64 *handles,unsigned n,bool all,u64 deadline) {
         int fd=slot(handles[i]);
         Object *o=fd<0?NULL:current->files->slot[fd];
         if (!o) return INVALID_HANDLE;
-        for (unsigned j=0;j<i;j++) if (all && items[j]==o) return INVALID_PARAMETER;
+        u8 console=current->files->console[fd];
+        if (console && !(current->files->access[fd]&SYNCHRONIZE)) return DENIED;
+        for (unsigned j=0;j<i;j++) if (all && items[j]==o &&
+            current->files->console[slot(handles[j])]==console) return INVALID_PARAMETER;
         items[i]=o;
         bool available;
         if (o->type==EVENT_OBJ || o->type==SEMAPHORE_OBJ) available=o->pos!=0;
@@ -717,7 +752,7 @@ static u32 wait_set(u64 *handles,unsigned n,bool all,u64 deadline) {
             Task *t=o->type==PROCESS_OBJ?process_find(o->id):task_find(o->id);
             available=!t || t->state==ZOMBIE;
         } else if (o->type==MUTEX_OBJ) available=!o->mutex.owner || o->mutex.owner==current->tid;
-        else if (o->type==FILE_OBJ) available=true;
+        else if (o->type==FILE_OBJ) available=console!=WIN_CONSOLE_INPUT || (tty_events(o)&1);
         else return INVALID_HANDLE;
         if (available && selected<0) selected=i;
         if (!available) ready=false;
@@ -850,7 +885,7 @@ static u32 duplicate(u64 *a) {
     if ((a[6]&1) && (f->handle_flags[src]&2)) return DENIED;
     u32 access=f->access[src];
     if (!(a[6]&2) && (f->slot[src]->type==PROCESS_OBJ || f->slot[src]->type==SECTION_OBJ ||
-                      (f->slot[src]->type==FILE_OBJ && f->slot[src]->nt_open))) {
+                      (f->slot[src]->type==FILE_OBJ && (f->slot[src]->nt_open || f->console[src])))) {
         u32 request=f->slot[src]->type==FILE_OBJ?file_access(a[4]):(u32)a[4];
         if (request&~access) return DENIED;
         access=request;
@@ -858,6 +893,7 @@ static u32 duplicate(u64 *a) {
     int fd=share_object(f->slot[src]);
     if (fd<0) return NO_MEMORY;
     f->handle_flags[fd]=flags;
+    f->console[fd]=f->console[src];
     f->access[fd]=access;
     u32 rc=publish(fd,a[3]);
     if (!rc && (a[6]&1)) close_fd(src);
@@ -1080,7 +1116,7 @@ static u32 poll_port(Object *port,u64 out) {
                 if (!events && !w->cancelled) continue;
             }
             info.events=w->cancelled?0:events; info.status=0;
-            IoStatus iosb={w->cancelled?0xc0000120u:0,w->cancelled?0:sizeof(info)};
+            IoStatus iosb={w->cancelled?CANCELLED:0,w->cancelled?0:sizeof(info)};
             Packet pkt={afd->pos,w->context,iosb.info};
             if (!copyout(out,&pkt,sizeof(pkt))) return FAULT;
             bool ok=copyout(w->output,&info,sizeof(info)) && copyout(w->iosb,&iosb,sizeof(iosb));
@@ -1422,13 +1458,31 @@ static u32 dispatch(u32 nr, u64 *a) {
         return process_info(args);
     }
     case SfConsole: {
-        if (a[1]==3) {
+        if (a[1]==SF_CONSOLE_HANDLER) {
             if (a[2] && !vm_check(current->vm,a[2],1,REQUIRE_EXEC)) return FAULT;
             current->vm->console_handler=a[2]; return SUCCESS;
         }
-        Object *o=object(slot(a[0]),FILE_OBJ);
-        if (!o || (o->node->kind!=CONSOLE && o->node->kind!=PTS)) return INVALID_HANDLE;
-        return tty_ioctl(slot(a[0]),a[1]==2?0x5413:a[1]?0x5402:0x5401,a[2])?FAULT:SUCCESS;
+        int fd=slot(a[0]);
+        Object *o=object(fd,FILE_OBJ);
+        if (!o || !current->files->console[fd] || (o->node->kind!=CONSOLE && o->node->kind!=PTS)) return INVALID_HANDLE;
+        bool input=current->files->console[fd]==WIN_CONSOLE_INPUT;
+        if (input && (a[1]==SF_CONSOLE_CHECK_OUTPUT || a[1]==SF_CONSOLE_SIZE)) return INVALID_HANDLE;
+        if (!input && (a[1]==SF_CONSOLE_CHECK_INPUT || a[1]==SF_CONSOLE_FLUSH)) return INVALID_HANDLE;
+        bool write=a[1]==SF_CONSOLE_CHECK_OUTPUT || a[1]==SF_CONSOLE_FLUSH;
+        if (!(current->files->access[fd]&(write?FILE_WRITE:FILE_READ))) return DENIED;
+        if (a[1]==SF_CONSOLE_CHECK_OUTPUT || a[1]==SF_CONSOLE_CHECK_INPUT) return SUCCESS;
+        if (a[1]==SF_CONSOLE_SIZE) {
+            int rc=tty_ioctl(fd,0x5413,a[2]);
+            return !rc?SUCCESS:rc==-E_FAULT?FAULT:INVALID_HANDLE;
+        }
+        if (a[1]==SF_CONSOLE_FLUSH) return tty_ioctl(fd,0x540b,0)?INVALID_HANDLE:SUCCESS;
+        if (a[1]!=SF_CONSOLE_GET_MODE && a[1]!=SF_CONSOLE_SET_MODE) return INVALID_PARAMETER;
+        bool set=a[1]==SF_CONSOLE_SET_MODE;
+        u32 mode=0;
+        if (set && !copyin(&mode,a[2],sizeof(mode))) return FAULT;
+        int rc=tty_console_mode(o,input,set,&mode);
+        if (rc) return rc==-E_INVAL?INVALID_PARAMETER:rc==-E_OPNOTSUPP?UNSUPPORTED:INVALID_HANDLE;
+        return set || copyout(a[2],&mode,sizeof(mode))?SUCCESS:FAULT;
     }
     case NtCreateEvent: case NtCreateSemaphore: case NtCreateMutant:
     case NtOpenEvent: case NtOpenSemaphore: case NtOpenMutant: return sync_handle(nr,a);

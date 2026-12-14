@@ -324,8 +324,13 @@ static bool parameters(Vm *vm, const Args *args) {
         }
     }
     line[used] = 0;
+    /* Only descriptors surviving exec become Win32 standard handles. */
+    u64 stdio[3]={0};
+    for (unsigned i=0;i<COUNT(stdio);i++)
+        if (current->files->slot[i] && !(current->files->cloexec&(1u<<i))) stdio[i]=(i+1)*4;
     u64 unicode[] = {used*2 | ((u64)(used+1)*2 << 16), command};
-    return vm_put(vm,PEB+0x20,&params,8) && vm_put(vm,params+0x70,unicode,sizeof(unicode)) &&
+    return vm_put(vm,PEB+0x20,&params,8) && vm_put(vm,params+PE_STDIO,stdio,sizeof(stdio)) &&
+           vm_put(vm,params+0x70,unicode,sizeof(unicode)) &&
            vm_put(vm,command,line,2*(used+1)) && vm_put(vm,params+PE_ARGV,vectors[0],sizeof(vectors[0])) &&
            vm_put(vm,params+PE_ENVP,vectors[1],sizeof(vectors[1]));
 }

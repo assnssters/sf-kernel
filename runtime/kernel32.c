@@ -1,5 +1,6 @@
 #include <stdint.h>
 #include <stddef.h>
+#include "pe_start.h"
 
 typedef void *Handle;
 typedef uint32_t Dword;
@@ -47,16 +48,20 @@ EXPORT Dword GetCurrentThreadId(void) {
 EXPORT Handle GetCurrentProcess(void) { return PROCESS; }
 EXPORT void ExitProcess(Dword code) { RtlExitUserProcess(code); }
 EXPORT void ExitThread(Dword code) { RtlExitUserThread(code); }
-static Handle stdio[]={(Handle)4,(Handle)8,(Handle)12};
+static char *parameters(void) {
+    char *peb;
+    __asm__("movq %%gs:0x60,%0" : "=r"(peb));
+    return *(char **)(peb+0x20);
+}
 EXPORT Handle GetStdHandle(Dword n) {
     unsigned i=(Dword)-10-n;
     if (i>=3) { SetLastError(87); return (Handle)-1; }
-    return stdio[i];
+    return ((Handle *)(parameters()+PE_STDIO))[i];
 }
 EXPORT int SetStdHandle(Dword n,Handle h) {
     unsigned i=(Dword)-10-n;
     if (i>=3) { SetLastError(87); return 0; }
-    stdio[i]=h; return 1;
+    ((Handle *)(parameters()+PE_STDIO))[i]=h; return 1;
 }
 EXPORT int CloseHandle(Handle h) {
     Dword status=NtClose(h);
@@ -75,8 +80,10 @@ static int transfer(Handle h,void *data,Dword n,Dword *done,Overlapped *async,in
         if (async->event) SetEvent((Handle)((Size)async->event&~1ull));
     }
     if (!rc || (!async && (Dword)rc==0xc0000011)) return 1;
-    SetLastError((Dword)rc==0xc0000011?38:(Dword)rc==0xc0000008?6:5);
-    return 0;
+    SetLastError(RtlNtStatusToDosError(rc));
+    /* Processed Ctrl+C completes a synchronous console read with zero
+     * bytes and ERROR_OPERATION_ABORTED in the calling thread's TEB. */
+    return !write && !async && (Dword)rc==0xc0000120;
 }
 EXPORT int WriteFile(Handle h,const void *data,Dword n,Dword *done,void *async) {
     return transfer(h,(void *)data,n,done,async,1);
@@ -189,8 +196,5 @@ EXPORT int TlsSetValue(Dword index,Handle ptr) {
     return 1;
 }
 EXPORT uint16_t *GetCommandLineW(void) {
-    char *peb;
-    __asm__("movq %%gs:0x60,%0" : "=r"(peb));
-    char *params = *(char **)(peb+0x20);
-    return *(uint16_t **)(params+0x78);
+    return *(uint16_t **)(parameters()+0x78);
 }

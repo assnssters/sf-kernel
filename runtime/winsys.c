@@ -210,7 +210,6 @@ EXPORT LONG WINAPI CompareFileTime(const FILETIME *a,const FILETIME *b) {
     if (a->dwHighDateTime!=b->dwHighDateTime) return a->dwHighDateTime>b->dwHighDateTime?1:-1;
     return (a->dwLowDateTime>b->dwLowDateTime)-(a->dwLowDateTime<b->dwLowDateTime);
 }
-typedef struct { DWORD in,out,control,local; BYTE cc[20]; } Tty;
 static PHANDLER_ROUTINE ctrl[16];
 static BOOL ignore_ctrl;
 static DWORD WINAPI control_event(void *arg) {
@@ -220,7 +219,7 @@ static DWORD WINAPI control_event(void *arg) {
     ExitProcess(0xc000013a);
 }
 EXPORT BOOL WINAPI SetConsoleCtrlHandler(PHANDLER_ROUTINE fn,BOOL add) {
-    if (!success(SfConsole(NULL,3,control_event))) return FALSE;
+    if (!success(SfConsole(NULL,SF_CONSOLE_HANDLER,control_event))) return FALSE;
     if (!fn) { ignore_ctrl=add; return TRUE; }
     for (unsigned i=0;i<16;i++) if (ctrl[i]==(add?NULL:fn)) {
         ctrl[i]=add?fn:NULL; return TRUE;
@@ -228,29 +227,35 @@ EXPORT BOOL WINAPI SetConsoleCtrlHandler(PHANDLER_ROUTINE fn,BOOL add) {
     SetLastError(add?ERROR_NOT_ENOUGH_MEMORY:ERROR_INVALID_PARAMETER); return FALSE;
 }
 EXPORT BOOL WINAPI GetConsoleMode(HANDLE h,LPDWORD mode) {
-    Tty t;
-    if (!mode || !success(SfConsole(h,0,&t))) return FALSE;
-    *mode=h==GetStdHandle(STD_INPUT_HANDLE)?(t.local&3)|((t.local&8)>>1):3;
-    return TRUE;
+    if (!mode) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    return success(SfConsole(h,SF_CONSOLE_GET_MODE,mode));
 }
 EXPORT BOOL WINAPI SetConsoleMode(HANDLE h,DWORD mode) {
-    Tty t;
-    if (!success(SfConsole(h,0,&t))) return FALSE;
-    if (h!=GetStdHandle(STD_INPUT_HANDLE)) {
-        if (mode==3) return TRUE;
-        SetLastError(ERROR_NOT_SUPPORTED); return FALSE;
-    }
-    if ((mode&~7) || (mode&6)==4) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
-    t.local=(t.local&~11u)|(mode&3)|((mode&4)<<1);
-    return success(SfConsole(h,1,&t));
+    return success(SfConsole(h,SF_CONSOLE_SET_MODE,&mode));
+}
+EXPORT BOOL WINAPI FlushConsoleInputBuffer(HANDLE h) {
+    return success(SfConsole(h,SF_CONSOLE_FLUSH,NULL));
 }
 EXPORT BOOL WINAPI WriteConsoleA(HANDLE h,const void *s,DWORD n,LPDWORD done,LPVOID reserved) {
-    DWORD mode;
-    return !reserved && GetConsoleMode(h,&mode) && WriteFile(h,s,n,done,NULL);
+    if (done) *done=0;
+    if (reserved || (!s && n)) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    if (!success(SfConsole(h,SF_CONSOLE_CHECK_OUTPUT,NULL))) return FALSE;
+    /* A PTY can accept only part of a write while Terminal drains the queue. */
+    DWORD pos=0;
+    while (pos<n) {
+        DWORD used;
+        if (!WriteFile(h,(const char *)s+pos,n-pos,&used,NULL) || !used) return FALSE;
+        pos+=used;
+        if (done) *done=pos;
+    }
+    return TRUE;
 }
 EXPORT BOOL WINAPI WriteConsoleW(HANDLE h,const void *s,DWORD n,LPDWORD done,LPVOID reserved) {
     const WCHAR *str=s;
     DWORD pos=0;
+    if (done) *done=0;
+    if (reserved || (!s && n)) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    if (!n) return success(SfConsole(h,SF_CONSOLE_CHECK_OUTPUT,NULL));
     while (pos<n) {
         char utf8[768]; DWORD used;
         DWORD take=n-pos>192?192:n-pos;
@@ -258,8 +263,8 @@ EXPORT BOOL WINAPI WriteConsoleW(HANDLE h,const void *s,DWORD n,LPDWORD done,LPV
         DWORD bytes=WideCharToMultiByte(CP_UTF8,0,str+pos,take,utf8,sizeof(utf8),NULL,NULL);
         if (!bytes || !WriteConsoleA(h,utf8,bytes,&used,reserved) || used!=bytes) return FALSE;
         pos+=take;
+        if (done) *done=pos;
     }
-    if (done) *done=pos;
     return TRUE;
 }
 EXPORT UINT WINAPI GetConsoleCP(void) { return CP_UTF8; }
@@ -281,12 +286,18 @@ EXPORT void WINAPI OutputDebugStringW(LPCWSTR s) {
     if (buf && WideCharToMultiByte(CP_UTF8,0,s,-1,buf,n,NULL,NULL)) OutputDebugStringA(buf);
     HeapFree(GetProcessHeap(),0,buf);
 }
+EXPORT BOOL WINAPI ReadConsoleA(HANDLE h,LPVOID data,DWORD len,LPDWORD read,PCONSOLE_READCONSOLE_CONTROL control) {
+    if (!data || !read || control) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    *read=0;
+    return success(SfConsole(h,SF_CONSOLE_CHECK_INPUT,NULL)) && ReadFile(h,data,len,read,NULL);
+}
 EXPORT BOOL WINAPI ReadConsoleW(HANDLE h,LPVOID data,DWORD len,LPDWORD read,PCONSOLE_READCONSOLE_CONTROL control) {
     DWORD mode,n=0;
     if (!data || !read || (control && (control->nLength!=sizeof(*control) || control->nInitialChars>len))) {
         SetLastError(ERROR_INVALID_PARAMETER); return FALSE;
     }
-    if (!GetConsoleMode(h,&mode)) return FALSE;
+    *read=0;
+    if (!success(SfConsole(h,SF_CONSOLE_CHECK_INPUT,NULL)) || !GetConsoleMode(h,&mode)) return FALSE;
     if (control) { n=control->nInitialChars; control->dwControlKeyState=0; }
     while (n<len) {
         char buf[4]; DWORD used;
@@ -303,7 +314,8 @@ EXPORT BOOL WINAPI ReadConsoleW(HANDLE h,LPVOID data,DWORD len,LPDWORD read,PCON
 }
 EXPORT BOOL WINAPI GetConsoleScreenBufferInfo(HANDLE h,PCONSOLE_SCREEN_BUFFER_INFO info) {
     USHORT size[4];
-    if (!info || !success(SfConsole(h,2,size))) return FALSE;
+    if (!info) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    if (!success(SfConsole(h,SF_CONSOLE_SIZE,size))) return FALSE;
     *info=(CONSOLE_SCREEN_BUFFER_INFO){.dwSize={size[1],size[0]},.wAttributes=7,
         .srWindow={0,0,size[1]-1,size[0]-1},.dwMaximumWindowSize={size[1],size[0]}};
     return TRUE;

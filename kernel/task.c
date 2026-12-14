@@ -24,8 +24,11 @@ int process_list(char *out, size_t size) {
     return n;
 }
 void signal_group(int pgid,unsigned sig) {
-    for (int i=0;i<MAX_TASK;i++)
-        if (tasks[i].state!=UNUSED && tasks[i].pgid==pgid) send_signal(tasks[i].tid,sig);
+    for (int i=0;i<MAX_TASK;i++) {
+        Task *t=task_at(i);
+        /* A Windows control event starts one handler thread per process. */
+        if (t && t->pgid==pgid && (t->abi!=WINDOWS || process_find(t->pid)==t)) send_signal(t->tid,sig);
+    }
 }
 /* Retry the SYSCALL instruction on the next tick, unless interrupted. */
 i64 io_wait(unsigned flags) {
@@ -289,25 +292,29 @@ int nt_thread(u64 start, u64 arg, u64 wrapper) {
     return tid;
 }
 /* Build an independent image and initialize child DLLs on the child's stack. */
-int nt_spawn(const char *path,const char *cwd,const Args *args,const int *stdio,bool suspended,bool inherit,unsigned denied) {
+int nt_spawn(const char *path,const char *cwd,const Args *args,const NtSpawn *opts) {
     Task *parent=current,*t=new_task();
     if (!t) return -E_AGAIN;
-    t->ppid=parent->pid; t->pgid=parent->pgid; t->sid=parent->sid;
+    t->ppid=parent->pid;
+    t->pgid=opts->detached?t->pid:parent->pgid;
+    t->sid=opts->detached?t->pid:parent->sid;
     t->tty=parent->tty;
-    t->detached_console=parent->detached_console;
-    t->denied=parent->denied|denied;
-    t->nt_child=true; t->suspended=suspended; t->umask=parent->umask;
+    t->detached_console=opts->detached || parent->detached_console;
+    t->denied=parent->denied|opts->denied;
+    t->nt_child=true; t->suspended=opts->suspended; t->umask=parent->umask;
     strcopy(t->cwd,PATH_MAX,cwd);
     t->files=files_create(NULL);
     if (!t->files) { t->state=UNUSED; return -E_NOMEM; }
     /* STARTUPINFO redirects the first three slots. Access belongs to the
      * selected handle, even if two streams refer to the same object. */
     for (int i=0;i<MAX_FD;i++) {
-        int src=i<3?stdio[i]:i;
-        if (src<0 || (i>=3 && (!inherit || !(parent->files->handle_flags[src]&1)))) continue;
+        int src=i<3?opts->stdio[i]:i;
+        if (src<0 || (i>=3 && (!opts->inherit || !(parent->files->handle_flags[src]&1)))) continue;
+        if (opts->detached && parent->files->console[src]) continue;
         Object *o=parent->files->slot[src];
         t->files->slot[i]=o; o->refs++;
         t->files->handle_flags[i]=parent->files->handle_flags[src];
+        t->files->console[i]=parent->files->console[src];
         t->files->access[i]=parent->files->access[src];
     }
     current=t;
@@ -342,7 +349,7 @@ int wait_child(int pid, u64 out, unsigned options) {
     for (int i = 0; i < MAX_TASK; ++i) {
         Task *t = &tasks[i];
         if (!child_of(current, t, pid)) continue;
-        if (t->state == ZOMBIE) return reap(current, t, out);
+        if (t->state == ZOMBIE && !process_find(t->pid)) return reap(current, t, out);
         found = true;
     }
     if (!found) return -E_CHILD;
@@ -395,6 +402,10 @@ static void finish_code(Task *t, int status,u32 code) {
     if (t->abi==WINDOWS) scm_detach(t->tid,last?t->pid:0);
 #endif
     files_release(t->files); t->files = NULL;
+    /* ExitThread can leave the leader's thread handle signaled while the
+     * process still owns the terminal. Report the last exit to waitpid. */
+    Task *exited=last?task_find(t->pid):NULL;
+    if (exited) exited->status=status;
     for (int i = 0; i < MAX_TASK; ++i) {
         Task *p = &tasks[i];
         if (p->state!=UNUSED && p->files && p->abi==WINDOWS) {
@@ -409,12 +420,13 @@ static void finish_code(Task *t, int status,u32 code) {
             }
         }
         if (p->state == WAIT_THREAD && (int)p->wait_key == t->tid) task_wake(p, 0);
-        if (p->state == WAIT_CHILD && child_of(p, t, (int)p->wait_key)) task_wake(p, reap(p, t, p->wait_out));
-        if (p->ppid == t->tid) p->ppid = 1;
+        if (p->state == WAIT_CHILD && exited && child_of(p, exited, (int)p->wait_key))
+            task_wake(p, reap(p, exited, p->wait_out));
+        if (last && p->ppid == t->pid) p->ppid = 1;
     }
     vm_release(t->vm); t->vm = NULL;
     if (t->tid != t->pid || t->nt_child) t->state = UNUSED;
-    if (t->tid == 1) {
+    if (last && t->pid == 1) {
         strace_summary();
         if (volume_sync(true)) { logstr("[volume] flush failed\n"); status=1; }
         logstr("[init] status="); number(status); logstr(" ticks="); number(ticks);
@@ -457,6 +469,9 @@ int send_signal(int tid, unsigned sig) {
     t->pending |= bit;
     if (!(t->sigmask & bit) && t->state != READY) {
 #ifndef __aarch64__
+        /* A Win32 Ctrl+C handler runs on its own thread, even when the
+         * receiving thread is blocked in a non-alertable wait. */
+        if (t->abi==WINDOWS && sig==2 && t->vm->console_handler) return 0;
         if (t->state==WAIT_SERVICE) scm_detach(t->tid,0);
 #endif
         task_wake(t,-E_INTR);
@@ -499,6 +514,7 @@ static void deliver(void) {
     current->pending &= ~bit;
 #ifndef __aarch64__
     if (current->abi==WINDOWS && idx==1 && current->vm->console_handler) {
+        nt_interrupt_console();
         if (nt_thread(current->vm->console_handler,0,current->vm->thread_start)>0) return;
     }
     if (current->abi==WINDOWS) { nt_abort(current->pid,idx+1); return; }
@@ -583,6 +599,12 @@ Frame *schedule(bool timer) {
                 t->alarm=0;
                 send_signal(t->tid,14);
             }
+#ifndef __aarch64__
+            if (t->state>ZOMBIE && t->abi==WINDOWS && (t->pending & ~t->sigmask & 2)) {
+                current=t;
+                deliver();
+            }
+#endif
             if (t->state==IO_WAIT && t->wake_at<=ticks) {
                 t->frame.rip-=SYSCALL_SIZE;
                 task_wake(t,t->frame.rax);

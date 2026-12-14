@@ -196,7 +196,8 @@ void unlink_disk(Node *);
 int resolve_path(const char *,const char *,char *,bool);
 int win_path(const char *,char *);
 enum { WIN_FOLD=1, WIN_OPEN_LINK=2, WIN_NO_REPARSE=4, WIN_LEXICAL=8 };
-int win_open_path(const char *,char *,const Node *,unsigned);
+enum { WIN_CONSOLE_INPUT=1, WIN_CONSOLE_OUTPUT };
+int win_open_path(const char *,char *,const Node *,unsigned,u8 *);
 int win_full_path(const char *,char *);
 bool dos_path(const char *,char *);
 u64 pe_module(u64,u64,u64,u64);
@@ -239,6 +240,7 @@ typedef struct {
     unsigned refs;
     u32 cloexec;
     u8 handle_flags[MAX_FD];
+    u8 console[MAX_FD]; /* Win32 input and output may share a single PTY description. */
     u32 access[MAX_FD];
 } Files;
 void vfs_init(void);
@@ -314,6 +316,7 @@ void tty_poll(void);
 #define TTY_COUNT 4
 static inline bool is_tty(const Node *n) { return n->kind==CONSOLE || n->kind==PTMX || n->kind==PTS; }
 int tty_open(Object *);
+int tty_console_mode(Object *,bool,bool,u32 *);
 void tty_close(Object *);
 void tty_end_session(int);
 unsigned tty_events(Object *);
@@ -397,6 +400,8 @@ int signal_return(void);
 void yield(void);
 Frame *schedule(bool);
 void linux_call(Syscall *);
+void nt_init_stdio(void);
+void nt_interrupt_console(void);
 void nt_call(Frame *);
 
 #define MAX_ARGS 64
@@ -407,7 +412,12 @@ void strace_summary(void);
 typedef struct { Vm *vm; u64 entry, sp, gs; enum Abi abi; } Image;
 int exec_image(const char *, const Args *);
 int copy_strings(u64,char [][ARG_SIZE]);
-int nt_spawn(const char *,const char *,const Args *,const int *,bool,bool,unsigned);
+typedef struct {
+    int stdio[3];
+    bool suspended,inherit,detached;
+    unsigned denied;
+} NtSpawn;
+int nt_spawn(const char *,const char *,const Args *,const NtSpawn *);
 bool load_elf(Node *, Image *, const Args *);
 bool load_pe(Node *, Image *, const Args *);
 bool setup_teb(Vm *, u64, u64, int);

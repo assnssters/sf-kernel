@@ -106,7 +106,7 @@ EXPORT BOOL WINAPI GetExitCodeProcess(HANDLE h,LPDWORD status) { return success(
 EXPORT BOOL WINAPI CreateProcessW(LPCWSTR app,LPWSTR cmd,LPSECURITY_ATTRIBUTES pa,LPSECURITY_ATTRIBUTES ta,
         BOOL inherit,DWORD flags,LPVOID environment,LPCWSTR dir,LPSTARTUPINFOW si,LPPROCESS_INFORMATION out) {
     if (!si || !out || (!app && !cmd)) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
-    if (pa || ta || (flags&~(CREATE_SUSPENDED|CREATE_UNICODE_ENVIRONMENT|CREATE_NO_WINDOW|NORMAL_PRIORITY_CLASS)) ||
+    if (pa || ta || (flags&~(CREATE_SUSPENDED|CREATE_UNICODE_ENVIRONMENT|CREATE_NO_WINDOW|DETACHED_PROCESS|NORMAL_PRIORITY_CLASS)) ||
         (environment && !(flags&CREATE_UNICODE_ENVIRONMENT)) || ((si->dwFlags&STARTF_USESTDHANDLES) && !inherit)) {
         SetLastError(ERROR_NOT_SUPPORTED); return FALSE;
     }
@@ -125,10 +125,15 @@ EXPORT BOOL WINAPI CreateProcessW(LPCWSTR app,LPWSTR cmd,LPSECURITY_ATTRIBUTES p
         if (i==64 || !(env[i++]=utf8(s))) { SetLastError(ERROR_BAD_ENVIRONMENT); goto end; }
         while (*s++) {}
     }
-    STARTUPINFOW defaults;
-    if (!(si->dwFlags&STARTF_USESTDHANDLES)) { GetStartupInfoW(&defaults); si=&defaults; }
+    BOOL detached=!!(flags&(DETACHED_PROCESS|CREATE_NO_WINDOW));
+    STARTUPINFOW defaults={0};
+    if (!(si->dwFlags&STARTF_USESTDHANDLES)) {
+        if (!detached) GetStartupInfoW(&defaults);
+        si=&defaults;
+    }
     SfSpawnInfo req={.path=(ULONG_PTR)(app?name:argv[0]),.cwd=dir?(ULONG_PTR)cwd:0,
-        .argv=(ULONG_PTR)argv,.env=(ULONG_PTR)env,.suspended=!!(flags&CREATE_SUSPENDED),.inherit=inherit,
+        .argv=(ULONG_PTR)argv,.env=(ULONG_PTR)env,.inherit=inherit,
+        .flags=(flags&CREATE_SUSPENDED?SF_SPAWN_SUSPENDED:0)|(detached?SF_SPAWN_DETACHED:0),
         .stdio={(ULONG_PTR)si->hStdInput,(ULONG_PTR)si->hStdOutput,(ULONG_PTR)si->hStdError}};
     LONG rc=SfSpawn(&req,out);
     if ((DWORD)rc==0xc0000034) {

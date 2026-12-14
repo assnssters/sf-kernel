@@ -214,6 +214,10 @@ static void install(SC_HANDLE m) {
 }
 int main(int argc,char **argv) {
     CHECK(argc>=2);
+    if (!strcmp(argv[1],"--host") || !strcmp(argv[1],"--ansi")) {
+        HANDLE in=CreateFileW(L"CONIN$",GENERIC_READ,FILE_SHARE_READ,NULL,OPEN_EXISTING,0,NULL);
+        CHECK(in==INVALID_HANDLE_VALUE && GetLastError()==ERROR_FILE_NOT_FOUND);
+    }
     if (!strcmp(argv[1],"--host")) {
         CHECK(argc==3 && !strcmp(argv[2],"fixed value"));
         SERVICE_TABLE_ENTRYW table[]={{L"Probe",service_main},{NULL,NULL}};

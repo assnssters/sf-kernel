@@ -721,7 +721,9 @@ Object *object(int fd, enum ObjectKind kind) {
 }
 int share_object(Object *o) {
     Files *f = current->files;
-    for (int i = 0; i < MAX_FD; i++) {
+    /* The PE CRT maps descriptors 0..2 directly to the startup streams.
+     * Missing streams must never alias a later file or pipe. */
+    for (int i = current->abi==WINDOWS?3:0; i < MAX_FD; i++) {
         if (f->slot[i]) continue;
         f->slot[i] = o;
         o->refs++;
@@ -775,6 +777,7 @@ int close_fd(int fd) {
     object_put(f->slot[fd]);
     f->slot[fd] = NULL;
     f->handle_flags[fd] = 0;
+    f->console[fd] = 0;
     f->access[fd] = 0;
     f->cloexec &= ~(1u << fd);
     return 0;

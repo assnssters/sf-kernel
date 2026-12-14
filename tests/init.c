@@ -163,6 +163,59 @@ static void tasks(void) {
     child(pid,0);
     SAY("[pass] timer concurrent processes");
 }
+static void pty_receive(int master,void *data,size_t len) {
+    struct pollfd p={master,POLLIN,0};
+    size_t done=0;
+    while (done<len) {
+        CHECK(poll(&p,1,3000)==1 && (p.revents&POLLIN));
+        ssize_t n=read(master,(char *)data+done,len-done);
+        CHECK(n>0);
+        done+=n;
+    }
+}
+static void windows_console(void) {
+    int master=posix_openpt(O_RDWR|O_NOCTTY|O_NONBLOCK);
+    CHECK(master>=0 && !grantpt(master) && !unlockpt(master));
+    int slave=ioctl(master,TIOCGPTPEER,O_RDWR|O_NOCTTY);
+    struct winsize size={27,93,0,0};
+    CHECK(slave>=0 && !ioctl(master,TIOCSWINSZ,&size));
+    char data[9000];
+    CHECK(write(master,"old\n",4)==4);
+    pty_receive(master,data,5);
+    CHECK(!memcmp(data,"old\r\n",5));
+    int pid=fork();
+    if (!pid) {
+        int file=open("/tmp/redirected",O_CREAT|O_WRONLY|O_TRUNC,0600);
+        CHECK(file>=0 && !close(master) && setsid()==getpid() && !ioctl(slave,TIOCSCTTY,0));
+        CHECK(dup2(slave,0)==0 && dup2(file,1)==1 && dup2(slave,2)==2 && !close(file) && !close(slave));
+        char *args[]={"/bin/native.exe",NULL},*env[]={"SF_PTY_TEST=1",NULL};
+        execve(args[0],args,env);
+        _exit(127);
+    }
+    CHECK(pid>0 && !close(slave));
+    pty_receive(master,data,1);
+    CHECK(data[0]=='R');
+    size=(struct winsize){30,107,0,0};
+    CHECK(!ioctl(master,TIOCSWINSZ,&size));
+    const char text[]="Việt 🌏\nabc\n",expected[]="Việt 🌏\r\nabc\r\n";
+    CHECK(write(master,text,sizeof(text)-1)==sizeof(text)-1);
+    pty_receive(master,data,sizeof(expected)-1);
+    CHECK(!memcmp(data,expected,sizeof(expected)-1));
+    pty_receive(master,data,sizeof(data));
+    for (unsigned i=0;i<sizeof(data);i++) CHECK(data[i]=='a'+(int)(i%26));
+    pty_receive(master,data,1);
+    CHECK(data[0]=='C');
+    /* Let the worker block in ReadFile while the main thread waits on the event. */
+    usleep(50000);
+    CHECK(write(master,"\3",1)==1);
+    pty_receive(master,data,1);
+    CHECK(data[0]=='D' && waitpid(pid,NULL,WNOHANG)==0);
+    CHECK(write(master,"\3",1)==1);
+    child(pid,0);
+    CHECK(!close(master));
+    expect("/tmp/redirected","redirected");
+    SAY("[pass] Win32 CONIN$ CONOUT$ PTY Unicode, redirection, inherited rights, resize, short writes and Ctrl+C");
+}
 static void run(char *file, int expected) {
     int pid = fork();
     if (!pid) {
@@ -185,6 +238,7 @@ int main(void) {
     tasks();
     CHECK(!pty_check());
     SAY("[pass] PTY isolation, canonical and raw I/O, resize, interrupt and hangup");
+    windows_console();
     run("/bin/check",42);
     run("/bin/dynamic",0);
     run("/bin/glibc",0);

@@ -260,12 +260,10 @@ static u32 launch(Service *s,u64 input,bool automatic) {
     strcopy(args->env[args->envc++],ARG_SIZE,"HOME=/root");
     int fd=open_file("/dev/null",2,false);
     if (fd<0) { kfree(args); return NO_MEMORY; }
-    int stdio[]={fd,fd,fd};
-    int pid=nt_spawn(path,"/Windows/System32",args,stdio,false,false,s->denied);
+    NtSpawn opts={.stdio={fd,fd,fd},.detached=true,.denied=s->denied};
+    int pid=nt_spawn(path,"/Windows/System32",args,&opts);
     close_fd(fd); kfree(args);
     if (pid<0) return pid==-E_NOEXEC?BAD_IMAGE:pid==-E_ACCES?ACCESS_DENIED:NO_MEMORY;
-    Task *child=task_find(pid);
-    child->pgid=child->sid=pid;
     s->pid=pid; s->attached=s->stopping=false;
     s->status=(SfServiceStatus){.type=OWN_PROCESS,.state=START_PENDING,.hint=30000,.pid=pid};
     s->transition=ticks+30*HZ;
