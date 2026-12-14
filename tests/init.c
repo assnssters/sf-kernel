@@ -2,6 +2,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <pthread.h>
 #include <sched.h>
 #include <signal.h>
 #include <stdint.h>
@@ -131,6 +132,10 @@ static int worker(void *arg) {
     syscall(SYS_futex,word,1,1,0,0,0);
     return 9;
 }
+static void *sleeper(void *arg) {
+    sleep(2);
+    return arg;
+}
 static void tasks(void) {
     struct sigaction action = {.sa_handler=handler};
     CHECK(!sigaction(SIGUSR1,&action,NULL));
@@ -149,6 +154,44 @@ static void tasks(void) {
     CHECK(!rc || errno == EAGAIN);
     child(id,9 << 8);
     CHECK(shared == 12);
+    int group=fork();
+    if (!group) {
+        pthread_t thread;
+        CHECK(!pthread_create(&thread,NULL,sleeper,NULL));
+        kill(getpid(),SIGTERM);
+        _exit(1);
+    }
+    child(group,SIGTERM);
+    /* A launcher exits after its child. Init must wake for the adopted
+     * zombie even while the launcher's own parent is still running. */
+    int parent=fork();
+    CHECK(parent>=0);
+    if (!parent) {
+        int launcher=fork();
+        if (!launcher) {
+            int pipefd[2];
+            CHECK(!pipe(pipefd));
+            int app=fork();
+            CHECK(app>=0);
+            if (!app) _exit(42);
+            close(pipefd[1]);
+            char ch;
+            CHECK(!read(pipefd[0],&ch,1));
+            _exit(0);
+        }
+        child(launcher,0);
+        usleep(250000);
+        _exit(0);
+    }
+    int result;
+    CHECK(wait(&result)>0 && result==(42<<8));
+    child(parent,0);
+    /* Qt uses FUTEX_WAKE_OP_PRIVATE to release a semaphore and notify its waiter. */
+    int semaphore=-2;
+    CHECK(!syscall(SYS_futex,&shared,5|128,1,1,&semaphore,(1u<<28)|(2u<<24)|(1u<<12)));
+    CHECK(semaphore==-1);
+    CHECK(!syscall(SYS_futex,&shared,5|128,1,1,&semaphore,(8u<<28)|(5u<<12)));
+    CHECK(semaphore==32);
     const struct timespec timeout = {0,10000000};
     CHECK(syscall(SYS_futex,&shared,0,12,&timeout,0,0) == -1 && errno == ETIMEDOUT);
     SAY("[pass] signals rt_sigreturn clone futex wake timeout");

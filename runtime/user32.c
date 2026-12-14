@@ -137,15 +137,7 @@ EXPORT BOOL WINAPI PostMessageA(HWND h,UINT msg,WPARAM w,LPARAM l) {
 }
 EXPORT BOOL WINAPI PostMessageW(HWND h,UINT msg,WPARAM w,LPARAM l) { return PostMessageA(h,msg,w,l); }
 EXPORT void WINAPI PostQuitMessage(int code) { PostMessageA(NULL,WM_QUIT,code,0); }
-EXPORT BOOL WINAPI PeekMessageA(MSG *out,HWND h,UINT low,UINT high,UINT flags) {
-    if (!out) return FALSE;
-    for (int i=0;i<8 && count<32;i++) {
-        Window *win=windows+i;
-        if (!win->handle || !win->visible || (h && h!=win->handle)) continue;
-        SfMessage m;
-        int rc=SfWindowMessage(win->handle,&m,1);
-        if (rc==1) PostMessageA(win->handle,m.msg,m.key,m.param);
-    }
+static BOOL peek_posted(MSG *out,HWND h,UINT low,UINT high,UINT flags) {
     for (unsigned i=0;i<count;i++) {
         MSG m=posted[i];
         if (m.message!=WM_QUIT && ((h && h!=m.hwnd) || ((low || high) && (m.message<low || m.message>high)))) continue;
@@ -155,6 +147,24 @@ EXPORT BOOL WINAPI PeekMessageA(MSG *out,HWND h,UINT low,UINT high,UINT flags) {
             for (unsigned j=i;j<count;j++) posted[j]=posted[j+1];
         }
         return TRUE;
+    }
+    return FALSE;
+}
+EXPORT BOOL WINAPI PeekMessageA(MSG *out,HWND h,UINT low,UINT high,UINT flags) {
+    if (!out) return FALSE;
+    /* A WM_CHAR posted by TranslateMessage must precede the next input
+     * event, even when several keystrokes are already waiting in SF. */
+    if (peek_posted(out,h,low,high,flags)) return TRUE;
+    enum { slots=sizeof(windows)/sizeof(windows[0]) };
+    static unsigned next;
+    for (int i=0;i<slots && count<32;i++) {
+        Window *win=windows+next;
+        next=(next+1)%slots;
+        if (!win->handle || !win->visible || (h && h!=win->handle)) continue;
+        SfMessage m;
+        if (SfWindowMessage(win->handle,&m,1)!=1) continue;
+        PostMessageA(win->handle,m.msg,m.key,m.param);
+        if (peek_posted(out,h,low,high,flags)) return TRUE;
     }
     return FALSE;
 }

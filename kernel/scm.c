@@ -167,7 +167,7 @@ void scm_tick(void) {
         if (s->transition && ticks>=s->transition) {
             if (s->starter) { task_wake(s->starter,TIMEOUT); s->starter=NULL; }
             s->status=(SfServiceStatus){.type=OWN_PROCESS,.state=STOPPED,.error=TIMEOUT};
-            nt_abort(s->pid,9);
+            process_abort(s->pid,9);
         }
     }
 }
@@ -299,7 +299,7 @@ bool scm_shutdown(void) {
         if (ticks>=shutdown_at) {
             logstr("[scm] shutdown timeout "); logstr(s->config.name); putc('\n');
             s->status=(SfServiceStatus){.type=OWN_PROCESS,.state=STOPPED,.error=TIMEOUT};
-            nt_abort(s->pid,9);
+            process_abort(s->pid,9);
             continue;
         }
         pending=true;

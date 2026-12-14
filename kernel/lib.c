@@ -27,12 +27,22 @@ void qsort(void *ptr,size_t n,size_t sz,int (*cmp)(const void *,const void *)) {
 
 void *memset(void *buf, int c, size_t n) {
     u8 *p = buf;
+#ifdef __x86_64__
+    size_t words=n/8;
+    __asm__ volatile("rep stosq" : "+D"(p), "+c"(words) : "a"((u8)c * 0x0101010101010101ull) : "memory");
+    n%=8;
+#endif
     while (n--) *p++ = c;
     return buf;
 }
 void *memcpy(void *dest, const void *src, size_t n) {
     u8 *p = dest;
     const u8 *q = src;
+#ifdef __x86_64__
+    size_t words=n/8;
+    __asm__ volatile("rep movsq" : "+D"(p), "+S"(q), "+c"(words) : : "memory");
+    n%=8;
+#endif
     while (n--) *p++ = *q++;
     return dest;
 }

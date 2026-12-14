@@ -279,9 +279,12 @@ static void key(u8 code) {
     unsigned k=code&127;
     if (code==0xe0) { extended=true; return; }
     bool ext=extended; extended=false;
-    if (!ext && (k==42 || k==54)) { shift=code<128; return; }
-    if (k==29) { ctrl=code<128; return; }
-    if (k==56) { alt=code<128; return; }
+    bool *modifier=!ext && (k==42 || k==54)?&shift:k==29?&ctrl:k==56?&alt:NULL;
+    if (modifier) {
+        *modifier=code<128;
+        display_input(active,(SfInput){SF_KEY,k+(ext?128:0),0,code<128,shift|ctrl<<1|alt<<2});
+        return;
+    }
     if (code<128 && ctrl && alt && k>=59 && k<59+TTY_COUNT) {
         ctrl=alt=false;
         activate(k-59); return;

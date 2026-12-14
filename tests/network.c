@@ -13,6 +13,7 @@
 #include <sys/select.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/timerfd.h>
 #include <sys/uio.h>
 #include <sys/un.h>
 #include <sys/wait.h>
@@ -158,7 +159,50 @@ static int local_datagrams(void) {
     close(pair[0]); close(pair[1]);
     return 0;
 }
+static int epoll_rearm(void) {
+    int ep=epoll_create1(EPOLL_CLOEXEC),fd=eventfd(1,EFD_NONBLOCK);
+    int other=fcntl(fd,F_DUPFD_CLOEXEC,45);
+    CHECK(ep>=0 && fd>=0 && other>=45 && fcntl(other,F_GETFD)==FD_CLOEXEC);
+    struct epoll_event ev={.events=EPOLLIN|EPOLLET,.data.u64=7},out;
+    CHECK(!epoll_ctl(ep,EPOLL_CTL_ADD,fd,&ev));
+    CHECK(!close(fd) && eventfd(0,EFD_NONBLOCK)==fd);
+    CHECK(epoll_wait(ep,&out,1,0)==1 && out.data.u64==7 && out.events==EPOLLIN);
+    CHECK(!epoll_wait(ep,&out,1,0));
+    eventfd_t count;
+    CHECK(!eventfd_read(other,&count) && count==1 && !eventfd_write(other,1));
+    CHECK(epoll_wait(ep,&out,1,0)==1 && out.data.u64==7);
+    CHECK(!close(other) && !eventfd_write(fd,1) && !epoll_wait(ep,&out,1,0));
+    ev.events=EPOLLIN|EPOLLONESHOT;
+    CHECK(!epoll_ctl(ep,EPOLL_CTL_ADD,fd,&ev));
+    CHECK(epoll_wait(ep,&out,1,0)==1 && !epoll_wait(ep,&out,1,0));
+    CHECK(!epoll_ctl(ep,EPOLL_CTL_MOD,fd,&ev) && epoll_wait(ep,&out,1,0)==1);
+    close(ep); close(fd);
+    return 0;
+}
+
+static int timers(void) {
+    int fd=timerfd_create(CLOCK_REALTIME,TFD_NONBLOCK|TFD_CLOEXEC);
+    struct pollfd p={.fd=fd,.events=POLLIN};
+    struct itimerspec periodic={{60,0},{60,0}},out,off={0};
+    uint64_t count;
+    CHECK(fd>=0 && read(fd,&count,8)==-1 && errno==EAGAIN);
+    CHECK(!timerfd_settime(fd,TFD_TIMER_ABSTIME|TFD_TIMER_CANCEL_ON_SET,&periodic,NULL));
+    CHECK(poll(&p,1,0)==1 && read(fd,&count,8)==8 && count>1);
+    CHECK(!timerfd_gettime(fd,&out) && out.it_interval.tv_sec==60 && out.it_value.tv_sec<=60);
+    CHECK(!timerfd_settime(fd,0,&off,&out) && out.it_interval.tv_sec==60);
+    CHECK(!poll(&p,1,0));
+    off.it_value.tv_nsec=30000000;
+    CHECK(!timerfd_settime(fd,0,&off,NULL) && poll(&p,1,250)==1);
+    CHECK(read(fd,&count,8)==8 && count==1 && !poll(&p,1,0));
+    close(fd);
+    return 0;
+}
+
 int main(void) {
+    CHECK(!timers());
+    puts("[pass] timerfd absolute periods, disarm and one-shot readiness");
+    CHECK(!epoll_rearm());
+    puts("[pass] epoll edge, one-shot, high descriptors, duplicate and reuse");
     CHECK(!interfaces());
     puts("[pass] Linux lo and sf0 enumeration, index, flags, MAC, MTU and IPv4");
     CHECK(!local_transfer());

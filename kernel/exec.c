@@ -154,7 +154,7 @@ static int load_image(const char *path, const Args *args,int depth) {
         vm_release(img.vm); current->denied=saved; return -E_IO;
     }
     for (int i = 0; i < MAX_FD; ++i)
-        if (current->files->cloexec & (1u << i)) close_fd(i);
+        if (current->files->cloexec & (1ull << i)) close_fd(i);
 #ifndef __aarch64__
     display_detach(current->pid);
     if (pe) nt_init_stdio(img.vm);

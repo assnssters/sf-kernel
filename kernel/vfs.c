@@ -28,7 +28,7 @@ void vfs_name(Node *n,const char *path) {
     CHECK(strcopy(n->path,PATH_MAX,path));
     if (*path) index_node(n);
 }
-static struct Record { Node *node; int pid; u16 type; } records[128];
+static struct Record { Node *node; int pid; u16 type; u64 start,end; } records[128];
 static Node *add(const char *,enum NodeKind,const void *,size_t);
 static Node *ca_bundle;
 void set_dns(const char *dns) {
@@ -687,7 +687,8 @@ int range_lock(Object *file,u64 begin,u64 size,unsigned mode) {
     if (!free) return -E_NOLCK;
     *free=(struct RangeLock){file,begin,begin+size,mode==2}; return 0;
 }
-/* Whole-file POSIX locks belong to the process, not to a descriptor. */
+/* POSIX locks belong to the process. Closing any descriptor for this inode
+ * releases that process's ranges, including the SQLite WAL lock bytes. */
 void unlock_records(int pid,Node *node) {
     for (unsigned i=0;i<COUNT(records);i++) {
         struct Record *r=records+i;
@@ -698,26 +699,58 @@ i64 record_lock(Object *o,int cmd,u64 ptr) {
     struct { u16 type,whence; i64 start,len; int pid; } req;
     if (o->type!=FILE_OBJ) return -E_BADF;
     if (!copyin(&req,ptr,sizeof(req))) return -E_FAULT;
-    if (req.type>2 || req.whence || req.start || req.len) return -E_INVAL;
-    if (req.type==2) {
-        if (cmd==5) return -E_INVAL;
-        unlock_records(current->pid,o->node); return 0;
-    }
-    if (cmd!=5 && (o->flags&3)==(req.type?0:1)) return -E_BADF;
-    struct Record *slot=NULL;
+    if (req.type>2 || req.whence>2 || (req.type==2 && cmd==5)) return -E_INVAL;
+    if (cmd!=5 && req.type!=2 && (o->flags&3)==(req.type?0:1)) return -E_BADF;
+    i64 base=req.whence==1?o->pos:req.whence==2?o->node->size:0,at;
+    if (__builtin_add_overflow(base,req.start,&at) || at<0) return -E_INVAL;
+    u64 start=at,end=req.len?(u64)at+req.len:UINT64_MAX;
+    if (req.len && end>(1ull<<63)) return -E_INVAL;
+    if (req.len<0) { start=end; end=at; }
+    if (start>=end) return -E_INVAL;
+    struct Record *conflict=NULL;
     for (unsigned i=0;i<COUNT(records);i++) {
         struct Record *r=records+i;
-        if (!r->pid) { if (!slot) slot=r; continue; }
-        if (!same_file(r->node,o->node)) continue;
-        if (r->pid==current->pid) { slot=r; continue; }
-        if (!r->type && !req.type) continue;
+        if (!r->pid || !same_file(r->node,o->node)) continue;
+        if (r->pid==current->pid) {
+            if (cmd!=5 && r->type==req.type && r->end>=start && r->start<=end) {
+                start=MIN(start,r->start);
+                if (end<r->end) end=r->end;
+            }
+            continue;
+        }
+        if (req.type==2 || (!r->type && !req.type) || r->end<=start || r->start>=end) continue;
         if (cmd!=5) return cmd==7?io_wait(0):-E_AGAIN;
-        req.type=r->type; req.pid=r->pid;
+        if (!conflict || conflict->start>r->start) conflict=r;
+    }
+    if (cmd==5) {
+        req.type=conflict?conflict->type:2;
+        if (conflict) {
+            req.pid=conflict->pid; req.whence=0; req.start=conflict->start;
+            req.len=conflict->end==UINT64_MAX?0:conflict->end-conflict->start;
+        }
         return copyout(ptr,&req,sizeof(req))?0:-E_FAULT;
     }
-    if (cmd==5) { req.type=2; return copyout(ptr,&req,sizeof(req))?0:-E_FAULT; }
-    if (!slot) return -E_NOLCK;
-    *slot=(struct Record){o->node,current->pid,req.type}; return 0;
+    /* Build the replacement first so an upgrade that needs to split an
+     * existing range can fail without dropping any old locks. */
+    struct Record *next=kmalloc(sizeof(records)+2*sizeof(*records));
+    if (!next) return -E_NOMEM;
+    unsigned n=0;
+    for (unsigned i=0;i<COUNT(records);i++) {
+        struct Record r=records[i];
+        if (!r.pid) continue;
+        if (r.pid!=current->pid || r.end<=start || r.start>=end || !same_file(r.node,o->node)) {
+            next[n++]=r; continue;
+        }
+        if (r.start<start) { next[n]=r; next[n++].end=start; }
+        if (r.end>end) { next[n]=r; next[n++].start=end; }
+    }
+    if (req.type!=2) next[n++]=(struct Record){o->node,current->pid,req.type,start,end};
+    if (n<=COUNT(records)) {
+        memcpy(records,next,n*sizeof(*records));
+        memset(records+n,0,sizeof(records)-n*sizeof(*records));
+    }
+    kfree(next);
+    return n<=COUNT(records)?0:-E_NOLCK;
 }
 /* BSD locks belong to an open description, shared by fork and dup. */
 static Object *locks;
@@ -742,6 +775,7 @@ i64 file_lock(int fd,unsigned op) {
 }
 void object_put(Object *o) {
     if (!o || --o->refs) return;
+    if (o->watches || o->type==EPOLL_OBJ) poll_release(o);
     kfree(o->nt_name);
     if (o->type==FILE_OBJ) for (unsigned i=0;i<COUNT(ranges);i++) if (ranges[i].file==o) ranges[i].file=NULL;
     release_lock(o);
@@ -836,7 +870,7 @@ int open_file(const char *path, unsigned flags, bool fold) {
         node=o->node; /* /dev/tty can refer to the session's PTY slave. */
     }
     o->next_file=node->opened; node->opened=o;
-    if (flags & 0x80000) current->files->cloexec |= 1u << fd;
+    if (flags & 0x80000) current->files->cloexec |= 1ull << fd;
     return fd;
 }
 int close_fd(int fd) {
@@ -848,7 +882,7 @@ int close_fd(int fd) {
     f->handle_flags[fd] = 0;
     f->console[fd] = 0;
     f->access[fd] = 0;
-    f->cloexec &= ~(1u << fd);
+    f->cloexec &= ~(1ull << fd);
     return 0;
 }
 int pipe_create(u64 dst,int flags) {
@@ -861,7 +895,7 @@ int pipe_create(u64 dst,int flags) {
         if (fd[i]<0) { if (i) close_fd(fd[0]); else kfree(p); return fd[i]; }
         Object *o=object(fd[i],PIPE_OBJ);
         o->pipe=p; p->ends++; o->flags=i|(flags&2048);
-        if (flags&0x80000) current->files->cloexec|=1u<<fd[i];
+        if (flags&0x80000) current->files->cloexec|=1ull<<fd[i];
     }
     copyout(dst,fd,8); return 0;
 }
@@ -898,6 +932,16 @@ i64 random_bytes(u64 dst,size_t n) {
 }
 #endif
 i64 file_read(int fd, u64 dst, size_t n, u64 *offset) {
+    Object *timer=object(fd,TIMER_OBJ);
+    if (timer) {
+        if (offset) return -E_SPIPE;
+        if (n<8) return -E_INVAL;
+        u64 count=timer_expirations(timer);
+        if (!count) return io_wait(timer->flags);
+        if (!copyout(dst,&count,sizeof(count))) return -E_FAULT;
+        timer->timer.deadline=timer->timer.interval?timer->timer.deadline+count*timer->timer.interval:0;
+        return sizeof(count);
+    }
     Object *event=object(fd,COUNTER_OBJ);
     if (event) {
         if (n<8) return -E_INVAL;

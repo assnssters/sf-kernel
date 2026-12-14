@@ -14,7 +14,7 @@ static u64 access_flags(u64 entry) {
     return (entry&VALID?0:NOACCESS) | (entry&ARM_RO?0:RW) | (entry&ARM_UXN?NX:0) | (entry&(1ull<<56)?SHARED:0);
 }
 #else
-#define MAX_PAGES (1024 * 1024 * 1024 / PAGE)
+#define MAX_PAGES (3ull * 1024 * 1024 * 1024 / PAGE)
 #define ADDR 0x000ffffffffff000ull
 #define USER 4
 #define TABLE (VALID|USER|RW)
@@ -22,7 +22,11 @@ static u64 leaf(u64 page,u64 flags) { return page|USER|flags|(flags&NOACCESS?0:V
 static u64 access_flags(u64 entry) { return entry&(RW|NX|NOACCESS|WRITE_COPY|SHARED); }
 #endif
 static u64 available[MAX_PAGES / 64];
+#ifdef __aarch64__
 static u8 references[MAX_PAGES];
+#else
+static u8 *references;
+#endif
 static size_t pages, cursor,total_pages;
 size_t memory_pages(void) { return total_pages; }
 static Spinlock pmm;
@@ -50,6 +54,21 @@ void memory_init(void) {
         for (u64 n = ROUND(map[i].start, PAGE) / PAGE; n < end; ++n)
             if (n >= USER_MIN / PAGE && !is_free(n)) mark(n, true);
     }
+    /* The supervisor's identity mapping is only 2 MiB. Keep page reference
+     * counts in the direct map, sized to the highest usable E820 page. */
+    size_t top=MAX_PAGES;
+    while (top && !is_free(top-1)) top--;
+    size_t count=ROUND(top,PAGE)/PAGE;
+    for (size_t n=USER_MIN/PAGE,run=0;n<top;n++) {
+        run=is_free(n)?run+1:0;
+        if (run!=count) continue;
+        size_t first=n+1-count;
+        references=phys(first*PAGE);
+        memset(references,0,top);
+        for (size_t i=first;i<=n;i++) mark(i,false);
+        break;
+    }
+    CHECK(references);
     logstr("[mm] E820 free pages="); number(pages); putc('\n');
 #endif
     CHECK(pages > 1024);

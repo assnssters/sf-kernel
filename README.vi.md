@@ -8,7 +8,28 @@ Trên PC x86-64, SF khởi động qua BIOS và chạy **ELF64 Linux**, **PE32+ 
 
 [Biên dịch](#biên-dịch-và-chạy-thử) · [Chạy EXE](#chạy-pe-từ-terminal-linux) · [SFOS và APT](#sfos-và-apt) · [WinMNG](docs/winmng.md) · [Mạng](docs/network.md) · [Chính sách](docs/policy.md) · [Kiểm thử](#chạy-lại-bộ-kiểm-thử)
 
+## KDE Plasma trên SFOS
+
+SF Kernel chạy **KDE Plasma 6.6.7** trong máy ảo SFOS. Shell, panel, Kickoff, thanh tác vụ và đồng hồ số được biên dịch từ mã nguồn KDE. KWin quản lý cả cửa sổ X11 và Win32. Ảnh chụp bên dưới có Bash, `xclock` từ gói Ubuntu `x11-apps` và Notes chạy qua Win32.
+
+![KDE Plasma trong SFOS với Bash, xclock và Notes](docs/plasma-apps.png)
+
+Sau khi cài [công cụ biên dịch](#biên-dịch-và-chạy-thử) và tải [ảnh SFOS 1.1](#sfos-và-apt), chạy trong thư mục kernel trên Ubuntu 26.04 x86-64.
+
+```sh
+git submodule update --init --depth 1 -- user/sf-desktop
+xargs sudo apt-get install -y --no-install-recommends < user/sf-desktop/plasma/ubuntu-26.04.txt
+make -j4 plasma-image SFOS_FS=/path/to/sfos-v1.1.0-amd64.ext4.gz
+make plasma-gui
+```
+
+Gõ `xstart` tại `sfos#`. Lần đầu mở trên QEMU TCG có thể mất vài phút. Bấm Kickoff rồi gõ `calc` để mở Calculator hoặc bấm biểu tượng Terminal và Notes trên panel. **Alt+Esc** trở về Bash. Phiên Plasma dùng X11, Breeze và Noto ở 1280×800, 96 DPI. Máy ảo dùng 2304 MiB RAM và lưu dữ liệu vào bản sao riêng `state/plasma/rootfs.ext4`. Xem [hướng dẫn biên dịch và sử dụng Plasma](https://github.com/assnssters/sf-desktop/blob/main/docs/plasma.vi.md).
+
+![Kickoff và các ứng dụng yêu thích trên SFOS, chụp qua VNC của QEMU](docs/plasma-kickoff.png)
+
 ## Mở desktop từ Bash
+
+Ảnh Bash và SFOS tiêu chuẩn dùng desktop native `sfscreen`. Để mở phiên này trên ổ Plasma, thoát Plasma rồi gõ `/.sfgui/xstart` ở console. Các phím tắt dưới đây dành cho desktop native.
 
 Sau khi cài các gói [bên dưới](#biên-dịch-và-chạy-thử), chạy `make -j8 shell-gui`. Tại dấu nhắc `sf#` trong cửa sổ QEMU, gõ `xstart`. [SF Desktop](https://github.com/assnssters/sf-desktop) mở Clock qua X11, Memory qua Wayland và Notes qua Win32. Có thể mở riêng trình duyệt tệp bằng `xstart files` hoặc chỉ mở thanh tác vụ bằng `xstart --empty`.
 
@@ -138,7 +159,7 @@ lscpu -ye
 ps aux
 ```
 
-Trước khi cài gói, `ip`, `ifconfig` và một số lệnh khác có bản BusyBox trong `/.sfbin`. Thư mục này nằm cuối `PATH` để ưu tiên công cụ của Ubuntu. [procfs](kernel/proc.c) cung cấp dữ liệu về tiến trình, luồng, descriptor và bộ nhớ. [sysfs](kernel/sysfs.c) cung cấp thông tin CPU, đĩa, PCI, mạng và framebuffer. Bài thử `x11-apps` kiểm tra việc cài gói. Khả năng chạy ứng dụng phụ thuộc vào [các chức năng X11 đã có](docs/desktop.md#implementation-and-limits).
+Trước khi cài gói, `ip`, `ifconfig` và một số lệnh khác có bản BusyBox trong `/.sfbin`. Thư mục này nằm cuối `PATH` để ưu tiên công cụ của Ubuntu. [procfs](kernel/proc.c) cung cấp dữ liệu về tiến trình, luồng, descriptor và bộ nhớ. [sysfs](kernel/sysfs.c) cung cấp thông tin CPU, đĩa, PCI, mạng và framebuffer. Trên [ổ Plasma](#kde-plasma-trên-sfos), gõ `xclock &` trong Terminal để mở đồng hồ của gói `x11-apps`. Desktop native hỗ trợ [một phần giao thức X11](docs/desktop.md#implementation-and-limits).
 
 Trong [lần thử thêm](https://github.com/assnssters/sfos/blob/v1.1.0/docs/apt-tools.log), `apt install -y curl wget nano` cài 17 gói. Sau khi khởi động lại, `curl` và GNU `wget` tải qua HTTP cùng tệp `InRelease` với SHA256 trùng khớp. Đã kiểm tra `nano --version`. Các cảnh báo về trang `man` xuất hiện do Ubuntu Base lược bỏ tài liệu này.
 
@@ -184,6 +205,7 @@ hello.exe
 | `make test-winmng WINMNG=./winmng.exe` | Kiểm tra đăng nhập, tài nguyên, danh sách tiến trình, đăng xuất, khởi động lại dịch vụ và lưu cấu hình qua hai lần khởi động SFOS trên volume tạm |
 | `make shell-screenshot` | Gõ lệnh bằng PS/2 qua QMP, lưu `build/bash.png` và `build/shell-capture.log` |
 | `make test-screen` / `make test-screen-sfos` | Chạy và chụp desktop qua QMP trên ảnh Bash hoặc bản sao SFOS |
+| `make test-plasma PLASMA_DIR=build/plasma-test SFOS_FS=/path/to/sfos.ext4.gz` | Thử riêng KDE với chuột và bàn phím PS/2, tìm trong Kickoff, nhập liệu Win32, đổi kích thước Terminal và mở lại phiên |
 | `make sfrun` | Biên dịch trình chạy native tĩnh với musl |
 | `make -s -j8 test` | Chạy bộ thử gốc và các kiểm tra mở rộng, lưu log trong `build/` |
 | `make screenshot` | Tạo `build/window.png` và `build/capture.log` |
@@ -466,7 +488,7 @@ Cả x86-64 và ARM64 hỗ trợ tối đa 16 cặp PTY qua `/dev/ptmx` và `/de
 
 ## Giới hạn hiện tại
 
-- Đã kiểm chứng trên QEMU PC x86-64 với BIOS, IDE, virtio PCI kiểu legacy, console 640×480 và desktop đến 1920×1080, cùng QEMU `virt` ARM64 với console serial. Desktop mặc định là 1024×768 và hỗ trợ tỷ lệ 100–200% theo bước 25 điểm phần trăm, với vùng làm việc tối thiểu 800×540. Cả hai kiến trúc dùng một CPU. Kernel có 64 vị trí cho tiến trình và luồng, 32 descriptor hoặc handle mỗi bảng, stack người dùng 512 KiB và bộ nhớ đệm 2.048 nút VFS. Đường dẫn tối đa 191 byte. ELF và PE nhận tối đa 64 đối số cùng 64 biến môi trường, mỗi chuỗi tối đa 511 byte chưa tính NUL.
+- Đã kiểm chứng trên QEMU PC x86-64 với BIOS, IDE, virtio PCI kiểu legacy, console 640×480 và desktop đến 1920×1080, cùng QEMU `virt` ARM64 với console serial. Desktop native mặc định là 1024×768 và hỗ trợ tỷ lệ 100–200% theo bước 25 điểm phần trăm, với vùng làm việc tối thiểu 800×540. Cả hai kiến trúc dùng một CPU. Kernel có 64 vị trí cho tiến trình và luồng, 64 descriptor hoặc handle mỗi bảng, stack người dùng 512 KiB và bộ nhớ đệm 2.048 nút VFS. Trên x86-64, bộ cấp phát trang quản lý tối đa 3 GiB RAM. Đường dẫn tối đa 191 byte. ELF và PE nhận tối đa 64 đối số cùng 64 biến môi trường, mỗi chuỗi tối đa 511 byte chưa tính NUL.
 - Các syscall Linux, dịch vụ NT và hàm xuất từ DLL mới bao phủ một phần API. Tệp ELF cần đủ thư viện trong rootfs. Ứng dụng PE cần các DLL và hàm import tương thích. Giao diện Win32 và driver phần mềm yêu cầu AMD64. Chưa hỗ trợ SEH đầy đủ hoặc số syscall trực tiếp của từng bản Windows. Tối đa 32 module PE.
 - SFOS dùng `main` của `noble`, `noble-updates` và `noble-security`. Trong hệ thống một người dùng này, APT tải bằng quyền root, xác minh chữ ký kho và mã băm gói. APT tắt PTY và mặc định bỏ qua `Recommends`. Chưa kiểm chứng nâng cấp toàn hệ thống, `systemd` hoặc các gói đòi hỏi dịch vụ chạy nền. Ma trận sáu rootfs vẫn chỉ truy vấn phiên bản trình quản lý gói.
 - SF hỗ trợ khóa `fcntl` toàn tệp và `mmap` riêng tư tối đa 128 MiB mỗi lần. Linux chia sẻ trang `memfd` qua `MAP_SHARED` và truyền descriptor qua `SCM_RIGHTS` trên socket Unix stream và datagram. `sync_file_range` đồng bộ cả volume. Mạng dùng IPv4. UDP nhận tùy chọn `IP_RECVERR` nhưng chưa xếp hàng lỗi ICMP.

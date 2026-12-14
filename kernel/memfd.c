@@ -12,7 +12,7 @@ int memfd_create(u64 name,unsigned flags) {
     o->private=kmalloc(sizeof(Memfd));
     if (!o->private) { close_fd(fd); return -E_NOMEM; }
     o->flags=2;
-    if (flags&1) current->files->cloexec|=1u<<fd;
+    if (flags&1) current->files->cloexec|=1ull<<fd;
     return fd;
 }
 int memfd_resize(Object *o,size_t size) {

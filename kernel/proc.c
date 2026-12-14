@@ -167,7 +167,7 @@ int proc_read(const Node *node,char *out,size_t size) {
     if (starts(name,"fdinfo/")) {
         int fd=descriptor(t,name); if (fd<0) return -E_NOENT;
         Object *o=t->files->slot[fd];
-        return kformat(out,size,"pos:\t%lu\nflags:\t0%o\n",o->pos,o->flags|((t->files->cloexec>>fd&1)<<19));
+        return kformat(out,size,"pos:\t%lu\nflags:\t0%o\n",o->pos,o->flags|((unsigned)(t->files->cloexec>>fd&1)<<19));
     }
     if (equal(name,"io")) return kformat(out,size,"rchar: %lu\nwchar: %lu\nsyscr: %lu\nsyscw: %lu\n",
         vm->io.read_bytes,vm->io.write_bytes,vm->io.reads,vm->io.writes);

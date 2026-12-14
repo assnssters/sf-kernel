@@ -158,6 +158,20 @@ static int package_files(void) {
     int result;
     CHECK(waitpid(pid,&result,0)==pid && result==0);
     lock.l_type=F_UNLCK;
+    lock.l_start=120; lock.l_len=8;
+    CHECK(!fcntl(fd,F_SETLK,&lock));
+    pid=fork(); CHECK(pid>=0);
+    if (!pid) {
+        lock.l_type=F_WRLCK;
+        if (fcntl(fd,F_SETLK,&lock)) _exit(1);
+        lock.l_start=119;
+        if (fcntl(fd,F_GETLK,&lock) || lock.l_type!=F_WRLCK || lock.l_start || lock.l_len!=120) _exit(2);
+        lock.l_start=127; lock.l_len=2;
+        if (fcntl(fd,F_GETLK,&lock) || lock.l_type!=F_WRLCK || lock.l_start!=128 || lock.l_len) _exit(3);
+        _exit(0);
+    }
+    CHECK(waitpid(pid,&result,0)==pid && !result);
+    lock.l_start=lock.l_len=0;
     CHECK(!fcntl(fd,F_SETLK,&lock) && !close(fd) && !unlink("status"));
     int pipefd[2]; struct stat st;
     CHECK(!pipe(pipefd) && fstat(pipefd[0],&st)==0 && S_ISFIFO(st.st_mode));

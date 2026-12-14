@@ -166,7 +166,7 @@ enum { E_PERM=1, E_NOENT=2, E_SRCH=3, E_INTR=4, E_IO=5, E_NXIO=6, E_2BIG=7, E_NO
        E_SPIPE=29, E_ROFS=30, E_NOLCK=37, E_NOSYS=38, E_NOTEMPTY=39, E_OPNOTSUPP=95, E_TIMEDOUT=110 };
 
 #define PATH_MAX 192
-#define MAX_FD 32
+#define MAX_FD 64
 #define MAX_TASK 64
 enum Permission { DISK_WRITE, NETWORK, RAW_SOCKET, WRITE_EXEC, MOUNT_FS, REGISTRY_WRITE, SERVICE_CONTROL,
                   SCREEN_CAPTURE, PERMISSION_COUNT };
@@ -250,7 +250,7 @@ typedef struct {
 typedef struct { unsigned ends, head, used; u8 data[8192]; } Pipe;
 enum ObjectKind { FILE_OBJ, THREAD_OBJ, KEY_OBJ, MUTEX_OBJ, WINDOW_OBJ, PIPE_OBJ, SOCK_OBJ, EPOLL_OBJ,
                   EVENT_OBJ, SEMAPHORE_OBJ, SECTION_OBJ, PORT_OBJ, PROCESS_OBJ, AFD_OBJ, MEMFD_OBJ, COUNTER_OBJ,
-                  SCM_OBJ, SERVICE_OBJ, SNAPSHOT_OBJ, TOKEN_OBJ };
+                  SCM_OBJ, SERVICE_OBJ, SNAPSHOT_OBJ, TOKEN_OBJ, TIMER_OBJ };
 typedef struct { size_t size; u64 *pages; } Memfd;
 typedef struct Object {
     enum ObjectKind type;
@@ -263,16 +263,18 @@ typedef struct Object {
     u8 share_access,share_allowed;
     char *nt_name;
     struct Object *lock_next,*completion;
+    struct Watch *watches;
     union {
         struct { Node *node; u64 dir_offset; struct Object *next_file; };
         struct { int id, parent; u32 session; u64 times[4]; };
+        struct { int clock; u64 deadline,interval; } timer;
         Mutex mutex; Window *window; Pipe *pipe; void *private; struct SharedSection *section;
     };
 } Object;
 typedef struct {
     Object *slot[MAX_FD];
     unsigned refs;
-    u32 cloexec;
+    u64 cloexec;
     u8 handle_flags[MAX_FD];
     u8 console[MAX_FD]; /* Win32 input and output may share a single PTY description. */
     u32 access[MAX_FD];
@@ -347,6 +349,9 @@ i64 socket_io(Object *,u64,size_t,bool,int,u64,u64);
 i64 socket_vector(Object *,u64,unsigned,bool);
 i64 socket_call(Syscall *);
 i64 poll_call(Syscall *);
+void poll_release(Object *);
+void poll_consumed(int);
+u64 timer_expirations(Object *);
 void set_dns(const char *);
 int vfs_mount(const char *,const char *);
 int vfs_unmount(const char *);
@@ -438,7 +443,7 @@ void process_times(Vm *,u64 *,bool);
 void account_io(bool,i64);
 int task_clone(u64, u64, u64, u64, u64);
 int nt_thread(u64, u64, u64);
-void nt_abort(int,unsigned);
+void process_abort(int,unsigned);
 void task_wake(Task *,i64);
 void task_exit(int, bool);
 void task_fault(unsigned);

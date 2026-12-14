@@ -285,7 +285,7 @@ static int store(Socket *s,int flags) {
     if (fd<0) { socket_free(s); return fd; }
     Object *o=object(fd,SOCK_OBJ); o->private=s; o->flags=(flags&2048)|2;
     o->pos=++serial;
-    if (flags&0x80000) current->files->cloexec|=1u<<fd;
+    if (flags&0x80000) current->files->cloexec|=1ull<<fd;
     return fd;
 }
 static int create_socket(int type,int flags,unsigned protocol) {
@@ -432,6 +432,7 @@ static int send_rights(SfSocketMessage *msg,Rights **out) {
         /* Do not allow cycles of queued socket references. */
         Object *o=object(cm.fd[i],MEMFD_OBJ);
         if (!o) o=object(cm.fd[i],COUNTER_OBJ);
+        if (!o) o=object(cm.fd[i],TIMER_OBJ);
         if (!o) o=object(cm.fd[i],FILE_OBJ);
         if (!o) o=object(cm.fd[i],PIPE_OBJ);
         if (!o) { discard_rights(r); return -E_BADF; }
@@ -444,7 +445,7 @@ static void receive_rights(SfSocketMessage *msg,Rights *r,bool cloexec) {
     unsigned n=0;
     if (r) for (;n<r->count && msg->control && cm.length+4<=msg->clen;n++) {
         int fd=share_object(r->files[n]); if (fd<0) break;
-        if (cloexec) current->files->cloexec|=1u<<fd;
+        if (cloexec) current->files->cloexec|=1ull<<fd;
         cm.fd[n]=fd; cm.length+=4;
     }
     msg->flags=r && n<r->count?8:0;

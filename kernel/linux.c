@@ -353,10 +353,80 @@ static int timeout(u64 src, bool absolute, bool realtime, u64 *deadline) {
     if (absolute && realtime) *deadline-=MIN(*deadline,boot_time*HZ);
     return 0;
 }
-static int futex(u64 addr, int op, int val, u64 time) {
+/* Keep deadlines in the clock's own time base. An absolute periodic timer
+ * can start before boot and still has to fire on the original boundaries. */
+static u64 timer_now(Object *o) {
+    return ticks+(o->timer.clock==0?boot_time*HZ:0);
+}
+u64 timer_expirations(Object *o) {
+    u64 now=timer_now(o),due=o->timer.deadline,period=o->timer.interval;
+    if (!due || due>now) return 0;
+    return 1+(period?(now-due)/period:0);
+}
+static struct Timespec timer_time(u64 value) {
+    return (struct Timespec){value/HZ,value%HZ*(1000000000/HZ)};
+}
+static int timer_fd(int nr,int fd,unsigned flags,u64 ptr,u64 old) {
+    if (nr==283) {
+        if ((fd!=0 && fd!=1 && fd!=7) || (flags&~0x80800u)) return -E_INVAL;
+        int next=install(TIMER_OBJ,0);
+        if (next<0) return next;
+        Object *o=object(next,TIMER_OBJ);
+        o->timer.clock=fd;
+        o->flags=2|(flags&2048);
+        if (flags&0x80000) current->files->cloexec|=1ull<<next;
+        return next;
+    }
+    Object *o=object(fd,TIMER_OBJ);
+    if (!o) return (unsigned)fd>=MAX_FD || !current->files->slot[fd]?-E_BADF:-E_INVAL;
+    u64 period=0,due=0;
+    if (nr==286) {
+        if (flags&~3u) return -E_INVAL;
+        int rc=timeout(ptr,true,false,&period);
+        if (!rc) rc=timeout(ptr+sizeof(struct Timespec),true,false,&due);
+        if (rc) return rc;
+        if (due && !(flags&1)) due+=timer_now(o);
+    }
+    if (old || nr==287) {
+        u64 now=timer_now(o),next=o->timer.deadline+timer_expirations(o)*o->timer.interval;
+        struct Timespec value[]={timer_time(o->timer.interval),timer_time(next>now?next-now:0)};
+        if (!copyout(old,value,sizeof(value))) return -E_FAULT;
+    }
+    if (nr==286) {
+        o->timer.interval=period;
+        o->timer.deadline=due;
+        poll_consumed(fd);
+    }
+    return 0;
+}
+/* FUTEX_WAKE_OP updates the second word and tests its previous signed value.
+ * A syscall cannot be preempted on SF's single CPU. */
+static int wake_op(u64 addr,int n,int n2,u64 addr2,u32 encoded) {
+    unsigned op=encoded>>28,cmp=(encoded>>24)&15;
+    int arg=(int)(encoded<<8)>>20,limit=(int)(encoded<<20)>>20;
+    if ((addr2&3) || n<0 || n2<0) return -E_INVAL;
+    if ((op&7)>4 || cmp>5) return -E_NOSYS;
+    if (op&8) arg=1u<<(arg&31);
+    int old;
+    if (!copyin(&old,addr2,4)) return -E_FAULT;
+    u32 value;
+    switch (op&7) {
+    case 0: value=arg; break;
+    case 1: value=(u32)old+arg; break;
+    case 2: value=old|arg; break;
+    case 3: value=old&~arg; break;
+    default: value=old^arg; break;
+    }
+    if (!copyout(addr2,&value,4)) return -E_FAULT;
+    bool matches[]={old==limit,old!=limit,old<limit,old<=limit,old>limit,old>=limit};
+    int count=futex_wake(addr,n);
+    return count+(matches[cmp]?futex_wake(addr2,n2):0);
+}
+static int futex(u64 addr, int op, int val, u64 time,u64 addr2,u32 encoded) {
     if (addr & 3) return -E_INVAL;
     bool realtime=op&256;
     op &= 127;
+    if (op==5) return wake_op(addr,val,time,addr2,encoded);
     if (op == 1 || op == 10) return futex_wake(addr, val);
     if (op != 0 && op != 9) return -E_NOSYS;
     int word;
@@ -376,7 +446,7 @@ static int futex(u64 addr, int op, int val, u64 time) {
 static int duplicate(int src, int dst, int minimum) {
     Files *f = current->files;
     if (!object(src, FILE_OBJ) && !object(src,PIPE_OBJ) && !object(src,SOCK_OBJ) && !object(src,EPOLL_OBJ) &&
-        !object(src,MEMFD_OBJ) && !object(src,COUNTER_OBJ)) return -E_BADF;
+        !object(src,MEMFD_OBJ) && !object(src,COUNTER_OBJ) && !object(src,TIMER_OBJ)) return -E_BADF;
     if (dst == -1) {
         if (minimum < 0) return -E_INVAL;
         for (dst = minimum; dst < MAX_FD && f->slot[dst]; ++dst) {}
@@ -396,6 +466,8 @@ static i64 dispatch(Syscall *f) {
     case 7: case 23: case 232: case 233: case 270: case 271: case 281: case 291: case 213: return poll_call(f);
     case 41 ... 55: case 288: return socket_call(f);
     case 319: return memfd_create(a,b);
+    case 283: case 286: return timer_fd(f->rax,a,b,c,d);
+    case 287: return timer_fd(f->rax,a,0,0,b);
     case 284: case 290: {
         if (f->rax==284) b=0;
         if (b&~0x80801ull) return -E_INVAL;
@@ -403,7 +475,7 @@ static i64 dispatch(Syscall *f) {
         if (fd<0) return fd;
         Object *o=object(fd,COUNTER_OBJ);
         o->pos=(u32)a; o->flags=2|(b&2048);
-        if (b&0x80000) current->files->cloexec|=1u<<fd;
+        if (b&0x80000) current->files->cloexec|=1ull<<fd;
         return fd;
     }
     case 0: return file_read(a,b,c,NULL);
@@ -451,13 +523,16 @@ static i64 dispatch(Syscall *f) {
     case 25: return remap(a,b,c,d,e);
     case 26:
         if (a%PAGE || a>=USER_TOP || b>USER_TOP-a || (c&~7u) || (c&5)==5) return -E_INVAL;
+        /* MS_ASYNC need not wait for writeback. read_regular() and other
+         * views see the resident pages until a sync, unmap or exit. */
+        if (c==1) return 0;
         return linux_sync_views(current,a,a+ROUND(b,PAGE),false);
     case 32: return duplicate(a,-1,0);
     case 33: return duplicate(a,b,0);
     case 292: {
         if (a==b || b>=MAX_FD || (c&~0x80000ull)) return -E_INVAL;
         int fd=duplicate(a,b,0);
-        if (fd>=0 && c) current->files->cloexec|=1u<<fd;
+        if (fd>=0 && c) current->files->cloexec|=1ull<<fd;
         return fd;
     }
     case 35: case 230: {
@@ -517,12 +592,13 @@ static i64 dispatch(Syscall *f) {
         if (!o) o=object(a,SOCK_OBJ);
         if (!o) o=object(a,MEMFD_OBJ);
         if (!o) o=object(a,COUNTER_OBJ);
+        if (!o) o=object(a,TIMER_OBJ);
         if (!o) o=object(a,EPOLL_OBJ);
         if (!o) return -E_BADF;
-        u32 bit = 1u << (unsigned)a;
+        u64 bit = 1ull << (unsigned)a;
         if (b == 0 || b==1030) {
             int fd=duplicate(a,-1,c);
-            if (fd>=0 && b==1030) current->files->cloexec|=1u<<fd;
+            if (fd>=0 && b==1030) current->files->cloexec|=1ull<<fd;
             return fd;
         }
         if (b == 1) return !!(current->files->cloexec & bit);
@@ -753,7 +829,7 @@ static i64 dispatch(Syscall *f) {
     }
     case 318: return random_bytes(a,b);
     case 326: return file_copy(a,b,c,d,e,g);
-    case 202: return futex(a,b,c,d);
+    case 202: return futex(a,b,c,d,e,g);
     case 217: return getdents(a,b,c);
     case 218: current->clear_tid = a; return current->tid;
     case 228: {
@@ -806,8 +882,9 @@ void linux_call(Syscall *f) {
     u64 nr=f->rax;
     f->rax = dispatch(f);
     switch (nr) {
-    case 0: case 17: case 19: case 45: case 47: account_io(false,f->rax); break;
-    case 1: case 18: case 20: case 44: case 46: account_io(true,f->rax); break;
+    case 0: case 17: case 19: case 45: case 47: account_io(false,f->rax); poll_consumed(f->rdi); break;
+    case 1: case 18: case 20: case 44: case 46: account_io(true,f->rax); poll_consumed(f->rdi); break;
+    case 43: case 288: poll_consumed(f->rdi); break;
     }
     if (current->state!=IO_WAIT) current->io_deadline=0;
     if (strace_enabled && (i64)f->rax==-E_NOSYS) {

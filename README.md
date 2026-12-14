@@ -4,7 +4,9 @@
 
 SF boots in QEMU and runs Linux and Windows programs from the same Bash prompt. On x86-64, the kernel selects the ABI from the executable header. Linux ELF64, Windows PE32+ (AMD64) and PE32 (i386) processes run in Ring 3 and share a scheduler, files, pipes and an IPv4 stack. The [ARM64 port](docs/arm64.md) runs Linux AArch64 programs on QEMU `virt`.
 
-![SFOS in QEMU with an X11 clock, a Wayland memory monitor and a Win32 Notes window](docs/desktop.png)
+The [KDE Plasma image](#kde-plasma-on-sfos) builds the Plasma 6.6.7 shell, panel and applets from KDE sources. This SFOS guest is running Bash, Ubuntu's `xclock` and Win32 Notes under KWin.
+
+![SFOS in QEMU running KDE Plasma, an X11 terminal, xclock and Win32 Notes](docs/plasma-apps.png)
 
 ## Build and boot
 
@@ -25,9 +27,23 @@ make -j8 all build/shell.img build/sfos/boot.img
 
 `./run.sh test` boots the kernel and checks [40 serial markers](docs/serial.log) and the exit status. `./run.sh gui` opens the small offline Bash image. For a serial terminal, use `./run.sh` or `make shell`. At the `sf#` prompt, try `uname -a`, `hello.exe | cat` and, in the QEMU window, `xstart`.
 
+### KDE Plasma on SFOS
+
+Use the [SFOS 1.1 filesystem](#sfos-and-winmng) and the Ubuntu 26.04 host packages below. Run the commands from this checkout.
+
+```sh
+xargs sudo apt-get install -y --no-install-recommends < user/sf-desktop/plasma/ubuntu-26.04.txt
+make -j4 plasma-image SFOS_FS=/path/to/sfos-v1.1.0-amd64.ext4.gz
+make plasma-gui
+```
+
+At `sfos#`, type `xstart`. The first launch can take several minutes in QEMU TCG. Click Kickoff and type `calc`, or open Terminal and Notes from the panel. **Alt+Esc** returns to Bash. The Plasma image uses X11, Breeze and Noto at 1280×800 and 96 DPI. KWin manages the Linux and Windows application windows. [Build details and controls](docs/desktop.md#kde-plasma-on-sfos) cover the separate volume and software rendering.
+
+![KDE Kickoff and the SFOS favorites, captured through QEMU VNC](docs/plasma-kickoff.png)
+
 ### Desktop and terminals
 
-`xstart` launches [SF Desktop](https://github.com/assnssters/sf-desktop) with Clock (X11), Memory (Wayland) and Notes (Win32). Use `xstart --empty` for the panel and desktop shortcuts. Press **Alt+Space** to search or select the Windows category. Open **Settings** to adjust resolution, scale, effects and wallpaper. Try `xstart --resolution 1280x800 --scale 125`. The [desktop guide](docs/desktop.md) covers applications, workspaces and keyboard controls. Click **Save** in Notes to write `~/Documents/Notes.txt` on SFOS or `/tmp/Notes.txt` on the offline Bash image.
+On the offline Bash and standard SFOS images, `xstart` launches the native [SF Desktop](https://github.com/assnssters/sf-desktop) with Clock (X11), Memory (Wayland) and Notes (Win32). On a Plasma volume, use `/.sfgui/xstart` at the text console for this session. Use `xstart --empty` for the panel and desktop shortcuts. Press **Alt+Space** to search or select the Windows category. Open **Settings** to adjust resolution, scale, effects and wallpaper. Try `xstart --resolution 1280x800 --scale 125`. The [desktop guide](docs/desktop.md) covers applications, workspaces and keyboard controls. Click **Save** in Notes to write `~/Documents/Notes.txt` on SFOS or `/tmp/Notes.txt` on the offline Bash image.
 
 Use `xstart terminal` to open a graphical Bash session. Press **Ctrl+Alt+T** to start another one. Each window has its own working directory, command history and foreground job. Run `tty` to see the device name, or `stty size` to check the grid after maximizing. `exit` closes that shell.
 
@@ -78,7 +94,7 @@ ps aux
 
 SFOS puts `/.sfbin` at the end of `PATH` so BusyBox commands such as `ip` and `ifconfig` work before installation and distribution packages take priority afterward. The kernel exposes live process, thread, descriptor and memory information in [procfs](kernel/proc.c), block devices, CPU, PCI, framebuffer and network information in [sysfs](kernel/sysfs.c), and device nodes in `/dev`. Hardware reports describe the QEMU guest. The `NETLINK_ROUTE` interface supports read-only link, address and IPv4 route queries.
 
-`make test-apt SFOS_FS=/path/to/sfos.ext4.gz` uses a disposable volume. The [two-boot test log](docs/apt.log) shows Ubuntu repository verification, package installation, `man-db` ownership, `dpkg --audit`, hardware tools and package reinstallation after reboot. The test runs `e2fsck -fn` after each shutdown. Installing `x11-apps` tests packaging. Application compatibility depends on the [X11 subset](docs/desktop.md#implementation-and-limits).
+`make test-apt SFOS_FS=/path/to/sfos.ext4.gz` uses a disposable volume. The [two-boot test log](docs/apt.log) shows Ubuntu repository verification, package installation, `man-db` ownership, `dpkg --audit`, hardware tools and package reinstallation after reboot. The test runs `e2fsck -fn` after each shutdown. On the [Plasma image](#kde-plasma-on-sfos), run `xclock &` in Terminal to try `x11-apps`. The native desktop implements a [smaller X11 subset](docs/desktop.md#implementation-and-limits).
 
 To run a local copy of [WinMNG](docs/winmng.md), start SFOS with a TCP port forwarded to host loopback. Omit `WIN_APPS` if the program already exists on the guest volume.
 
@@ -257,6 +273,7 @@ Run `./test-qemu.sh` for all three suites, or choose one. [GitHub Actions](.gith
 | `./test-qemu.sh arm64` | Static and dynamic AArch64 programs and the persisted ext4 file |
 | `./test-qemu.sh sfos` | Desktop on SFOS, Windows ABI, upstream executables, reboot and host launcher |
 | `WINMNG=./winmng.exe ./test-qemu.sh sfos` | Also run your local WinMNG build on a temporary volume |
+| `make test-plasma PLASMA_DIR=build/plasma-test SFOS_FS=/path/to/sfos.ext4.gz` | Separate KDE test with VGA, PS/2, Kickoff search, Win32 input, Terminal resize and a second session |
 
 `JOBS` sets build parallelism. The suites run one guest at a time locally. Logs are in `build/qemu-*.log` and captures in `build/*.png`. The SFOS suite uses `SFOS_FS` or `../sfos/build/sfos.ext4` if available. Otherwise it downloads and checks the SHA-256 of SFOS 1.1. Downloads are cached under `SF_CACHE` or `~/.cache/sf-kernel`. `make test` adds the distribution matrix and native backends. Provide `DOCKER_EXPORT=/path/to/alpine.tar` for the Docker export check.
 
@@ -264,6 +281,6 @@ Run `./test-qemu.sh` for all three suites, or choose one. [GitHub Actions](.gith
 
 The [BIOS boot sector](arch/x86_64/boot.S) loads a freestanding C and assembly kernel. The [VFS](kernel/vfs.c) reads an ext2 boot archive and mounts optional persistent storage through lwext4. The [ELF loader](kernel/exec.c) handles static binaries, PIE and `PT_INTERP`. The [PE loader](kernel/pe.c) maps sections, relocates images, resolves imports and sets up the PEB, TEB and TLS. SF DLLs call the [NT subsystem](kernel/nt.c).
 
-Both QEMU targets use one CPU. The kernel has 64 task slots, 32 descriptors per table, a 512 KiB user stack and 191-byte paths. The Linux and Windows APIs are partial. Windows executables, the graphical desktop and the in-process software driver are x86-64 guest features. Complete SEH, Windows hardware drivers, full X11 and Wayland toolkit compatibility and physical boards remain unsupported. Registry and tmpfs contents are volatile. The ext4 implementation runs without journaling.
+Both QEMU targets use one CPU. The kernel has 64 task slots, 64 descriptors per table, a 512 KiB user stack and 191-byte paths. The x86-64 page allocator tracks up to 3 GiB of RAM. The Linux and Windows APIs are partial. Windows executables, the graphical desktop and the in-process software driver are x86-64 guest features. Complete SEH, Windows hardware drivers, full X11 and Wayland toolkit compatibility and physical boards remain unsupported. Registry and tmpfs contents are volatile. The ext4 implementation runs without journaling.
 
 The tree includes [lwIP](third_party/lwip/), [lwext4](third_party/lwext4/LICENSE), [musl math](third_party/musl-math/COPYRIGHT), [nanoprintf](third_party/nanoprintf.h), [Wine 11.0 argument parsing](third_party/wine/) and a [WinUI title bar reference](third_party/winui/). Desktop images include distribution notices in `/.sfgui/NOTICES`.

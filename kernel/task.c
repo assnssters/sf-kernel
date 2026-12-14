@@ -373,6 +373,15 @@ static int reap(Task *parent, Task *child, u64 out) {
     child->state = UNUSED;
     return child->tid;
 }
+static void notify_parent(Task *child) {
+    for (int i=0;i<MAX_TASK;i++) {
+        Task *p=tasks+i;
+        if (p->state==WAIT_CHILD && child_of(p,child,(int)p->wait_key)) {
+            task_wake(p,reap(p,child,p->wait_out));
+            break;
+        }
+    }
+}
 int wait_child(int pid, u64 out, unsigned options) {
     bool found = false;
     for (int i = 0; i < MAX_TASK; ++i) {
@@ -450,10 +459,14 @@ static void finish_code(Task *t, int status,u32 code) {
             }
         }
         if (p->state == WAIT_THREAD && (int)p->wait_key == t->tid) task_wake(p, 0);
-        if (p->state == WAIT_CHILD && exited && child_of(p, exited, (int)p->wait_key))
-            task_wake(p, reap(p, exited, p->wait_out));
-        if (last && p->ppid == t->pid) p->ppid = 1;
+        if (last && p->state!=UNUSED && p->ppid==t->pid) {
+            p->ppid=1;
+            /* A launcher can exit with children already waiting to be reaped.
+             * There will be no further exit to wake init for those children. */
+            if (p->state==ZOMBIE && !process_find(p->pid)) notify_parent(p);
+        }
     }
+    if (exited) notify_parent(exited);
     vm_release(t->vm); t->vm = NULL;
     if (t->tid != t->pid || t->nt_child) t->state = UNUSED;
     if (last && t->pid == 1) {
@@ -465,10 +478,9 @@ static void finish_code(Task *t, int status,u32 code) {
     }
 }
 static void finish(Task *t,int status) { finish_code(t,status,status); }
-#ifndef __aarch64__
-/* A fatal Windows exception or failed service startup ends the whole image.
- * Release the main thread last so process waiters observe completed teardown. */
-void nt_abort(int pid,unsigned sig) {
+/* Fatal signals terminate the entire thread group. Release the leader last
+ * so that waitpid observes completed teardown even with sleeping workers. */
+void process_abort(int pid,unsigned sig) {
     for (int i=0;i<MAX_TASK;i++) {
         Task *t=&tasks[i];
         if (t->pid==pid && t->tid!=pid && t->state!=UNUSED && t->state!=ZOMBIE) finish(t,sig);
@@ -476,7 +488,6 @@ void nt_abort(int pid,unsigned sig) {
     Task *leader=task_find(pid);
     if (leader && leader->state!=ZOMBIE) finish(leader,sig);
 }
-#endif
 void task_exit(int code, bool group) {
     /* NT handles keep the full DWORD. waitpid sees the POSIX low byte. */
     if (group) for (int i = 0; i < MAX_TASK; ++i) {
@@ -509,11 +520,8 @@ int send_signal(int tid, unsigned sig) {
     return 0;
 }
 void task_fault(unsigned sig) {
-#ifndef __aarch64__
-    if (current->abi==WINDOWS) { nt_abort(current->pid,sig); return; }
-#endif
-    if (current->actions[sig-1].handler <= 1 ||
-        (current->sigmask & (1ull << (sig-1)))) finish(current, sig);
+    if (current->abi==WINDOWS || current->actions[sig-1].handler <= 1 ||
+        (current->sigmask & (1ull << (sig-1)))) process_abort(current->pid,sig);
     else send_signal(current->tid, sig);
 }
 #ifndef __aarch64__
@@ -547,11 +555,11 @@ static void deliver(void) {
         nt_interrupt_console();
         if (nt_thread(current->vm->console_handler,0,current->vm->thread_start)>0) return;
     }
-    if (current->abi==WINDOWS) { nt_abort(current->pid,idx+1); return; }
+    if (current->abi==WINDOWS) { process_abort(current->pid,idx+1); return; }
 #endif
     Action a = current->actions[idx];
     if (a.handler == 1 || (!a.handler && (idx==16 || idx==27))) return;
-    if (!a.handler || idx == 8) { finish(current, idx+1); return; }
+    if (!a.handler || idx == 8) { process_abort(current->pid,idx+1); return; }
 #ifdef __aarch64__
     arm_deliver(idx,&a);
 }
@@ -583,7 +591,7 @@ static void deliver(void) {
         }
     }
     if (!vm_check(current->vm, a.handler, 1, REQUIRE_EXEC) || !copyout(sp, &sf, sizeof(sf))) {
-        finish(current, 11); return;
+        process_abort(current->pid,11); return;
     }
     current->sigmask |= a.mask;
     if (!(a.flags & 0x40000000)) current->sigmask |= bit;
@@ -646,7 +654,7 @@ Frame *schedule(bool timer) {
             current = t;
             deliver();
             if (t->state != READY) continue;
-            if (t->frame.rip >= USER_TOP || t->frame.rsp >= USER_TOP) { finish(t,11); continue; }
+            if (t->frame.rip >= USER_TOP || t->frame.rsp >= USER_TOP) { process_abort(t->pid,11); continue; }
             if (timer && current != previous) ++preemptions;
             arch_activate(t->vm, t->fs, t->gs);
             return &t->frame;

@@ -25,7 +25,8 @@ static void session(unsigned number,int sfos) {
         setenv("DISPLAY",":0",1);
         setenv("WAYLAND_DISPLAY","wayland-0",1);
         setenv("XDG_RUNTIME_DIR","/tmp",1);
-        puts("Start with xstart | Esc returns to Bash (Alt+Esc in Terminal)");
+        if (!access("/opt/plasma/bin/plasmashell",X_OK)) puts("Start KDE Plasma with xstart | Alt+Esc returns to Bash");
+        else puts("Start with xstart | Esc returns to Bash (Alt+Esc in Terminal)");
     }
     setenv("PS1",sfos?"sfos# ":"sf# ",1);
     if (number!=1) setenv("HISTFILE","/dev/null",1);

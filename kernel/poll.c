@@ -6,11 +6,43 @@ typedef struct { u32 events; u64 data; } Event;
 typedef struct PACKED { u32 events; u64 data; } Event;
 #endif
 typedef struct { int fd; u16 events,revents; } Pollfd;
+enum { ONESHOT=1u<<30, EDGE=1u<<31 };
+typedef struct Watch {
+    Object *target;
+    struct Watch *next;
+    Event event;
+    unsigned delivered;
+    int fd;
+} Watch;
+typedef struct { Watch items[MAX_FD]; unsigned start; } Epoll;
 
-static unsigned ready(int fd) {
-    if ((unsigned)fd>=MAX_FD || !current->files->slot[fd]) return 32;
-    Object *o=current->files->slot[fd];
+/* A watch belongs to an open file description. Closing a duplicate must
+ * neither detach it nor transfer it to the next occupant of that number. */
+static void unlink_watch(Watch *w) {
+    Watch **link=&w->target->watches;
+    while (*link!=w) link=&(*link)->next;
+    *link=w->next;
+    *w=(Watch){0};
+}
+void poll_release(Object *o) {
+    while (o->watches) unlink_watch(o->watches);
+    if (o->type!=EPOLL_OBJ || !o->private) return;
+    Epoll *ep=o->private;
+    for (int i=0;i<MAX_FD;i++) if (ep->items[i].target) unlink_watch(ep->items+i);
+}
+
+static unsigned events(Object *o,unsigned depth) {
+    if (o->type==EPOLL_OBJ) {
+        if (depth>=5) return 0;
+        Epoll *ep=o->private;
+        for (int i=0;i<MAX_FD;i++) {
+            Watch *w=ep->items+i;
+            if (w->target && (events(w->target,depth+1)&w->event.events&~w->delivered)) return 1;
+        }
+        return 0;
+    }
     if (o->type==SOCK_OBJ) return socket_events(o);
+    if (o->type==TIMER_OBJ) return timer_expirations(o)?1:0;
     if (o->type==COUNTER_OBJ) return (o->pos?1:0)|(o->pos<UINT64_MAX-1?4:0);
     if (o->type==PIPE_OBJ) {
         Pipe *p=o->pipe;
@@ -19,6 +51,45 @@ static unsigned ready(int fd) {
     }
     if (o->type==FILE_OBJ && is_tty(o->node)) return tty_events(o);
     return 5;
+}
+static unsigned ready(int fd) {
+    if ((unsigned)fd>=MAX_FD || !current->files->slot[fd]) return 32;
+    return events(current->files->slot[fd],0);
+}
+void poll_consumed(int fd) {
+    if ((unsigned)fd>=MAX_FD) return;
+    Object *o=current->files->slot[fd];
+    if (!o || !o->watches) return;
+    unsigned now=events(o,0);
+    for (Watch *w=o->watches;w;w=w->next) w->delivered&=now;
+}
+static int control(Object *o,int op,int fd,u64 ptr) {
+    if ((unsigned)fd>=MAX_FD || !current->files->slot[fd]) return -E_BADF;
+    Object *target=current->files->slot[fd];
+    if (o==target || op<1 || op>3) return -E_INVAL;
+    if ((target->type==FILE_OBJ && !is_tty(target->node)) || target->type==MEMFD_OBJ) return -E_PERM;
+    Epoll *ep=o->private;
+    Watch *slot=NULL,*found=NULL;
+    for (int i=0;i<MAX_FD;i++) {
+        Watch *w=ep->items+i;
+        if (w->target==target && w->fd==fd) found=w;
+        if (!w->target && !slot) slot=w;
+    }
+    if (op==1 && found) return -E_EXIST;
+    if (op!=1 && !found) return -E_NOENT;
+    if (op==2) { unlink_watch(found); return 0; }
+    Event ev;
+    if (!copyin(&ev,ptr,sizeof(ev))) return -E_FAULT;
+    if (!found) {
+        if (!slot) return -E_NOMEM;
+        found=slot;
+        *found=(Watch){.target=target,.fd=fd,.next=target->watches};
+        target->watches=found;
+    }
+    ev.events|=24;
+    found->event=ev;
+    found->delivered=0;
+    return 0;
 }
 static bool wait_for(i64 ms) {
     if (!ms) return false;
@@ -38,29 +109,32 @@ i64 poll_call(Syscall *f) {
     i64 ms=(int)c;
     if (nr==213 || nr==291) {
         int fd=install(EPOLL_OBJ,0); if (fd<0) return fd;
-        Object *o=object(fd,EPOLL_OBJ); o->private=kmalloc(sizeof(Event)*MAX_FD);
+        Object *o=object(fd,EPOLL_OBJ); o->private=kmalloc(sizeof(Epoll));
         if (!o->private) { close_fd(fd); return -E_NOMEM; }
-        if (nr==291 && (a&0x80000)) current->files->cloexec|=1u<<fd;
+        if (nr==291 && (a&0x80000)) current->files->cloexec|=1ull<<fd;
         return fd;
     }
     if (nr==232 || nr==233 || nr==281) {
         Object *o=object(a,EPOLL_OBJ); if (!o) return -E_BADF;
-        Event *list=o->private;
-        if (nr==233) {
-            if (c>=MAX_FD || !current->files->slot[c]) return -E_BADF;
-            if (c==a || b<1 || b>3) return -E_INVAL;
-            if (b==1 && list[c].events) return -E_EXIST;
-            if (b!=1 && !list[c].events) return -E_NOENT;
-            Event ev={0};
-            if (b!=2 && !copyin(&ev,d,sizeof(ev))) return -E_FAULT;
-            if (b!=2) ev.events|=24;
-            list[c]=ev; return 0;
-        }
+        Epoll *ep=o->private;
+        if (nr==233) return control(o,b,c,d);
         if ((int)c<=0) return -E_INVAL;
         ms=(int)d;
-        for (int i=0;i<MAX_FD && (u64)rc<c;i++) if (list[i].events) {
-            Event ev=list[i]; ev.events&=ready(i);
-            if (ev.events && !copyout(b+rc++*sizeof(ev),&ev,sizeof(ev))) return -E_FAULT;
+        unsigned start=ep->start;
+        for (int i=0;i<MAX_FD && (u64)rc<c;i++) {
+            unsigned index=(start+i)%MAX_FD;
+            Watch *w=ep->items+index;
+            if (!w->target || !w->event.events) continue;
+            Event ev=w->event;
+            ev.events&=events(w->target,0);
+            w->delivered&=ev.events;
+            ev.events&=~w->delivered;
+            if (!ev.events) continue;
+            if (!copyout(b+rc*sizeof(ev),&ev,sizeof(ev))) return -E_FAULT;
+            rc++;
+            ep->start=(index+1)%MAX_FD;
+            if (w->event.events&EDGE) w->delivered|=ev.events;
+            if (w->event.events&ONESHOT) w->event.events=0;
         }
     } else if (nr==23 || nr==270) {
         if (a>MAX_FD) return -E_INVAL;

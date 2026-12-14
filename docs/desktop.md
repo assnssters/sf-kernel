@@ -1,6 +1,6 @@
 # SF desktop
 
-Run `make -j8 shell-gui` or `make -j8 sfos-gui` on an x86-64 Linux host with a graphical session. In the QEMU window, type `xstart` at the Bash prompt. `./run.sh gui` and `SF_GUI=1 ./run.sh sfos` open prebuilt images. Use `make test-screen` on a headless machine.
+Choose [KDE Plasma on SFOS](#kde-plasma-on-sfos) for KDE's X11 desktop or the [native desktop](#native-desktop) for the small Bash image and the Wayland Memory client. Both sessions run inside the x86-64 QEMU guest and can display Win32 windows.
 
 For Debian or Ubuntu, install these desktop dependencies in addition to the kernel build tools.
 
@@ -11,7 +11,38 @@ sudo apt-get install libwayland-dev libwayland-bin wayland-protocols libxcb1-dev
 git submodule update --init --depth 1 -- user/sf-desktop
 ```
 
-Install `qemu-system-gui` for an interactive QEMU window. The automated tests use a virtual display and QMP. The kernel pins [SF Desktop](https://github.com/assnssters/sf-desktop) as a submodule. Building a graphical image initializes it on first use in a Git checkout. To develop against another copy, set `DESKTOP_SRC=/path/to/sf-desktop/native`. Run `make -C user/sf-desktop sources` to browse the five upstream KDE Plasma 6.6.7 projects used for the native port.
+Install `qemu-system-gui` for an interactive QEMU window. The automated tests use a virtual display and QMP. The kernel pins [SF Desktop](https://github.com/assnssters/sf-desktop) as a submodule.
+
+## KDE Plasma on SFOS
+
+Use an Ubuntu 26.04 x86-64 host with the [kernel build tools](../README.md#build-and-boot) and [SFOS 1.1](../README.md#sfos-and-winmng). From the kernel checkout, install the additional KDE dependencies and build the guest.
+
+```sh
+xargs sudo apt-get install -y --no-install-recommends < user/sf-desktop/plasma/ubuntu-26.04.txt
+make -j4 plasma-image SFOS_FS=/path/to/sfos-v1.1.0-amd64.ext4.gz
+make plasma-gui
+```
+
+At `sfos#`, run `xstart` and wait for the floating panel. The first launch can take several minutes under QEMU TCG. The guest has 2304 MiB of RAM. The default resolution is 1280×800 at 96 DPI. Use `xstart --resolution 1600x900` to change it for one session.
+
+![Kickoff with the SFOS favorites on KDE Plasma](plasma-kickoff.png)
+
+- Click **Kickoff**, type `calc` and press Enter. Type `6*7` and press Enter to check the result. **Alt+F4** closes the window.
+- Click **Terminal** on the panel and run `stty size` before and after maximizing the window. The default grid changes from 18×80 to 35×138. If you installed `x11-apps` with APT, run `xclock &` to open Ubuntu's X11 clock.
+- Open **Notes**, type a line and press **Ctrl+S**. Click its active task to minimize it and click again to restore it. **Alt+Tab** changes focus. Read the saved file with `cat /root/Documents/Notes.txt`.
+- **Alt+Esc** returns to Bash. Use `exit` on tty1 to flush the volume and power off. Use `/.sfgui/xstart` at the text console to run the native session on the same volume.
+
+`make plasma` fetches the pinned KDE 6.6.7 `plasma-desktop` and `plasma-workspace` sources. The build changes the default favorites and pinned applications in a working copy, then compiles `plasmashell`, the panel, Kickoff, task manager, Show Desktop and digital clock. The [Plasma build guide](https://github.com/assnssters/sf-desktop/blob/main/docs/plasma.md) lists the Ubuntu libraries, KWin X11 and Breeze versions used with this build.
+
+The [image builder](../tools/plasma_image.py) takes a compressed SFOS image or a stopped `.ext4` volume with your packages and files. It expands a copy by 768 MiB and runs `e2fsck` before and after installation. KDE uses a private loader and libraries in `/opt/plasma`. Existing X11 and D-Bus resources on the volume take precedence. Subsequent boots reuse `state/plasma/rootfs.ext4`. To install a rebuilt runtime, choose a fresh `PLASMA_DIR` for both `plasma-image` and `plasma-gui`.
+
+Plasma uses Xvfb, a D-Bus session, Activity Manager and `kwin_x11`. Qt Quick renders in software. `sf-display` copies the shared XWD framebuffer to SF video, forwards input with XTest and presents Win32 surfaces as X11 windows. KWin handles focus, placement and window frames. GPU compositing, Plasma Wayland, desktop portals and the system session manager are unavailable.
+
+For a headless check, run `make test-plasma PLASMA_DIR=build/plasma-test SFOS_FS=/path/to/sfos.ext4.gz` with a fresh home directory. The [test](../tools/plasma_test.py) uses a snapshot, sends PS/2 input, checks VGA pixels, reads back the note and Terminal size, starts another session and shuts down. See `build/plasma.log` and `build/plasma-*.png`.
+
+## Native desktop
+
+Run `make -j8 shell-gui` or `make -j8 sfos-gui` on an x86-64 Linux host with a graphical session. In the QEMU window, type `xstart` at the Bash prompt. `./run.sh gui` and `SF_GUI=1 ./run.sh sfos` open prebuilt images. Use `make test-screen` on a headless machine. To develop against another copy, set `DESKTOP_SRC=/path/to/sf-desktop/native`. The rest of this guide describes the native session.
 
 ![QEMU running SFOS after moving Notes and saving a document](desktop.png)
 
