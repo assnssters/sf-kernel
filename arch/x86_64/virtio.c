@@ -3,11 +3,19 @@
 
 /* Transitional PCI devices, split queue with a physically contiguous ring. */
 u16 virtio_device(unsigned id,u32 features) {
-    u16 port=pci_bar0(0x1af4,id,true);
-    if (!port) return 0;
-    outb(port+18,0); outb(port+18,3);
-    outl(port+4,inl(port)&features);
-    return port;
+    for (unsigned dev=0;dev<32;dev++) {
+        u32 addr=0x80000000|(dev<<11);
+        outl(0xcf8,addr);
+        if (inl(0xcfc)!=((id<<16)|0x1af4)) continue;
+        outl(0xcf8,addr+4); outw(0xcfc,inw(0xcfc)|5);
+        outl(0xcf8,addr+16); u32 bar=inl(0xcfc);
+        if (!(bar&1)) continue;
+        u16 port=bar&~3u;
+        outb(port+18,0); outb(port+18,3);
+        outl(port+4,inl(port)&features);
+        return port;
+    }
+    return 0;
 }
 void ring_init(Ring *r,u16 port,unsigned index) {
     outw(port+14,index);

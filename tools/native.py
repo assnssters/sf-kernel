@@ -1,86 +1,87 @@
-"""Exercise both native backends as a normal user, including image writeback."""
-from http.server import BaseHTTPRequestHandler, HTTPServer
+"""Exercise real unprivileged users, paths, host sockets and image writeback."""
+import http.server
 import os
 from pathlib import Path
-import secrets
+import shutil
 import subprocess
 import threading
-from distros import source, image, guest_copy, native_workspace
+from distros import native_workspace, source
 
 
-class Probe(BaseHTTPRequestHandler):
+class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
-        if self.path!='/probe':
-            self.send_error(404)
-            return
         self.send_response(200)
-        self.send_header('Content-Length',str(len(token)))
         self.end_headers()
-        self.wfile.write(token.encode())
+        self.wfile.write(b'native-network\n')
 
 
-def run(*args,code=0):
-    proc=subprocess.run(['./sfrun','--backend',backend,*args],timeout=30,
-                        stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,**host)
-    if proc.returncode!=code:
-        raise RuntimeError(f'{backend}: {args} returned {proc.returncode}, expected {code}\n{proc.stdout}')
-    return proc.stdout.strip()
+def check(label, condition):
+    if not condition:
+        raise RuntimeError(label)
+    passed.append(label)
+    print('[pass]',label)
 
 
-def passed(text):
-    results.append(f'[pass] {backend} {text}')
-    print(results[-1],flush=True)
+def run(backend, *args, status=0):
+    result=subprocess.run(['./sfrun','--backend',backend,*args],capture_output=True,text=True,timeout=20,**kwargs)
+    log.write(f'{backend} {args!r}, status={result.returncode}\n'+result.stdout+result.stderr)
+    if result.returncode!=status:
+        raise RuntimeError((args,result.returncode,result.stdout,result.stderr))
+    return result.stderr if status else result.stdout
 
 
-results=[]
-token=secrets.token_hex(12)
-with native_workspace() as (work,uid,host),HTTPServer(('127.0.0.1',0),Probe) as server:
-    root=guest_copy(source('busybox'),work,uid)
-    archive=guest_copy(source('alpine'),work,uid)
-    disk=guest_copy(image('alpine'),work,uid)
-    shared=work/'shared'; shared.mkdir()
-    (root/'latest').symlink_to('/etc/os-release')
-    (root/'root/test').write_text('#!/bin/sh\n/bin/cat ../latest | /bin/cat\necho "$PWD $1" > /share/result\n')
-    (root/'root/test').chmod(0o755)
-    foreign=root/'foreign'
-    elf=bytearray((root/'bin/busybox').read_bytes()[:256]); elf[18:20]=(183).to_bytes(2,'little')
-    foreign.write_bytes(elf); foreign.chmod(0o755)
-    if not os.getuid(): os.chown(shared,uid,uid)
+fixture=source('busybox')
+if not fixture:
+    print('SKIP native integration (static BusyBox unavailable)')
+    raise SystemExit
+passed=[]
+with native_workspace() as (work,kwargs), Path('build/native.log').open('w') as log, \
+        http.server.HTTPServer(('127.0.0.1',0),Handler) as server:
+    uid=kwargs.get('user',os.getuid())
+    log.write(f'Host UID {uid}\n')
     threading.Thread(target=server.serve_forever,daemon=True).start()
-    try:
-        for backend in ['ptrace','sigsys']:
-            assert run('-r',root,'--','/bin/id','-u')==str(uid)
-            assert run('-0','-r',root,'--','/bin/sh','-c','id -u && id -g')=='0\n0'
-            passed(f'host UID {uid}, guest -0 UID/GID 0')
-            out=run('-r',root,'-b',f'{shared}:/share','-w','/root','--','/bin/sh','-c',
-                    f'./test {backend} && cd /share && /bin/readlink /proc/self/cwd && exit 19',code=19)
-            result=shared/'result'
-            assert result.read_text()==f'/root {backend}\n' and result.stat().st_uid==uid
-            assert out.endswith('ID=busybox\n/share'),out
-            passed('bind cwd symlink shebang pipe descendants exit status')
-            out=run('-r',root,'--','/bin/sh','-c',
-                    'test -c /dev/null && test -d /sys/kernel && test -d /tmp && test -s /etc/resolv.conf && readlink /proc/self/exe')
-            assert out=='/bin/busybox',out
-            passed('default binds and guest /proc/self/exe')
-            assert 'incompatible with x86_64' in run('-r',root,'--','/foreign',code=126)
-            passed('foreign ELF rejected')
-            url=f'http://127.0.0.1:{server.server_port}/probe'
-            assert run('-r',archive,'--','/bin/sh','-c',f'wget -q -T 5 -O - {url}')==token
-            passed('unprivileged tar root and BusyBox wget via host TCP')
-            assert run('--image',disk,'-w','/root','--','/bin/sh','-c',
-                       f'mkdir {backend} && echo {token} >{backend}/record && ln -s /root/{backend}/record last && cat last')==token
-            assert run('-r',disk,'--','/bin/sh','-c','cat /root/last && rm /root/last')==token
-            passed('lwext4 save, reopen, read and unlink')
-            args=['--image',disk,'-w',f'/root/{backend}','--','/bin/sh','-c']
-            run(*args,'ln -s record current')
-            run(*args,'ln record alias && echo replaced >new && rm current && ln -s new current')
-            assert run(*args,'test record -ef alias && cat current && cat alias')==f'replaced\n{token}'
-            passed('hard link to existing inode and retargeted symlink survive reopen')
-            check=subprocess.run(['e2fsck','-fn',disk],stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True)
-            if check.returncode: raise RuntimeError(check.stdout)
-            passed('e2fsck -fn clean')
-    finally:
-        server.shutdown()
-summary=f'Native verified {len(results)} checkpoints'
-Path('build/native.log').write_text('\n'.join([*results,summary,'']))
-print(summary)
+    root=work/'root'
+    shutil.copytree(fixture,root,symlinks=True)
+    (root/'alias').symlink_to('/etc/os-release')
+    script=root/'bin/show'
+    script.write_text('#!/bin/sh -e\npwd\ncat ../alias\nreadlink /proc/self/exe\nid -u\necho "$1" > /shared/out\n')
+    script.chmod(0o755)
+    subprocess.run(['mke2fs','-q','-F','-t','ext4','-d',root,work/'disk','32M'],check=True)
+    (work/'shared').mkdir()
+    for file in [work/'disk',work/'shared']:
+        if not os.getuid(): os.chown(file,uid,uid)
+    bad=root/'bin/foreign'
+    header=bytearray((root/'bin/busybox').read_bytes()[:64]); header[18:20]=(183).to_bytes(2,'little')
+    bad.write_bytes(header); bad.chmod(0o755)
+    for backend in ('ptrace','trap'):
+        out=run(backend,'-r','root','--','/bin/id','-u')
+        check(f'{backend} real uid {uid}',uid!=0 and out.strip()==str(uid))
+        out=run(backend,'-0','-r','root','-b','shared:/shared','-w','/root','--','/bin/sh','-c',f'/bin/show {backend} | cat')
+        check(f'{backend} child exec, shebang, cwd, symlinks, proc, fake root',
+              out=='/root\nNAME=BusyBox\nID=busybox\n/bin/busybox\n0\n')
+        file=work/'shared/out'
+        check(f'{backend} bind write as host uid',file.read_text().strip()==backend and file.stat().st_uid==uid)
+        out=run(backend,'-r','root','--','/bin/wget','-qO-',f'http://127.0.0.1:{server.server_port}/sf')
+        check(f'{backend} native HTTP',out=='native-network\n')
+        err=run(backend,'-r','root','--','/bin/foreign',status=126)
+        check(f'{backend} foreign ELF diagnostic','machine 183' in err and 'x86-64' in err)
+    server.shutdown()
+    run('ptrace','--image','disk','--','/bin/sh','-ec',
+        'mkdir -m 750 /data; echo persistent > /data/name; busybox ln /data/name /data/other; '
+        'echo discard > /data/old; busybox ln -s /data/name /data/target')
+    out=run('trap','--image','disk','--','/bin/sh','-ec',
+        'cat /data/target; echo changed >> /data/other; busybox mv /data/other /data/new; '
+        'busybox rm /data/old; busybox chmod 640 /data/new')
+    check('ptrace image write and trap reopen',out=='persistent\n')
+    out=run('ptrace','-r','disk','--','/bin/cat','/data/name')
+    check('trap image write and ptrace reopen',out=='persistent\nchanged\n')
+    out=run('trap','--image','disk','--','/bin/sh','-ec',
+        'test ! -e /data/old; test ! -e /data/other; busybox stat -c "%i %h %a" /data/name /data/new /data')
+    a,b,d=out.splitlines()
+    check('image hard link after rename and deletion',a==b and a.split()[1]=='2')
+    check('image file and directory modes',a.endswith(' 640') and d.endswith(' 750'))
+    log.flush()
+    fsck=subprocess.run(['e2fsck','-fn',work/'disk'],stdout=log,stderr=log)
+    check('native ext4 e2fsck',fsck.returncode==0)
+    check('temporary trees cleaned up',not list(work.glob('sfrun-*')))
+    print(f'Native integration verified {len(passed)} checkpoints')

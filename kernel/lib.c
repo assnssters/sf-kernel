@@ -66,37 +66,18 @@ bool strcopy(char *to, size_t size, const char *from) {
     return true;
 }
 
-#ifndef __aarch64__
 #define COM 0x3f8
 void serial_init(void) {
     outb(COM+1, 0); outb(COM+3, 0x80);
     outb(COM, 1); outb(COM+1, 0);
     outb(COM+3, 3); outb(COM+2, 0xc7); outb(COM+4, 11);
 }
-static void serial_byte(u8 c) {
+void putc(char c) {
+    if (c == '\n') putc('\r');
     while (!(inb(COM+5) & 32)) __asm__ volatile("pause");
     outb(COM, c);
 }
-#endif
-void putc(char c) {
-    if (c == '\n') serial_byte('\r');
-    serial_byte(c);
-}
-/* In run.sh exe mode a NUL, stream number and little-endian byte count
- * separate binary stdio from the text-only boot and exit diagnostics. */
-void serial_output(unsigned stream,const char *data,size_t len) {
-    while (len) {
-        unsigned n=MIN(len,65535);
-        serial_byte(0); serial_byte(stream); serial_byte(n); serial_byte(n>>8);
-        for (unsigned i=0;i<n;i++) serial_byte(data[i]);
-        data+=n; len-=n;
-    }
-}
 void logstr(const char *s) { while (*s) putc(*s++); }
-char *digits(char *p,u64 value,unsigned base,unsigned min) {
-    if (value>=base || min>1) p=digits(p,value/base,base,min?min-1:0);
-    *p++="0123456789abcdef"[value%base]; return p;
-}
 void number(u64 n) {
     if (n >= 10) number(n / 10);
     putc('0' + n % 10);
@@ -106,16 +87,14 @@ void hex(u64 n) {
     else logstr("0x");
     putc("0123456789abcdef"[n & 15]);
 }
-#ifndef __aarch64__
 _Noreturn void halt(int status) {
     outb(0xf4, status ? 1 : 0);
     for (;;) __asm__ volatile("cli; hlt");
 }
-#endif
 _Noreturn void panic(const char *why) {
     logstr("PANIC "); logstr(why); putc('\n'); halt(1);
 }
 void lock(Spinlock *l) {
-    while (__atomic_exchange_n(&l->held, 1, __ATOMIC_ACQUIRE)) arch_pause();
+    while (__atomic_exchange_n(&l->held, 1, __ATOMIC_ACQUIRE)) __asm__ volatile("pause");
 }
 void unlock(Spinlock *l) { __atomic_store_n(&l->held, 0, __ATOMIC_RELEASE); }

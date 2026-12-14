@@ -8,25 +8,27 @@ SF kernel x86_64
 [vfs] dev, proc, sys, tmp mounted
 [exec] ELF64 /init pid=1 ring=3 entry=0x401898
 sfsh pid=1
-sfsh$ uname -a
-Linux sf 6.1.0-sf SF kernel x86_64
 sfsh$ help
 cd pwd ls cat echo export env mount umount ps uname exit help true false
+sfsh$ uname -a
+Linux sf 6.1.0-sf SF kernel x86_64
+sfsh$ ls /bin
+check
+client.exe
+dynamic
+glibc
+hello.exe
+native.exe
+plugin.dll
+storage
+window.exe
+incomplete.elf
+incomplete.exe
+sfsh$ echo hello > /tmp/demo
+sfsh$ cat /tmp/demo | cat
+hello
 sfsh$ ps
 1 /init
-4 /init
-sfsh$ ls /
-Windows
-bin
-init
-lib
-lib64
-dev
-proc
-sys
-tmp
-disk
-fat
-mnt
+8 /init
 sfsh$ exit
-[init] status=0 ticks=91 timer switches=7
+[init] status=0 ticks=289 timer switches=9

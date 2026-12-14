@@ -14,7 +14,6 @@
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
-#include "pty.h"
 
 #define CHECK(cond) do { if (!(cond)) { dprintf(2,"FAIL init.c line %d errno %d %s\n",__LINE__,errno,#cond); _exit(1); } } while (0)
 #define SAY(text) write(1,text "\n",sizeof(text))
@@ -41,7 +40,7 @@ static void files(void) {
     CHECK(chain >= 3 && pread(chain,tail,8,512) == 8 && !strcmp(tail,"cluster5"));
     CHECK(close(chain) == 0);
     SAY("[pass] FAT32 fragmented cluster chain");
-    expect("/proc/self/comm","init\n");
+    expect("/proc/self/comm","/init");
     expect("/sys/kernel/arch","x86_64\n");
     int fd = open("/dev/zero",O_RDONLY);
     int word = 99;
@@ -113,12 +112,9 @@ static void lifecycle(void) {
         if (!pid) {
             void *p = mmap(NULL,512*1024,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
             if (p == MAP_FAILED || open("/dev/null",O_WRONLY) < 0) _exit(1);
-            /* Keep one child alive across the 500 ms lwIP timer renewal. */
-            if (!i && usleep(550000)) _exit(1);
             _exit(0);
         }
         child(pid,0);
-        if (!i) CHECK(before == pages_free());
     }
     CHECK(before == pages_free());
     SAY("[pass] 32 fork exit wait cycles reclaim all pages");
@@ -163,69 +159,6 @@ static void tasks(void) {
     child(pid,0);
     SAY("[pass] timer concurrent processes");
 }
-static void pty_receive(int master,void *data,size_t len) {
-    struct pollfd p={master,POLLIN,0};
-    size_t done=0;
-    while (done<len) {
-        CHECK(poll(&p,1,3000)==1 && (p.revents&POLLIN));
-        ssize_t n=read(master,(char *)data+done,len-done);
-        CHECK(n>0);
-        done+=n;
-    }
-}
-static void windows_console(void) {
-    int master=posix_openpt(O_RDWR|O_NOCTTY|O_NONBLOCK);
-    CHECK(master>=0 && !grantpt(master) && !unlockpt(master));
-    int other=posix_openpt(O_RDWR|O_NOCTTY|O_NONBLOCK);
-    CHECK(other>=0 && !grantpt(other) && !unlockpt(other));
-    int slave=ioctl(master,TIOCGPTPEER,O_RDWR|O_NOCTTY);
-    int own_number,other_number;
-    CHECK(slave>=0 && !ioctl(master,TIOCGPTN,&own_number) && !ioctl(other,TIOCGPTN,&other_number));
-    struct winsize size={27,93,0,0};
-    CHECK(!ioctl(master,TIOCSWINSZ,&size));
-    char data[9000];
-    CHECK(write(master,"old\n",4)==4);
-    pty_receive(master,data,5);
-    CHECK(!memcmp(data,"old\r\n",5));
-    int pid=fork();
-    if (!pid) {
-        int file=open("/tmp/redirected",O_CREAT|O_WRONLY|O_TRUNC,0600);
-        CHECK(file>=0 && !close(master) && setsid()==getpid() && !ioctl(slave,TIOCSCTTY,0));
-        CHECK(dup2(slave,0)==0 && dup2(file,1)==1 && dup2(slave,2)==2 && !close(file) && !close(slave));
-        char own[48],other_path[48],own_env[64],other_env[64];
-        snprintf(own,sizeof(own),"SF_OWN_PTS=/dev/pts/%d",own_number);
-        snprintf(other_path,sizeof(other_path),"SF_OTHER_PTS=/dev/pts/%d",other_number);
-        snprintf(own_env,sizeof(own_env),"%s",own);
-        snprintf(other_env,sizeof(other_env),"%s",other_path);
-        char *args[]={"/bin/native.exe",NULL},*env[]={"SF_PTY_TEST=1",own_env,other_env,NULL};
-        execve(args[0],args,env);
-        _exit(127);
-    }
-    CHECK(pid>0 && !close(slave));
-    pty_receive(master,data,1);
-    CHECK(data[0]=='R');
-    size=(struct winsize){30,107,0,0};
-    CHECK(!ioctl(master,TIOCSWINSZ,&size));
-    const char text[]="Việt 🌏\nabc\n",expected[]="Việt 🌏\r\nabc\r\n";
-    CHECK(write(master,text,sizeof(text)-1)==sizeof(text)-1);
-    pty_receive(master,data,sizeof(expected)-1);
-    CHECK(!memcmp(data,expected,sizeof(expected)-1));
-    pty_receive(master,data,sizeof(data));
-    for (unsigned i=0;i<sizeof(data);i++) CHECK(data[i]=='a'+(int)(i%26));
-    pty_receive(master,data,2);
-    CHECK(data[0]=='A' && data[1]=='C');
-    /* Let the worker block in ReadFile while the main thread waits on the event. */
-    usleep(50000);
-    CHECK(write(master,"\3",1)==1);
-    pty_receive(master,data,1);
-    CHECK(data[0]=='D' && waitpid(pid,NULL,WNOHANG)==0);
-    CHECK(write(master,"\3",1)==1);
-    child(pid,0);
-    CHECK(!close(other) && !close(master));
-    expect("/tmp/redirected","redirected");
-    SAY("[pass] Win32 CONIN$ CONOUT$ PTY Unicode, redirection, inherited rights, resize, short writes and Ctrl+C");
-    SAY("[pass] Win32 AttachConsole, FreeConsole, process list, pipe preservation and shared Ctrl+C");
-}
 static void run(char *file, int expected) {
     int pid = fork();
     if (!pid) {
@@ -246,9 +179,6 @@ int main(void) {
     memory();
     lifecycle();
     tasks();
-    CHECK(!pty_check());
-    SAY("[pass] PTY isolation, canonical and raw I/O, resize, interrupt and hangup");
-    windows_console();
     run("/bin/check",42);
     run("/bin/dynamic",0);
     run("/bin/glibc",0);

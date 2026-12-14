@@ -1,0 +1,42 @@
+$ ./sfrun -r /root/.cache/sf-kernel/sf-alpine.tar.gz -b build/shared:/mnt -w /root -0 -- /bin/sh -c 'id && pwd && cat /etc/os-release && echo hello > /mnt/out'
+uid=0(root) gid=0(root) groups=0(root)
+/root
+NAME="Alpine Linux"
+ID=alpine
+VERSION_ID=3.21.3
+PRETTY_NAME="Alpine Linux v3.21"
+HOME_URL="https://alpinelinux.org/"
+BUG_REPORT_URL="https://gitlab.alpinelinux.org/alpine/aports/-/issues"
+$ cat build/shared/out
+hello
+$ ./sfrun --backend trap -r /root/.cache/sf-kernel/sf-debian.tar.gz -- /bin/sh -c 'uname -a && cat /etc/os-release && ls / && apt --version'
+Linux wse 6.18.65-1.el7.x86_64 #1 SMP PREEMPT_DYNAMIC Mon Nov 23 10:19:24 UTC 2026 x86_64 GNU/Linux
+PRETTY_NAME="Debian GNU/Linux 12 (bookworm)"
+NAME="Debian GNU/Linux"
+VERSION_ID="12"
+VERSION="12 (bookworm)"
+VERSION_CODENAME=bookworm
+ID=debian
+HOME_URL="https://www.debian.org/"
+SUPPORT_URL="https://www.debian.org/support"
+BUG_REPORT_URL="https://bugs.debian.org/"
+bin
+boot
+dev
+etc
+home
+lib
+lib64
+media
+mnt
+opt
+proc
+root
+run
+sbin
+srv
+sys
+tmp
+usr
+var
+apt 2.6.2 (amd64)

@@ -1,0 +1,90 @@
+$ make app-image APP=build/hello
+python3 tools/pack.py build/root build/app.cpio --app "build/hello" 
+python3 tools/disk.py build/boot.bin build/kernel.bin build/app.cpio build/app.img
+$ make app APP=build/hello
+python3 tools/pack.py build/root build/app.cpio --app "build/hello" 
+python3 tools/disk.py build/boot.bin build/kernel.bin build/app.cpio build/app.img
+python3 tools/run.py qemu-system-x86_64 -accel tcg -cpu max -machine pc -m 128M -smp 1 -drive format=raw,file=build/app.img,if=ide,index=0,snapshot=on -boot c -no-reboot -monitor none -nic none -device isa-debug-exit,iobase=0xf4,iosize=4 -chardev stdio,id=console,signal=off -serial chardev:console -display none
+SF kernel x86_64
+[cpu] long mode GDT/TSS IDT syscall PIT=100Hz
+[mm] E820 free pages=32224
+[pass] PMM heap page isolation fork copy reclaim
+[video] VBE 640x480x32
+[ext2] IDE partition mounted read-only at /disk, block size=4096
+[fat32] IDE partition mounted read-only at /fat
+[vfs] dev, proc, sys, tmp mounted
+[elf] PT_INTERP /lib/ld-musl-x86_64.so.1
+[exec] ELF64 /init pid=1 ring=3 entry=0x7f000008226a
+Hello from a Linux main() on SF
+[init] status=0 ticks=2 timer switches=0
+$ make app APP=build/hello.exe
+python3 tools/pack.py build/root build/app.cpio --app "build/hello.exe" 
+python3 tools/disk.py build/boot.bin build/kernel.bin build/app.cpio build/app.img
+python3 tools/run.py qemu-system-x86_64 -accel tcg -cpu max -machine pc -m 128M -smp 1 -drive format=raw,file=build/app.img,if=ide,index=0,snapshot=on -boot c -no-reboot -monitor none -nic none -device isa-debug-exit,iobase=0xf4,iosize=4 -chardev stdio,id=console,signal=off -serial chardev:console -display none
+SF kernel x86_64
+[cpu] long mode GDT/TSS IDT syscall PIT=100Hz
+[mm] E820 free pages=32224
+[pass] PMM heap page isolation fork copy reclaim
+[video] VBE 640x480x32
+[ext2] IDE partition mounted read-only at /disk, block size=4096
+[fat32] IDE partition mounted read-only at /fat
+[vfs] dev, proc, sys, tmp mounted
+[pe] DLLs=3 IAT=59 DIR64=10 exe=0x140001420
+[exec] PE32+ /init pid=1 ring=3 entry=0x180001297
+Hello from a MinGW main() on SF
+[init] status=0 ticks=2 timer switches=0
+$ make app APP=/usr/bin/gnuuname
+python3 tools/pack.py build/root build/app.cpio --app "/usr/bin/gnuuname" 
+python3 tools/disk.py build/boot.bin build/kernel.bin build/app.cpio build/app.img
+python3 tools/run.py qemu-system-x86_64 -accel tcg -cpu max -machine pc -m 128M -smp 1 -drive format=raw,file=build/app.img,if=ide,index=0,snapshot=on -boot c -no-reboot -monitor none -nic none -device isa-debug-exit,iobase=0xf4,iosize=4 -chardev stdio,id=console,signal=off -serial chardev:console -display none
+SF kernel x86_64
+[cpu] long mode GDT/TSS IDT syscall PIT=100Hz
+[mm] E820 free pages=32224
+[pass] PMM heap page isolation fork copy reclaim
+[video] VBE 640x480x32
+[ext2] IDE partition mounted read-only at /disk, block size=4096
+[fat32] IDE partition mounted read-only at /fat
+[vfs] dev, proc, sys, tmp mounted
+[elf] PT_INTERP /lib64/ld-linux-x86-64.so.2
+[exec] ELF64 /init pid=1 ring=3 entry=0x7f00000232c0
+Linux
+[init] status=0 ticks=7 timer switches=0
+$ make app APP=build/root/bin/client.exe DLLS=build/root/bin/plugin.dll
+python3 tools/pack.py build/root build/app.cpio --app "build/root/bin/client.exe" --dll "build/root/bin/plugin.dll"
+python3 tools/disk.py build/boot.bin build/kernel.bin build/app.cpio build/app.img
+python3 tools/run.py qemu-system-x86_64 -accel tcg -cpu max -machine pc -m 128M -smp 1 -drive format=raw,file=build/app.img,if=ide,index=0,snapshot=on -boot c -no-reboot -monitor none -nic none -device isa-debug-exit,iobase=0xf4,iosize=4 -chardev stdio,id=console,signal=off -serial chardev:console -display none
+SF kernel x86_64
+[cpu] long mode GDT/TSS IDT syscall PIT=100Hz
+[mm] E820 free pages=32224
+[pass] PMM heap page isolation fork copy reclaim
+[video] VBE 640x480x32
+[ext2] IDE partition mounted read-only at /disk, block size=4096
+[fat32] IDE partition mounted read-only at /fat
+[vfs] dev, proc, sys, tmp mounted
+[pe] DLLs=4 IAT=98 DIR64=10 exe=0x140001420
+[exec] PE32+ /init pid=1 ring=3 entry=0x180001297
+[pass] DLL ordinal import DllMain TLS main=3101 worker=2102
+[pass] DLL process detach
+[init] status=0 ticks=2 timer switches=1
+$ make app APP=build/root/bin/native.exe
+python3 tools/pack.py build/root build/app.cpio --app "build/root/bin/native.exe" 
+python3 tools/disk.py build/boot.bin build/kernel.bin build/app.cpio build/app.img
+python3 tools/run.py qemu-system-x86_64 -accel tcg -cpu max -machine pc -m 128M -smp 1 -drive format=raw,file=build/app.img,if=ide,index=0,snapshot=on -boot c -no-reboot -monitor none -nic none -device isa-debug-exit,iobase=0xf4,iosize=4 -chardev stdio,id=console,signal=off -serial chardev:console -display none
+SF kernel x86_64
+[cpu] long mode GDT/TSS IDT syscall PIT=100Hz
+[mm] E820 free pages=32224
+[pass] PMM heap page isolation fork copy reclaim
+[video] VBE 640x480x32
+[ext2] IDE partition mounted read-only at /disk, block size=4096
+[fat32] IDE partition mounted read-only at /fat
+[vfs] dev, proc, sys, tmp mounted
+[pe] DLLs=3 IAT=53 DIR64=1 exe=0x14000122a
+[exec] PE32+ /init pid=1 ring=3 entry=0x180001297
+[pass] Windows PE32+ ring=3 ntdll kernel32
+[pass] NT handles device paths CreateFile ReadFile WriteFile
+[pass] NT mutex timeout handoff VirtualProtect VirtualQuery
+[pass] NT virtual memory TEB thread wait
+[pass] NT Registry create set open query
+[pass] user32 HWND WM_CREATE WM_PAINT DrawTextA WM_DESTROY
+[pass] user32 MessageBoxA framebuffer
+[init] status=0 ticks=8 timer switches=0

@@ -1,0 +1,51 @@
+$ make -s --no-print-directory boot ROOTFS=/root/.cache/sf-kernel/sf-alpine.ext4 ROOT_DISK=/tmp/tmp7336hlue/shared.ext4 'CMD=/bin/sh -ec '"'"'echo QEMU > /root/probe'"'"'' OPTIONS=sf.strace=1
+SF kernel x86_64
+[cpu] long mode GDT/TSS IDT syscall PIT=100Hz
+[mm] E820 free pages=97757
+[pass] PMM heap page isolation fork copy reclaim
+[video] VBE 640x480x32
+[ext2] IDE partition mounted read-only at /disk, block size=4096
+[fat32] IDE partition mounted read-only at /fat
+[block] virtio-blk
+[volume] ext mounted rw
+[vfs] external root mounted on /
+[vfs] dev, proc, sys, tmp mounted
+[net] DHCP 10.0.2.15 gateway 10.0.2.2 DNS 10.0.2.3
+[elf] PT_INTERP /lib/ld-musl-x86_64.so.1
+[exec] ELF64 /bin/busybox pid=1 ring=3 entry=0x7f000006a9d5
+[init] status=0 ticks=6 timer switches=0
+Host UID 65534
+$ ./sfrun --backend ptrace --image /tmp/tmp7336hlue/shared.ext4 -- /bin/sh -ec 'cat /root/probe && echo ptrace >> /root/probe'
+QEMU
+$ ./sfrun --backend trap --image /tmp/tmp7336hlue/shared.ext4 -- /bin/sh -ec 'cat /root/probe && echo trap >> /root/probe'
+QEMU
+ptrace
+$ make -s --no-print-directory boot ROOTFS=/tmp/tmp7336hlue/shared.ext4 ROOT_DISK=/tmp/tmp7336hlue/shared.ext4 'CMD=/bin/sh -ec '"'"'cat /root/probe'"'"'' OPTIONS=sf.strace=1
+SF kernel x86_64
+[cpu] long mode GDT/TSS IDT syscall PIT=100Hz
+[mm] E820 free pages=97757
+[pass] PMM heap page isolation fork copy reclaim
+[video] VBE 640x480x32
+[ext2] IDE partition mounted read-only at /disk, block size=4096
+[fat32] IDE partition mounted read-only at /fat
+[block] virtio-blk
+[volume] ext mounted rw
+[vfs] external root mounted on /
+[vfs] dev, proc, sys, tmp mounted
+[net] DHCP 10.0.2.15 gateway 10.0.2.2 DNS 10.0.2.3
+[elf] PT_INTERP /lib/ld-musl-x86_64.so.1
+[exec] ELF64 /bin/busybox pid=1 ring=3 entry=0x7f000006a9d5
+[elf] PT_INTERP /lib/ld-musl-x86_64.so.1
+[exec] ELF64 /bin/busybox pid=1 ring=3 entry=0x7f000006a9d5
+QEMU
+ptrace
+trap
+[init] status=0 ticks=7 timer switches=0
+$ e2fsck -fn /tmp/tmp7336hlue/shared.ext4
+e2fsck 1.47.2 (1-Jan-2025)
+Pass 1: Checking inodes, blocks, and sizes
+Pass 2: Checking directory structure
+Pass 3: Checking directory connectivity
+Pass 4: Checking reference counts
+Pass 5: Checking group summary information
+/tmp/tmp7336hlue/shared.ext4: 532/5424 files (0.2% non-contiguous), 3454/10842 blocks

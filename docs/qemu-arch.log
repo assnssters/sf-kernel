@@ -36,7 +36,6 @@ IMAGE_VERSION=2026.12.01
 [elf] PT_INTERP /usr/lib/ld-linux-x86-64.so.2
 [exec] ELF64 /usr/bin/ls pid=4 ring=3 entry=0x7f0000021820
 [strace] pid=4 nr=334 ENOSYS
-Windows
 bin
 boot
 dev
@@ -68,4 +67,4 @@ var
                        the terms of the GNU General Public License.
 
 [strace] ENOSYS nr=334 count=5
-[init] status=0 ticks=136 timer switches=6
+[init] status=0 ticks=171 timer switches=6

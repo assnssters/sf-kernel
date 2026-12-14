@@ -1,7 +1,6 @@
 """Drive sfsh through COM1. Match results separately from line discipline echo."""
 import os
 from pathlib import Path
-import pty
 import re
 import select
 import subprocess
@@ -10,25 +9,15 @@ import time
 
 
 class Serial:
-    def __init__(self, command, logfile, terminal=False):
-        # Exercise QEMU's terminal mode, including forwarding Ctrl-C to the guest.
-        if terminal:
-            master,slave=pty.openpty()
-            self.input=os.fdopen(master,'wb',buffering=0)
-            try:
-                self.guest=subprocess.Popen(command,stdin=slave,stdout=subprocess.PIPE)
-            finally:
-                os.close(slave)
-        else:
-            self.guest=subprocess.Popen(command,stdin=subprocess.PIPE,stdout=subprocess.PIPE)
-            self.input=self.guest.stdin
+    def __init__(self, command, logfile):
+        self.guest = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
         self.log = bytearray()
         self.path = Path(logfile)
         self.cursor = 0
 
     def send(self, text):
-        self.input.write(text.encode())
-        self.input.flush()
+        self.guest.stdin.write(text.encode())
+        self.guest.stdin.flush()
 
     def expect(self, pattern, timeout=15):
         end = time.monotonic()+timeout
@@ -48,13 +37,12 @@ class Serial:
     def close(self):
         self.guest.kill()
         self.guest.wait()
-        self.input.close()
         self.path.write_bytes(self.log)
         print(self.log.decode(errors='replace'),end='')
 
 
 if __name__ == '__main__':
-    tty=Serial(sys.argv[1:],'build/shell.log',terminal=True)
+    tty=Serial(sys.argv[1:],'build/shell.log')
     prompt=r'sfsh\$ '
     try:
         tty.expect('sfsh pid=1\n'+prompt)

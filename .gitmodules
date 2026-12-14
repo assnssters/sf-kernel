@@ -1,4 +1,0 @@
-[submodule "user/sf-desktop"]
-	path = user/sf-desktop
-	url = https://github.com/assnssters/sf-desktop.git
-	shallow = true

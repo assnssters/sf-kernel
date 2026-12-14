@@ -1,0 +1,15 @@
+python3 tools/run.py qemu-system-x86_64 -accel tcg -cpu max -machine pc -m 128M -smp 1 -drive format=raw,file=build/shell.img,if=ide,index=0,snapshot=on -boot c -no-reboot -monitor none -nic none -device isa-debug-exit,iobase=0xf4,iosize=4 -chardev stdio,id=console,signal=off -serial chardev:console -display none
+SF kernel x86_64
+[cpu] long mode GDT/TSS IDT syscall PIT=100Hz
+[mm] E820 free pages=32224
+[pass] PMM heap page isolation fork copy reclaim
+[video] VBE 640x480x32
+[ext2] IDE partition mounted read-only at /disk, block size=4096
+[fat32] IDE partition mounted read-only at /fat
+[vfs] dev, proc, sys, tmp mounted
+[exec] ELF64 /init pid=1 ring=3 entry=0x401898
+sfsh pid=1
+sfsh$ uname -a
+Linux sf 6.1.0-sf SF kernel x86_64
+sfsh$ exit
+[init] status=0 ticks=4 timer switches=0

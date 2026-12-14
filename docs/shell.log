@@ -43,8 +43,8 @@ sfsh$ glibc
 [exec] ELF64 /bin/glibc pid=19 ring=3 entry=0x7f00000232c0
 Hello from a Linux main() on SF
 sfsh$ hello.exe
-[pe] DLLs=3 IAT=120 DIR64=38 exe=0x140001420
-[exec] PE32+ /bin/hello.exe pid=20 ring=3 entry=0x180001888
+[pe] DLLs=3 IAT=59 DIR64=10 exe=0x140001420
+[exec] PE32+ /bin/hello.exe pid=20 ring=3 entry=0x180001297
 Hello from a MinGW main() on SF
 sfsh$ true &
 [21]
@@ -56,4 +56,4 @@ sfsh$ cat
 ^C
 sfsh$ echo $?
 130
-sfsh$ [init] status=0 ticks=87 timer switches=37
+sfsh$ [init] status=0 ticks=79 timer switches=34

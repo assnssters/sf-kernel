@@ -8,75 +8,20 @@
     X(NtQueryValueKey, 0x17) \
     X(NtAllocateVirtualMemory, 0x18) \
     X(NtFreeVirtualMemory, 0x1e) \
-    X(NtCreateSection, 0x4a) \
-    X(NtOpenSection, 0x37) \
-    X(NtQuerySection, 0x2018) \
-    X(NtMapViewOfSection, 0x28) \
-    X(NtUnmapViewOfSection, 0x2a) \
-    X(NtFlushVirtualMemory, 0x2017) \
     X(NtTerminateProcess, 0x2c) \
     X(NtTerminateThread, 0x53) \
     X(NtCreateFile, 0x55) \
     X(NtCreateThreadEx, 0xc1) \
     X(NtCreateMutant, 0x9e) \
-    X(NtOpenMutant, 0xab) \
     X(NtReleaseMutant, 0x20) \
     X(NtCreateKey, 0x1d) \
     X(NtSetValueKey, 0x60) \
     X(NtQueryInformationThread, 0x25) \
-    X(NtSuspendThread, 0x1bc) \
-    X(NtResumeThread, 0x52) \
-    X(NtGetContextThread, 0xf3) \
-    X(NtSetContextThread, 0x18b) \
     X(NtQueryVirtualMemory, 0x23) \
     X(NtProtectVirtualMemory, 0x50) \
     X(NtDelayExecution, 0x34) \
-    X(NtCreateEvent, 0x48) \
-    X(NtOpenEvent, 0x40) \
-    X(NtSetEvent, 0x0e) \
-    X(NtResetEvent, 0x51) \
-    X(NtCreateSemaphore, 0xbc) \
-    X(NtOpenSemaphore, 0xb3) \
-    X(NtReleaseSemaphore, 0x0a) \
-    X(NtDuplicateObject, 0x3c) \
-    X(NtWaitForMultipleObjects, 0x5b) \
-    X(NtQuerySystemTime, 0x5a) \
-    X(NtQueryPerformanceCounter, 0x31) \
-    X(NtQueryInformationFile, 0x11) \
-    X(NtQueryDirectoryFile, 0x35) \
-    X(NtSetInformationFile, 0x27) \
-    X(NtFlushBuffersFile, 0x4b) \
-    X(NtDeviceIoControlFile, 0x07) \
-    X(SfModule, 0x2001) \
-    X(SfPath, 0x2002) \
-    X(SfDirectory, 0x2003) \
-    X(SfSection, 0x2004) \
-    X(SfPort, 0x2005) \
-    X(SfWaitAddress, 0x2006) \
-    X(SfProcessTimes, 0x2007) \
-    X(SfConsole, 0x2008) \
-    X(SfPipe, 0x2009) \
-    X(SfRangeLock, 0x200a) \
-    X(SfSpawn, 0x200b) \
-    X(SfExitCode, 0x200c) \
-    X(SfHandleFlags, 0x200d) \
-    X(SfFlushSection, 0x200e) \
-    X(SfSocket, 0x200f) \
-    X(SfRandom, 0x2010) \
-    X(SfStats, 0x2011) \
-    X(NtCancelIoFileEx, 0x2012) \
-    X(SfEnumKey, 0x2013) \
-    X(SfService, 0x2014) \
-    X(SfSnapshot, 0x2015) \
-    X(NtOpenProcess, 0x26) \
-    X(NtOpenProcessToken, 0x2016) \
-    X(NtQueryInformationToken, 0x21) \
-    X(NtQueryInformationProcess, 0x19) \
     X(NtUserMessageBox, 0x1001) \
     X(NtUserCreateWindowEx, 0x1002) \
     X(NtUserShowWindow, 0x1003) \
     X(NtUserDrawText, 0x1004) \
-    X(NtUserDestroyWindow, 0x1005) \
-    X(SfWindowMessage, 0x1006) \
-    X(SfDisplay, 0x1007) \
-    X(SfWindowPixels, 0x1008)
+    X(NtUserDestroyWindow, 0x1005)

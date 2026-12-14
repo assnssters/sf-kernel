@@ -1,7 +1,0 @@
-EXPORTS
-    RtlInitUnicodeString=ntdll.RtlInitUnicodeString
-    IoCreateDevice=ntdll.IoCreateDevice
-    IoDeleteDevice=ntdll.IoDeleteDevice
-    IoCreateSymbolicLink=ntdll.IoCreateSymbolicLink
-    IoDeleteSymbolicLink=ntdll.IoDeleteSymbolicLink
-    IofCompleteRequest=ntdll.IofCompleteRequest

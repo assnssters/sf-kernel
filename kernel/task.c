@@ -1,27 +1,11 @@
 #include "kernel.h"
 
-static Task *tasks;
+#define MAX_TASK 24
+static Task tasks[MAX_TASK];
 static int next_id = 1;
 static bool rotate;
 Task *current;
-bool host_stdio;
 u64 preemptions;
-unsigned load_average[3];
-int last_task_id(void) { return next_id-1; }
-static void sample_load(void) {
-    static u64 next=5*HZ;
-    static u64 scaled[3];
-    if (ticks<next) return;
-    unsigned running=0;
-    for (int i=0;i<MAX_TASK;i++) if (tasks[i].state==READY && !tasks[i].suspended) running++;
-    /* exp(-5s / {1,5,15} minutes), in Q16. */
-    static const unsigned decay[]={60296,64453,65173};
-    for (unsigned i=0;i<3;i++) {
-        scaled[i]=(scaled[i]*decay[i]+32768)/65536+running*(65536-decay[i]);
-        load_average[i]=(scaled[i]*100+32768)/65536;
-    }
-    next=ticks+5*HZ;
-}
 
 int process_list(char *out, size_t size) {
     size_t n=0;
@@ -40,11 +24,8 @@ int process_list(char *out, size_t size) {
     return n;
 }
 void signal_group(int pgid,unsigned sig) {
-    for (int i=0;i<MAX_TASK;i++) {
-        Task *t=task_at(i);
-        /* A Windows control event starts one handler thread per process. */
-        if (t && t->pgid==pgid && (t->abi!=WINDOWS || process_find(t->pid)==t)) send_signal(t->tid,sig);
-    }
+    for (int i=0;i<MAX_TASK;i++)
+        if (tasks[i].state!=UNUSED && tasks[i].pgid==pgid) send_signal(tasks[i].tid,sig);
 }
 /* Retry the SYSCALL instruction on the next tick, unless interrupted. */
 i64 io_wait(unsigned flags) {
@@ -59,47 +40,6 @@ Task *task_find(int tid) {
         if (tasks[i].state != UNUSED && tasks[i].tid == tid) return &tasks[i];
     return NULL;
 }
-Task *task_at(unsigned i) {
-    if (i>=MAX_TASK) return NULL;
-    Task *t=tasks+i;
-    return t->state!=UNUSED && t->state!=ZOMBIE?t:NULL;
-}
-/* The main thread can exit while other threads still own the image. */
-Task *process_find(int pid) {
-    for (unsigned i=0;i<MAX_TASK;i++) {
-        Task *t=task_at(i);
-        if (t && t->pid==pid) return t;
-    }
-    return NULL;
-}
-void process_times(Vm *vm,u64 *times,bool exited) {
-    const u64 epoch=(boot_time+11644473600ull)*10000000;
-    times[0]=epoch+vm->created*(10000000/HZ);
-    times[1]=exited?epoch+uptime_ticks()*(10000000/HZ):0;
-    times[2]=vm->kernel_time;
-    times[3]=vm->user_time;
-}
-void account_io(bool write,i64 bytes) {
-    if (bytes<0 || current->state==IO_WAIT) return;
-    IoCounters *io=&current->vm->io;
-    if (write) { io->writes++; io->write_bytes+=bytes; }
-    else { io->reads++; io->read_bytes+=bytes; }
-}
-/* A name exists only while a process holds a handle. Looking through the
- * small process tables keeps the namespace free of extra object references. */
-Object *named_object(const char *name,bool fold) {
-    bool global=starts(name,"Global\\");
-    for (unsigned i=0;i<MAX_TASK;i++) {
-        Files *files=tasks[i].files;
-        if (tasks[i].state==UNUSED || !files) continue;
-        for (int j=0;j<MAX_FD;j++) {
-            Object *o=files->slot[j];
-            if (!o || !o->nt_name || (!global && o->tty!=current->tty)) continue;
-            if (fold?iequal(o->nt_name,name):equal(o->nt_name,name)) return o;
-        }
-    }
-    return NULL;
-}
 static Task *new_task(void) {
     for (int i = 0; i < MAX_TASK; ++i) {
         Task *t = &tasks[i];
@@ -111,7 +51,7 @@ static Task *new_task(void) {
     }
     return NULL;
 }
-void task_wake(Task *t, i64 result) {
+static void wake(Task *t, i64 result) {
     object_put(t->waiting_on);
     t->waiting_on = NULL;
     t->frame.rax = result;
@@ -149,7 +89,7 @@ static void handoff(Object *o, bool abandoned) {
         if (t->state == MUTEX_WAIT && t->waiting_on == o) {
             m->owner = t->tid;
             m->depth = 1;
-            task_wake(t, abandoned ? 0x80 : 0);
+            wake(t, abandoned ? 0x80 : 0);
             break;
         }
     }
@@ -163,79 +103,47 @@ bool mutex_release(Object *o) {
     return owner;
 }
 _Noreturn void run_init(void) {
-    /* Leave room for service dispatchers and workers outside the low mapping. */
-    tasks=kmalloc(MAX_TASK*sizeof(*tasks));
-    CHECK(tasks);
     current = new_task();
-    current->cred=(Credentials){.ngroups=1,.effective=ID_CAPS,.permitted=ID_CAPS};
     current->pgid=current->sid=1;
     current->umask=022;
+    current->nofile[0]=current->nofile[1]=MAX_FD;
     strcopy(current->cwd,PATH_MAX,"/");
     current->files = files_create(NULL);
     CHECK(current->files);
     for (int i = 0; i < 3; ++i) CHECK(open_file("/dev/console", 2, false) == i);
-    Args *args=kmalloc(sizeof(*args));
-    CHECK(args);
+    Args args = {.argc = 1, .argv = {"/init"}, .envc = 1, .env = {"PATH=/bin"}};
     char path[PATH_MAX]="/init";
     if (external_root) {
         Node *cfg=lookup("/.sfroot",false);
         const char *p=(const char *)cfg->data,*end=p+cfg->size;
         strace_enabled=equal(p,"sf.strace=1");
-        host_stdio=equal(p,"sf.exe") || equal(p,"sf.exe.stdin");
-        quiet_exec=host_stdio || equal(p,"sf.quiet=1");
-        if (host_stdio) {
-            /* The open descriptions retain their stream even when a child
-             * inherits stdout as stderr or duplicates a standard handle. */
-            object(1,FILE_OBJ)->stream=1;
-            object(2,FILE_OBJ)->stream=2;
-            if (equal(p,"sf.exe.stdin")) {
-                close_fd(0);
-                CHECK(open_file("/.sfstdin",0,false)==0);
-            }
-        }
         p+=strlen(p)+1;
-        const char *env[]={"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/Windows/Apps:/Windows/System32:/.sfbin","HOME=/root","TERM=linux","LC_ALL=C","USER=root"};
-        for (unsigned i=0;i<COUNT(env);i++) CHECK(strcopy(args->env[args->envc++],ARG_SIZE,env[i]));
-        while (p<end && args->argc<MAX_ARGS) {
-            CHECK(strcopy(args->argv[args->argc++],ARG_SIZE,p)); p+=strlen(p)+1;
+        args=(Args){.envc=5,.env={"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin","HOME=/root","TERM=dumb","LC_ALL=C","USER=root"}};
+        while (p<end && args.argc<MAX_ARGS) {
+            CHECK(strcopy(args.argv[args.argc++],ARG_SIZE,p)); p+=strlen(p)+1;
         }
-        const char *defaults[]={"/.sfinit","/bin/bash","/bin/sh","/bin/busybox","/sbin/init","/init"};
-        bool automatic=!args->argc;
+        const char *defaults[]={"/bin/sh","/usr/bin/sh","/bin/bash","/usr/bin/bash","/bin/busybox","/usr/bin/busybox","/sbin/init","/usr/sbin/init","/init"};
+        bool automatic=!args.argc;
         for (unsigned i=0;i<COUNT(defaults);i++) {
-            const char *candidate=automatic?defaults[i]:args->argv[0];
-            if (!resolve_path("/",candidate,path,true) && lookup(path,false)) {
+            const char *candidate=automatic?defaults[i]:args.argv[0];
+            Node *file=resolve_path("/",candidate,path,true)?NULL:lookup(path,false);
+            if (file && (!automatic || (file->kind==REGULAR && (file->mode&0111)))) {
                 if (automatic) {
-                    strcopy(args->argv[args->argc++],ARG_SIZE,candidate);
-                    if (equal(candidate,"/bin/busybox")) strcopy(args->argv[args->argc++],ARG_SIZE,"sh");
+                    strcopy(args.argv[args.argc++],ARG_SIZE,candidate);
+                    if (equal(candidate,"/bin/busybox") || equal(candidate,"/usr/bin/busybox"))
+                        strcopy(args.argv[args.argc++],ARG_SIZE,"sh");
                 }
                 break;
             }
             if (!automatic) break;
         }
-    } else {
-        strcopy(args->argv[args->argc++],ARG_SIZE,path);
-        strcopy(args->env[args->envc++],ARG_SIZE,"PATH=/bin");
-#ifdef __aarch64__
-        Node *cfg=lookup("/.sfargs",false);
-        if (cfg && cfg->size && !cfg->data[cfg->size-1]) {
-            const char *p=(const char *)cfg->data,*end=p+cfg->size;
-            while (p<end && args->argc<MAX_ARGS) {
-                CHECK(strcopy(args->argv[args->argc++],ARG_SIZE,p)); p+=strlen(p)+1;
-            }
-        }
-#endif
     }
-    int rc = exec_image(path, args);
-    kfree(args);
+    int rc = exec_image(path, &args);
     if (rc) {
         logstr("[init] cannot execute "); logstr(path); logstr(" errno="); number(-rc); putc('\n');
         volume_sync(true);
         halt(1);
     }
-#ifndef __aarch64__
-    /* Only the external session manager starts persistent services. */
-    if (external_root && equal(path,"/.sfinit")) scm_boot();
-#endif
     arch_activate(current->vm, current->fs, current->gs);
     resume(&current->frame);
 }
@@ -256,12 +164,10 @@ int task_clone(u64 flags, u64 stack, u64 ptid, u64 ctid, u64 tls) {
     Task *t = new_task();
     if (!t) return -E_AGAIN;
     t->ppid = current->pid;
-    t->cred=current->cred;
     t->pgid=current->pgid; t->sid=current->sid;
-    t->tty=current->tty;
-    t->detached_console=current->detached_console;
     t->umask=current->umask;
-    t->denied=current->denied;
+    memcpy(t->nofile,current->nofile,sizeof(t->nofile));
+    memcpy(t->comm,current->comm,sizeof(t->comm));
     t->cmdlen=current->cmdlen; memcpy(t->cmdline,current->cmdline,t->cmdlen);
     strcopy(t->cwd,PATH_MAX,current->cwd);
     if (flags & CLONE_THREAD) { t->pid = current->pid; t->ppid = current->ppid; }
@@ -287,10 +193,8 @@ int task_clone(u64 flags, u64 stack, u64 ptid, u64 ctid, u64 tls) {
     memcpy(t->actions, current->actions, sizeof(t->actions));
     memcpy(t->fp, current->fp, sizeof(t->fp));
     strcopy(t->name, sizeof(t->name), current->name);
-    memcpy(t->comm,current->comm,sizeof(t->comm));
     return t->tid;
 }
-#ifndef __aarch64__
 int nt_thread(u64 start, u64 arg, u64 wrapper) {
     Vm *vm = current->vm;
     if (!vm_check(vm, start, 1, REQUIRE_EXEC) || !vm_check(vm, wrapper, 1, REQUIRE_EXEC)) return -E_INVAL;
@@ -302,71 +206,48 @@ int nt_thread(u64 start, u64 arg, u64 wrapper) {
     vm->thread_top -= STACK_SIZE + 2*PAGE;
     Task *t = task_find(tid);
     t->thread_stack = base;
+    t->gs = top;
     CHECK(setup_teb(vm, top, top, tid));
     t->frame.rip = wrapper;
-    if (vm->pe32) {
-        u32 stack[5]={0,start,arg};
-        t->fs=top; t->frame.rsp=top-sizeof(stack);
-        CHECK(vm_put(vm,t->frame.rsp,stack,sizeof(stack)));
-    } else {
-        t->gs=top; t->frame.rcx=start; t->frame.rdx=arg;
-    }
+    t->frame.rcx = start;
+    t->frame.rdx = arg;
     return tid;
 }
-/* Build an independent image and initialize child DLLs on the child's stack. */
-int nt_spawn(const char *path,const char *cwd,const Args *args,const NtSpawn *opts) {
-    Task *parent=current,*t=new_task();
-    if (!t) return -E_AGAIN;
-    t->ppid=parent->pid;
-    t->cred=parent->cred;
-    t->pgid=opts->detached?t->pid:parent->pgid;
-    t->sid=opts->detached?t->pid:parent->sid;
-    t->tty=parent->tty;
-    t->detached_console=opts->detached || parent->detached_console;
-    t->denied=parent->denied|opts->denied;
-    t->nt_child=true; t->suspended=opts->suspended; t->umask=parent->umask;
-    strcopy(t->cwd,PATH_MAX,cwd);
-    t->files=files_create(NULL);
-    if (!t->files) { t->state=UNUSED; return -E_NOMEM; }
-    /* STARTUPINFO redirects the first three slots. Access belongs to the
-     * selected handle, even if two streams refer to the same object. */
-    for (int i=0;i<MAX_FD;i++) {
-        int src=i<3?opts->stdio[i]:i;
-        if (src<0 || (i>=3 && (!opts->inherit || !(parent->files->handle_flags[src]&1)))) continue;
-        if (opts->detached && parent->files->console[src]) continue;
-        Object *o=parent->files->slot[src];
-        t->files->slot[i]=o; o->refs++;
-        t->files->handle_flags[i]=parent->files->handle_flags[src];
-        t->files->console[i]=parent->files->console[src];
-        t->files->access[i]=parent->files->access[src];
-    }
-    current=t;
-    int rc=exec_image(path,args);
-    current=parent;
-    if (!rc && t->abi==WINDOWS) {
-        /* A service starts outside every interactive console scope. */
-        t->vm->console=opts->console;
-        if (opts->detached) t->vm->console.pgid=0;
-        t->vm->explicit_stdio=opts->explicit_stdio;
-    }
-    if (!rc) return t->tid;
-    files_release(t->files); t->state=UNUSED;
-    return rc;
-}
-#endif
-int futex_wake(u64 addr, int n) {
+static int wake_in(Vm *vm,u64 addr, int n) {
     int woke = 0;
     for (int i = 0; i < MAX_TASK && woke < n; ++i) {
         Task *t = &tasks[i];
-        if (t->vm == current->vm && t->state == FUTEX && t->wait_key == addr) {
-            task_wake(t, 0);
+        if (t->vm == vm && t->state == FUTEX && t->wait_key == addr) {
+            wake(t, 0);
             woke++;
         }
     }
     return woke;
 }
+int futex_wake(u64 addr,int n) { return wake_in(current->vm,addr,n); }
+/* Linux robust_list_head: linked list, signed offset to the futex, pending operation. */
+static void owner_died(Task *t,u64 entry,i64 offset) {
+    if (!entry || (entry&1)) return; /* priority inheritance is not implemented */
+    u64 addr=entry+offset;
+    u32 word;
+    if ((addr&3) || !vm_check(t->vm,addr,4,RW) || !vm_get(t->vm,&word,addr,4)) return;
+    if ((word&0x3fffffffu)!=(u32)t->tid) return;
+    word=(word&0x80000000u)|0x40000000u;
+    vm_put(t->vm,addr,&word,4);
+    if (word&0x80000000u) wake_in(t->vm,addr,1);
+}
+void robust_exit(Task *t) {
+    struct { u64 next; i64 offset; u64 pending; } head;
+    if (!t->robust || !vm_get(t->vm,&head,t->robust,sizeof(head))) return;
+    for (int i=0;i<2048 && head.next && (head.next&~1ull)!=t->robust;i++) {
+        u64 addr=head.next;
+        if (!vm_get(t->vm,&head.next,addr&~1ull,8)) break;
+        if (addr!=head.pending) owner_died(t,addr,head.offset);
+    }
+    owner_died(t,head.pending,head.offset);
+}
 static bool child_of(Task *p, Task *t, int id) {
-    return t->state != UNUSED && !t->nt_child && t->pid == t->tid && t->ppid == p->pid && (id == -1 || id == t->tid);
+    return t->state != UNUSED && t->pid == t->tid && t->ppid == p->pid && (id == -1 || id == t->tid);
 }
 static int reap(Task *parent, Task *child, u64 out) {
     if (out && (!vm_check(parent->vm, out, 4, RW) || !vm_put(parent->vm, out, &child->status, 4))) return -E_FAULT;
@@ -378,7 +259,7 @@ int wait_child(int pid, u64 out, unsigned options) {
     for (int i = 0; i < MAX_TASK; ++i) {
         Task *t = &tasks[i];
         if (!child_of(current, t, pid)) continue;
-        if (t->state == ZOMBIE && !process_find(t->pid)) return reap(current, t, out);
+        if (t->state == ZOMBIE) return reap(current, t, out);
         found = true;
     }
     if (!found) return -E_CHILD;
@@ -395,21 +276,14 @@ int wait_thread(int id, u64 deadline) {
     block(WAIT_THREAD, id, deadline);
     return 0;
 }
-static void finish_code(Task *t, int status,u32 code) {
+static void finish(Task *t, int status) {
     t->status = status;
-#ifndef __aarch64__
-    /* Park init inside the kernel until the last dispatcher releases its files. */
-    if (t->tid==1 && t->state!=WAIT_SHUTDOWN && scm_shutdown()) {
-        t->state=WAIT_SHUTDOWN;
-        t->wake_at=0;
-        return;
-    }
-#endif
     t->state = ZOMBIE;
+    robust_exit(t);
     if (t->clear_tid && vm_check(t->vm, t->clear_tid, 4, RW)) {
         u32 zero = 0;
         vm_put(t->vm, t->clear_tid, &zero, 4);
-        futex_wake(t->clear_tid, 1);
+        wake_in(t->vm,t->clear_tid,1);
     }
     if (t->thread_stack) vm_unmap(t->vm, t->thread_stack, STACK_SIZE + PAGE);
     object_put(t->waiting_on);
@@ -418,45 +292,16 @@ static void finish_code(Task *t, int status,u32 code) {
         Object *o = t->files->slot[i];
         if (o && o->type == MUTEX_OBJ && o->mutex.owner == t->tid) handoff(o,true);
     }
-    bool last=true;
-    for (int i=0;i<MAX_TASK;i++) {
-        Task *peer=&tasks[i];
-        if (peer->pid==t->pid && peer->state!=UNUSED && peer->state!=ZOMBIE) last=false;
-    }
-    if (last) unlock_records(t->pid,NULL);
-    if (last && t->pid==t->sid) tty_end_session(t->sid);
-    if (last && t->abi==LINUX && linux_sync_views(t,0,USER_TOP,false)) logstr("[section] Linux writeback failed\n");
-#ifndef __aarch64__
-    if (last && t->abi==WINDOWS) nt_flush_views(t);
-    if (last) display_detach(t->pid);
-    if (t->abi==WINDOWS) scm_detach(t->tid,last?t->pid:0);
-#endif
     files_release(t->files); t->files = NULL;
-    /* ExitThread can leave the leader's thread handle signaled while the
-     * process still owns the terminal. Report the last exit to waitpid. */
-    Task *exited=last?task_find(t->pid):NULL;
-    if (exited) exited->status=status;
+    vm_release(t->vm); t->vm = NULL;
     for (int i = 0; i < MAX_TASK; ++i) {
         Task *p = &tasks[i];
-        if (p->state!=UNUSED && p->files && p->abi==WINDOWS) {
-            for (int j=0;j<MAX_FD;j++) {
-                Object *o=p->files->slot[j];
-                if (!o) continue;
-                if (o->type==THREAD_OBJ && o->id==t->tid) o->flags=code;
-                if (last && o->type==PROCESS_OBJ && o->id==t->pid) {
-                    o->flags=code; o->parent=t->ppid; o->session=t->tty+1;
-                    process_times(t->vm,o->times,true);
-                }
-            }
-        }
-        if (p->state == WAIT_THREAD && (int)p->wait_key == t->tid) task_wake(p, 0);
-        if (p->state == WAIT_CHILD && exited && child_of(p, exited, (int)p->wait_key))
-            task_wake(p, reap(p, exited, p->wait_out));
-        if (last && p->ppid == t->pid) p->ppid = 1;
+        if (p->state == WAIT_THREAD && (int)p->wait_key == t->tid) wake(p, 0);
+        if (p->state == WAIT_CHILD && child_of(p, t, (int)p->wait_key)) wake(p, reap(p, t, p->wait_out));
+        if (p->ppid == t->tid) p->ppid = 1;
     }
-    vm_release(t->vm); t->vm = NULL;
-    if (t->tid != t->pid || t->nt_child) t->state = UNUSED;
-    if (last && t->pid == 1) {
+    if (t->tid != t->pid) t->state = UNUSED;
+    if (t->tid == 1) {
         strace_summary();
         if (volume_sync(true)) { logstr("[volume] flush failed\n"); status=1; }
         logstr("[init] status="); number(status); logstr(" ticks="); number(ticks);
@@ -464,59 +309,45 @@ static void finish_code(Task *t, int status,u32 code) {
         halt(status);
     }
 }
-static void finish(Task *t,int status) { finish_code(t,status,status); }
-#ifndef __aarch64__
-/* A fatal Windows exception or failed service startup ends the whole image.
- * Release the main thread last so process waiters observe completed teardown. */
-void nt_abort(int pid,unsigned sig) {
-    for (int i=0;i<MAX_TASK;i++) {
-        Task *t=&tasks[i];
-        if (t->pid==pid && t->tid!=pid && t->state!=UNUSED && t->state!=ZOMBIE) finish(t,sig);
-    }
-    Task *leader=task_find(pid);
-    if (leader && leader->state!=ZOMBIE) finish(leader,sig);
-}
-#endif
 void task_exit(int code, bool group) {
-    /* NT handles keep the full DWORD. waitpid sees the POSIX low byte. */
     if (group) for (int i = 0; i < MAX_TASK; ++i) {
         Task *t = &tasks[i];
         if (t != current && t->pid == current->pid && t->state != UNUSED && t->state != ZOMBIE)
-            finish_code(t, (code & 255) << 8,code);
+            finish(t, (code & 255) << 8);
     }
-    finish_code(current, (code & 255) << 8,code);
+    finish(current, (code & 255) << 8);
 }
 
 int send_signal(int tid, unsigned sig) {
     if (!tid) tid = current->pid;
     Task *t = task_find(tid);
-    if (!t || t->state == ZOMBIE || t->state==WAIT_SHUTDOWN) return -E_SRCH;
+    if (!t || t->state == ZOMBIE) return -E_SRCH;
     if (sig > 64) return -E_INVAL;
     if (!sig) return 0;
-    if (t->actions[sig-1].handler == 1 || ((sig==17 || sig==28) && !t->actions[sig-1].handler)) return 0;
+    if (t->actions[sig-1].handler == 1 || (sig==17 && !t->actions[sig-1].handler)) return 0;
     u64 bit = 1ull << (sig-1);
     t->sender[sig-1] = current->pid;
     t->pending |= bit;
     if (!(t->sigmask & bit) && t->state != READY) {
-#ifndef __aarch64__
-        /* A Win32 Ctrl+C handler runs on its own thread, even when the
-         * receiving thread is blocked in a non-alertable wait. */
-        if (t->abi==WINDOWS && sig==2 && t->vm->console_handler) return 0;
-        if (t->state==WAIT_SERVICE) scm_detach(t->tid,0);
-#endif
-        task_wake(t,-E_INTR);
+        t->io_deadline=0;
+        wake(t, -E_INTR);
     }
     return 0;
 }
+void alarm_tick(void) {
+    for (unsigned i=0;i<COUNT(tasks);i++) {
+        Task *t=tasks+i;
+        if (t->state==UNUSED || t->state==ZOMBIE || !t->alarm_at || ticks<t->alarm_at) continue;
+        t->alarm_at=t->alarm_period?t->alarm_at+t->alarm_period:0;
+        send_signal(t->tid,14);
+        t->sender[13]=0;
+    }
+}
 void task_fault(unsigned sig) {
-#ifndef __aarch64__
-    if (current->abi==WINDOWS) { nt_abort(current->pid,sig); return; }
-#endif
-    if (current->actions[sig-1].handler <= 1 ||
+    if (current->abi == WINDOWS || current->actions[sig-1].handler <= 1 ||
         (current->sigmask & (1ull << (sig-1)))) finish(current, sig);
     else send_signal(current->tid, sig);
 }
-#ifndef __aarch64__
 /* x86-64 Linux rt_sigframe. The kernel's sigset_t here is one 64-bit word. */
 struct SigContext {
     u64 r8,r9,r10,r11,r12,r13,r14,r15,rdi,rsi,rbp,rbx,rdx,rax,rcx,rsp,rip,flags;
@@ -535,27 +366,15 @@ struct SigFrame {
 };
 _Static_assert(offsetof(struct SigFrame,uc.regs) == 48 && offsetof(struct SigFrame,info) == 312,
                "Linux rt_sigframe layout");
-#endif
 static void deliver(void) {
     u64 pending = current->pending & ~current->sigmask;
     if (!pending) return;
     unsigned idx = __builtin_ctzll(pending);
     u64 bit = 1ull << idx;
     current->pending &= ~bit;
-#ifndef __aarch64__
-    if (current->abi==WINDOWS && idx==1 && current->vm->console_handler) {
-        nt_interrupt_console();
-        if (nt_thread(current->vm->console_handler,0,current->vm->thread_start)>0) return;
-    }
-    if (current->abi==WINDOWS) { nt_abort(current->pid,idx+1); return; }
-#endif
     Action a = current->actions[idx];
-    if (a.handler == 1 || (!a.handler && (idx==16 || idx==27))) return;
+    if (a.handler == 1 || (!a.handler && idx == 16)) return;
     if (!a.handler || idx == 8) { finish(current, idx+1); return; }
-#ifdef __aarch64__
-    arm_deliver(idx,&a);
-}
-#else
     Frame *f = &current->frame;
     struct SigFrame sf = {0};
     /* Keep the red zone intact and align the FXSAVE area to 64 bytes. */
@@ -612,37 +431,20 @@ int signal_return(void) {
     };
     return 0;
 }
-#endif
 Frame *schedule(bool timer) {
-    vfs_reclaim();
     Task *previous = current;
     int start = current - tasks;
     if (rotate || timer || current->state != READY) ++start;
     rotate = false;
     for (;;) {
-        sample_load();
-#ifndef __aarch64__
-        scm_tick();
-        if (tasks[0].state==WAIT_SHUTDOWN && !scm_shutdown()) finish(tasks,tasks[0].status);
-#endif
         for (int i = 0; i < MAX_TASK; ++i) {
             Task *t = &tasks[(start + i) % MAX_TASK];
-            if (t->state!=UNUSED && t->alarm && t->alarm<=ticks) {
-                t->alarm=0;
-                send_signal(t->tid,14);
-            }
-#ifndef __aarch64__
-            if (t->state>ZOMBIE && t->abi==WINDOWS && (t->pending & ~t->sigmask & 2)) {
-                current=t;
-                deliver();
-            }
-#endif
             if (t->state==IO_WAIT && t->wake_at<=ticks) {
-                t->frame.rip-=SYSCALL_SIZE;
-                task_wake(t,t->frame.rax);
+                t->frame.rip-=2;
+                wake(t,t->frame.rax);
             } else if (t->state > ZOMBIE && t->wake_at && t->wake_at <= ticks)
-                task_wake(t, t->state == FUTEX ? -E_TIMEDOUT : t->state == SLEEPING ? 0 : 0x102);
-            if (t->state != READY || t->suspended) continue;
+                wake(t, t->state == FUTEX ? -E_TIMEDOUT : t->state == SLEEPING ? 0 : 0x102);
+            if (t->state != READY) continue;
             current = t;
             deliver();
             if (t->state != READY) continue;
@@ -651,6 +453,6 @@ Frame *schedule(bool timer) {
             arch_activate(t->vm, t->fs, t->gs);
             return &t->frame;
         }
-        arch_idle();
+        __asm__ volatile("sti; hlt; cli" ::: "memory");
     }
 }

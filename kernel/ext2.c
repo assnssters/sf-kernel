@@ -4,7 +4,9 @@
 static u32 first, sectors, blocks, block_size, per_group, inode_size;
 static bool read_block(u32 block, void *out) {
     if (block >= blocks) return false;
-    return read_sectors(first + block * (block_size/512),block_size/512,out);
+    for (u32 i = 0; i < block_size/512; ++i)
+        if (!read_sector(first + block * (block_size/512) + i, (u8 *)out + i*512)) return false;
+    return true;
 }
 void ext2_init(void) {
     u8 buf[512];
@@ -35,36 +37,20 @@ static bool inode(u32 ino, struct Inode *out) {
     return true;
 }
 static bool data_block(struct Inode *in, u32 index, u8 *buf) {
-    static u32 indirect[1024], cached_block, outer[1024], cached_outer;
+    static u32 indirect[1024], cached_block;
     u32 sector;
     if (index < 12) sector = in->data[index];
     else {
-        u32 per=block_size/4,table=in->data[12];
-        index-=12;
-        if (index>=per) {
-            index-=per;
-            if (index/per>=per) return false;
-            if (!in->data[13]) goto hole;
-            if (cached_outer!=in->data[13]) {
-                cached_outer=0;
-                if (!read_block(in->data[13],outer)) return false;
-                cached_outer=in->data[13];
-            }
-            table=outer[index/per]; index%=per;
-        }
-        if (!table) goto hole;
-        if (cached_block != table) {
+        if (index-12 >= block_size/4 || !in->data[12]) return false;
+        if (cached_block != in->data[12]) {
             cached_block = 0;
-            if (!read_block(table, indirect)) return false;
-            cached_block = table;
+            if (!read_block(in->data[12], indirect)) return false;
+            cached_block = in->data[12];
         }
-        sector = indirect[index];
+        sector = indirect[index-12];
     }
-    if (sector) return read_block(sector, buf);
-hole:
-    /* mke2fs -d may omit a full subtree of zero blocks in a sparse file. */
-    memset(buf, 0, block_size);
-    return true;
+    if (!sector) { memset(buf, 0, block_size); return true; }
+    return read_block(sector, buf);
 }
 static u32 find(struct Inode *dir, const char *name, size_t n, bool fold) {
     u8 buf[4096];
@@ -98,7 +84,7 @@ bool ext2_read_file(const char *path, void **out, size_t *size, bool fold) {
         if (!n || !inode(find(&file, path, n, fold), &file)) return false;
         path += n + (path[n] == '/');
     }
-    if ((file.mode & 0xf000) != 0x8000 || file.size > 64*1024*1024) return false;
+    if ((file.mode & 0xf000) != 0x8000 || file.size > (12+block_size/4)*block_size) return false;
     u8 *result = kmalloc(ROUND((u64)file.size + 1, (u64)block_size));
     if (!result) return false;
     for (u32 off = 0; off < file.size; off += block_size) {

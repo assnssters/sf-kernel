@@ -1,1 +1,0 @@
-`argv.c` contains `CommandLineToArgvW` from [Wine 11.0 shcore](https://github.com/wine-mirror/wine/blob/db11d0fe6a169c457e23d007e20404643d067aa8/dlls/shcore/main.c#L265-L520), extracted with MinGW headers for SF shell32. The function is LGPL-2.1-or-later. See `COPYING.LIB`. Run `make build/root/Windows/System32/shell32.dll` to rebuild the replaceable DLL.

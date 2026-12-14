@@ -25,11 +25,10 @@ HOME_URL="https://alpinelinux.org/"
 BUG_REPORT_URL="https://gitlab.alpinelinux.org/alpine/aports/-/issues"
 [elf] PT_INTERP /lib/ld-musl-x86_64.so.1
 [exec] ELF64 /bin/busybox pid=4 ring=3 entry=0x7f000006a9d5
-Windows     home        mnt         run         tmp
-bin         lib         opt         sbin        usr
-dev         lost+found  proc        srv         var
-etc         media       root        sys
+bin         home        media       proc        sbin        tmp
+dev         lib         mnt         root        srv         usr
+etc         lost+found  opt         run         sys         var
 [elf] PT_INTERP /lib/ld-musl-x86_64.so.1
 [exec] ELF64 /sbin/apk pid=1 ring=3 entry=0x7f000006a9d5
 apk-tools 2.14.6, compiled for x86_64.
-[init] status=0 ticks=89 timer switches=6
+[init] status=0 ticks=30 timer switches=6

@@ -1,11 +1,9 @@
 """Import an unpacked Linux tree, tar stream or raw ext filesystem, without mounting."""
 import argparse
-import gzip
-import os
+from copy import copy
 from pathlib import Path
-import shutil
 import subprocess
-import sys
+import tarfile
 import tempfile
 
 
@@ -17,18 +15,102 @@ def raw(path):
         return f.read(2)==b'\x53\xef'
 
 
-def extract(path, dest):
-    if path.is_dir():
-        return path
-    dest.mkdir(parents=True)
-    # GNU tar defers absolute symlinks until extraction has finished.
-    subprocess.run(['tar','--numeric-owner','--delay-directory-restore','--exclude=dev/*','--exclude=./dev/*',
-                    '--exclude=*/dev/console','-xf',path,'-C',dest],check=True)
-    children=list(dest.iterdir())
-    dirs=[p for p in children if not p.is_symlink() and p.is_dir()]
-    if len(dirs)==1 and dirs[0].name not in ('bin','usr') and any(p.name in ('bin','usr','init') for p in dirs[0].iterdir()):
-        return dirs[0]
-    return dest
+def archive_path(name):
+    path=Path(name.lstrip('/'))
+    if '..' in path.parts:
+        raise SystemExit(f'Invalid archive member: {name}')
+    return path
+
+
+def archive_root(entries):
+    # A wrapped tree may be accompanied by ordinary files such as a manifest.
+    dirs={p.parts[0] for p,m in entries.items() if p.parts and (m.isdir() or len(p.parts)>1)}
+    if len(dirs)==1:
+        top=dirs.pop()
+        if top not in ('bin','usr') and any(len(p.parts)>1 and p.parts[1] in ('bin','usr','init') for p in entries):
+            return Path(top)
+    return Path('.')
+
+
+def renamed(member, path):
+    item=copy(member)
+    item.name=str(path)
+    # Regenerate PAX paths from the new names, including long link targets.
+    item.pax_headers={}
+    return item
+
+
+def prepare_archive(src, work):
+    # Feed tar metadata to mke2fs directly. Extracting first loses ownership and
+    # prevents an ordinary user from copying mode 0000 or execute-only files.
+    with src.open('rb') as stream:
+        zstd=stream.read(4)==b'\x28\xb5\x2f\xfd'
+    if zstd and 'zst' not in tarfile.TarFile.OPEN_METH:
+        # Python versions before 3.14 lack a built-in zstd reader.
+        with (work/'input.tar').open('wb') as out:
+            subprocess.run(['zstd','-dc','--',src],stdout=out,check=True)
+        src=work/'input.tar'
+    dest=work/'root.tar'
+    with tarfile.open(src) as archive:
+        entries={archive_path(m.name):m for m in archive}
+        base=archive_root(entries)
+        tree={p.relative_to(base):m for p,m in entries.items() if p.is_relative_to(base)}
+        # mke2fs needs parent directories before their children, even when
+        # an exporter has omitted directory records entirely.
+        folders={p for p,m in tree.items() if m.isdir()}
+        for path in tree:
+            folders.update(path.parents)
+        # -i 8192 reserves one inode for every two filesystem blocks.
+        blocks=len(folders)+sum((m.size+4095)//4096 for m in tree.values())
+        blocks=max(blocks,2*len(folders.union(tree)))
+        # A regular export can go straight to libarchive without a second tar.
+        seen={Path('.')}
+        if base==Path('.') and len(entries)==len(archive.getmembers()):
+            for path,member in tree.items():
+                if path.parent not in seen or member.name.startswith('/') or member.islnk(): break
+                if member.isdir(): seen.add(path)
+            else:
+                return src,blocks
+        with tarfile.open(dest,'w') as out:
+            for path in sorted(folders):
+                if path in tree:
+                    item=renamed(tree[path],path)
+                    if not item.isdir():
+                        raise SystemExit(f'Archive parent is not a directory: {path}')
+                else:
+                    item=tarfile.TarInfo(str(path))
+                    item.type=tarfile.DIRTYPE
+                    item.mode=0o755
+                out.addfile(item)
+            # Copy payloads in archive order so compressed inputs need only one rewind.
+            for path,member in sorted(tree.items(),key=lambda pair:pair[1].offset):
+                if member.isdir() or member.islnk(): continue
+                item=renamed(member,path)
+                if item.isfile():
+                    item.type=tarfile.REGTYPE
+                    with archive.extractfile(member) as contents:
+                        out.addfile(item,contents)
+                else:
+                    out.addfile(item)
+            for path,member in tree.items():
+                if not member.islnk(): continue
+                target=path
+                links=set()
+                while tree[target].islnk():
+                    links.add(target)
+                    name=archive_path(tree[target].linkname)
+                    if not name.is_relative_to(base) or name.relative_to(base) not in tree:
+                        raise SystemExit(f'Missing archive hardlink target: {name}')
+                    target=name.relative_to(base)
+                    if target in links:
+                        raise SystemExit(f'Circular archive hardlink: {path}')
+                # libarchive applies the last link's metadata to the shared inode.
+                item=renamed(tree[target],path)
+                item.type=tarfile.LNKTYPE
+                item.linkname=str(target)
+                item.size=0
+                out.addfile(item)
+        return dest,blocks
 
 
 def create(src, output, fs='ext4'):
@@ -40,34 +122,19 @@ def create(src, output, fs='ext4'):
         raise SystemExit('Input and output must be distinct')
     if src.is_dir() and output.resolve().is_relative_to(src.resolve()):
         raise SystemExit('Place the output outside the rootfs')
-    if src.is_file() and src.name.endswith('.ext4.gz'):
-        with tempfile.TemporaryDirectory(dir=output.parent) as work:
-            image=Path(work)/'image'
-            with gzip.open(src,'rb') as reader, image.open('wb') as writer:
-                while block:=reader.read(1024*1024):
-                    if block.count(0)==len(block):
-                        writer.seek(len(block),1)
-                    else:
-                        writer.write(block)
-                writer.truncate()
-            if not raw(image): raise SystemExit('Expected a compressed ext filesystem')
-            image.replace(output)
-        return
-    # Preserve owners and execute-only modes in the image while allowing mke2fs
-    # to read the temporary files under an unprivileged account.
-    if os.geteuid() and src.is_file() and not raw(src) and shutil.which('fakeroot'):
-        subprocess.run(['fakeroot',sys.executable,__file__,src,output,'--fs',fs],check=True)
-        return
     with tempfile.TemporaryDirectory(dir=output.parent) as work:
         image=Path(work)/'image'
         if raw(src):
             subprocess.run(['cp','--sparse=always','--reflink=auto',src,image],check=True)
         else:
-            root=extract(src,Path(work)/'root')
-            size=int(subprocess.check_output(['du','-sk',root]).split()[0])
+            if src.is_dir():
+                root=src
+                blocks=int(subprocess.check_output(['du','-s','-B4096','--',root]).split()[0])
+            else:
+                root,blocks=prepare_archive(src,Path(work))
             opts=['-O','^metadata_csum_seed,^orphan_file'] if fs=='ext4' else []
             subprocess.run(['mke2fs','-q','-F','-t',fs,'-b','4096','-i','8192',*opts,'-d',root,
-                            image,str(max(8192,8192+size//3))],check=True)
+                            image,str(8192+4*blocks//3)],check=True)
         image.replace(output)
 
 

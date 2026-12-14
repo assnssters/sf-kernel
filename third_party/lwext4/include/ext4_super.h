@@ -49,6 +49,15 @@ extern "C" {
 #include <ext4_config.h>
 #include <ext4_types.h>
 #include <ext4_misc.h>
+#include <ext4_crc32.h>
+
+/* metadata_csum_seed stores the initial CRC independently of the current UUID. */
+static inline uint32_t ext4_metadata_seed(const struct ext4_sblock *sb)
+{
+	if (ext4_get32(sb, features_incompatible) & EXT4_FINCOM_BG_USE_META_CSUM)
+		return ext4_get32(sb, checksum_seed);
+	return ext4_crc32c(EXT4_CRC32_INIT, sb->uuid, sizeof(sb->uuid));
+}
 
 /**@brief   Blocks count get stored in superblock.
  * @param   s superblock descriptor
