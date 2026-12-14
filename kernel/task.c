@@ -238,6 +238,7 @@ int task_clone(u64 flags, u64 stack, u64 ptid, u64 ctid, u64 tls) {
     t->ppid = current->pid;
     t->pgid=current->pgid; t->sid=current->sid;
     t->tty=current->tty;
+    t->detached_console=current->detached_console;
     t->umask=current->umask;
     t->denied=current->denied;
     t->cmdlen=current->cmdlen; memcpy(t->cmdline,current->cmdline,t->cmdlen);
@@ -293,6 +294,7 @@ int nt_spawn(const char *path,const char *cwd,const Args *args,const int *stdio,
     if (!t) return -E_AGAIN;
     t->ppid=parent->pid; t->pgid=parent->pgid; t->sid=parent->sid;
     t->tty=parent->tty;
+    t->detached_console=parent->detached_console;
     t->denied=parent->denied|denied;
     t->nt_child=true; t->suspended=suspended; t->umask=parent->umask;
     strcopy(t->cwd,PATH_MAX,cwd);
@@ -386,6 +388,7 @@ static void finish_code(Task *t, int status,u32 code) {
         if (peer->pid==t->pid && peer->state!=UNUSED && peer->state!=ZOMBIE) last=false;
     }
     if (last) unlock_records(t->pid,NULL);
+    if (last && t->pid==t->sid) tty_end_session(t->sid);
 #ifndef __aarch64__
     if (last && t->abi==WINDOWS) nt_flush_views(t);
     if (last) display_detach(t->pid);
@@ -448,7 +451,7 @@ int send_signal(int tid, unsigned sig) {
     if (!t || t->state == ZOMBIE || t->state==WAIT_SHUTDOWN) return -E_SRCH;
     if (sig > 64) return -E_INVAL;
     if (!sig) return 0;
-    if (t->actions[sig-1].handler == 1 || (sig==17 && !t->actions[sig-1].handler)) return 0;
+    if (t->actions[sig-1].handler == 1 || ((sig==17 || sig==28) && !t->actions[sig-1].handler)) return 0;
     u64 bit = 1ull << (sig-1);
     t->sender[sig-1] = current->pid;
     t->pending |= bit;
@@ -501,7 +504,7 @@ static void deliver(void) {
     if (current->abi==WINDOWS) { nt_abort(current->pid,idx+1); return; }
 #endif
     Action a = current->actions[idx];
-    if (a.handler == 1 || (!a.handler && idx == 16)) return;
+    if (a.handler == 1 || (!a.handler && (idx==16 || idx==27))) return;
     if (!a.handler || idx == 8) { finish(current, idx+1); return; }
 #ifdef __aarch64__
     arm_deliver(idx,&a);

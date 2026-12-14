@@ -14,6 +14,7 @@
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
+#include "pty.h"
 
 #define CHECK(cond) do { if (!(cond)) { dprintf(2,"FAIL init.c line %d errno %d %s\n",__LINE__,errno,#cond); _exit(1); } } while (0)
 #define SAY(text) write(1,text "\n",sizeof(text))
@@ -182,6 +183,8 @@ int main(void) {
     memory();
     lifecycle();
     tasks();
+    CHECK(!pty_check());
+    SAY("[pass] PTY isolation, canonical and raw I/O, resize, interrupt and hangup");
     run("/bin/check",42);
     run("/bin/dynamic",0);
     run("/bin/glibc",0);

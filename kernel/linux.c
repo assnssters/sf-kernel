@@ -55,6 +55,8 @@ static int stat_node(Node *node, u64 dst) {
     struct Stat st = {.dev=1, .ino=(u64)node / sizeof(Node), .nlink=!!*node->path, .mode=node->mode,
                       .size=node->size, .blksize=4096, .blocks=(node->size + 511)/512};
     if (node->disk) { st.dev=2; st.ino=node->ino; st.nlink=node->links; }
+    if (node->kind==PTMX) st.rdev=(5<<8)|2;
+    if (node->kind==PTS) st.rdev=(136<<8)|node->ino;
     st.uid=node->uid; st.gid=node->gid;
     st.times[0].sec=node->atime; st.times[1].sec=st.times[2].sec=node->mtime;
     return copyout(dst, &st, sizeof(st)) ? 0 : -E_FAULT;
@@ -85,6 +87,7 @@ static int statfs(Node *n,u64 dst) {
     if (n->disk) {
         int rc=volume_stats(&st); if (rc) return rc;
     } else if (equal(n->path,"/proc") || starts(n->path,"/proc/")) st.type=0x9fa0;
+    else if (n->kind==PTS || equal(n->path,"/dev/pts")) st.type=0x1cd1;
     else if (equal(n->path,"/sys") || starts(n->path,"/sys/")) st.type=0x62656572;
     else if (n->tmpfs || equal(n->path,"/dev") || starts(n->path,"/dev/")) {
         st.type=0x01021994; st.flags=32; st.blocks=st.bfree=st.bavail=free_pages();
@@ -109,11 +112,13 @@ static int statx(int fd,u64 name,unsigned flags,u64 ptr) {
     } st={.mask=0x7ff,.blksize=4096,.links=n->disk?n->links:!!*n->path,.mode=n->mode,.uid=n->uid,.gid=n->gid,
           .ino=n->disk?n->ino:(u64)n/sizeof(*n),.size=n->size,.blocks=(n->size+511)/512,.minor=n->disk?2:1,
           .atime={n->atime,0},.ctime={n->mtime,0},.mtime={n->mtime,0}};
+    if (n->kind==PTMX) { st.rmajor=5; st.rminor=2; }
+    if (n->kind==PTS) { st.rmajor=136; st.rminor=n->ino; }
     return copyout(ptr,&st,sizeof(st))?0:-E_FAULT;
 }
 static i64 seek(int fd, i64 offset, int whence) {
     Object *o = object(fd, FILE_OBJ);
-    if (object(fd,PIPE_OBJ) || object(fd,SOCK_OBJ) || (o && o->node->kind==CONSOLE)) return -E_SPIPE;
+    if (object(fd,PIPE_OBJ) || object(fd,SOCK_OBJ) || (o && is_tty(o->node))) return -E_SPIPE;
     if (!o) o=object(fd,MEMFD_OBJ);
     if (!o) return -E_BADF;
     u64 size=o->type==MEMFD_OBJ?((Memfd *)o->private)->size:o->node->size;
@@ -130,6 +135,13 @@ static i64 vector_io(int fd, u64 vec, int n, bool write) {
         struct { u64 base, len; } v;
         if (!copyin(&v, vec+i*sizeof(v), sizeof(v))) return total ? total : -E_FAULT;
         i64 rc = write ? file_write(fd, v.base, v.len, NULL) : file_read(fd, v.base, v.len, NULL);
+        /* Do not restart a readv/writev after transferring an earlier vector.
+         * A retried syscall would repeat the bytes already consumed. */
+        if (current->state==IO_WAIT) {
+            if (!total) return rc;
+            current->state=READY; current->wake_at=0;
+            break;
+        }
         if (rc < 0) return total ? total : rc;
         total += rc;
         if ((u64)rc < v.len) break;
@@ -409,12 +421,12 @@ static i64 dispatch(Syscall *f) {
         if (off>=in->node->size) return 0;
         size_t count=MIN(d,in->node->size-off);
         Object *out=object(a,FILE_OBJ);
-        if (!out || out->node->kind!=CONSOLE || !(out->flags&3)) return -E_INVAL;
-        if (host_stdio) serial_output(out->stream==2?2:1,(const char *)in->node->data+off,count);
-        else for (size_t i=0;i<count;i++) tty_putc(out->tty,in->node->data[off+i]);
-        off+=count;
+        if (!out || !is_tty(out->node) || !(out->flags&3)) return -E_INVAL;
+        i64 done=tty_write(out,(const char *)in->node->data+off,count);
+        if (done<0 || current->state==IO_WAIT) return done;
+        off+=done;
         if (!c) in->pos=off; else if (!copyout(c,&off,8)) return -E_FAULT;
-        return count;
+        return done;
     }
     case 56: return task_clone(a,b,c,d,e);
     case 57: case 58: return task_clone(17,0,0,0,0);
@@ -604,11 +616,28 @@ static i64 dispatch(Syscall *f) {
     case 109: case 121: case 124: {
         Task *t=a?task_find(a):current;
         if (!t || t->state==ZOMBIE) return -E_SRCH;
-        if (f->rax==109) { t->pgid=b?(int)b:t->pid; return 0; }
+        if (f->rax==109) {
+            int group=b?(int)b:t->pid;
+            if (group<0) return -E_INVAL;
+            if (t->pid!=current->pid && t->ppid!=current->pid) return -E_SRCH;
+            if (t->sid!=current->sid || t->pid==t->sid) return -E_PERM;
+            if (group!=t->pid) {
+                unsigned i=0;
+                for (;i<MAX_TASK;i++) {
+                    Task *member=task_at(i);
+                    if (member && member->sid==t->sid && member->pgid==group) break;
+                }
+                if (i==MAX_TASK) return -E_PERM;
+            }
+            t->pgid=group; return 0;
+        }
         return f->rax==121?t->pgid:t->sid;
     }
     case 111: return current->pgid;
-    case 112: return current->sid=current->pgid=current->pid;
+    case 112:
+        if (current->pgid==current->pid) return -E_PERM;
+        current->detached_console=true;
+        return current->sid=current->pgid=current->pid;
     case 102: case 104: case 107: case 108: return 0;
     case 110: return current->ppid;
     case 158:

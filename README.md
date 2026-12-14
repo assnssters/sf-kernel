@@ -23,7 +23,7 @@ make -j8 all build/shell.img build/sfos/boot.img
 ./run.sh gui
 ```
 
-`./run.sh test` boots the kernel and checks 37 serial markers and the exit status. `./run.sh gui` opens the small offline Bash image. For a serial terminal, use `./run.sh` or `make shell`. At the `sf#` prompt, try `uname -a`, `hello.exe | cat` and, in the QEMU window, `xstart`.
+`./run.sh test` boots the kernel and checks 38 serial markers and the exit status. `./run.sh gui` opens the small offline Bash image. For a serial terminal, use `./run.sh` or `make shell`. At the `sf#` prompt, try `uname -a`, `hello.exe | cat` and, in the QEMU window, `xstart`.
 
 ### Desktop and terminals
 
@@ -41,6 +41,8 @@ make -j8 all build/shell.img build/sfos/boot.img
 | Esc | Dismiss a menu or return to Bash |
 
 Run `sf-xwininfo -root` and `sf-wayland-info` on tty2 to inspect a desktop running on tty1. The terminals share files. Type `exit` on tty1 to flush the volume and shut down.
+
+On both architectures, opening `/dev/ptmx` allocates one of 16 pseudo-terminal pairs. Use `grantpt`, `unlockpt` and `ptsname` to open the slave in `/dev/pts`. Each pair has its own input queue, terminal settings, window size and foreground process group. The [shared guest test](tests/pty.h) runs against musl on x86-64 and glibc on ARM64.
 
 ## SFOS and WinMNG
 

@@ -245,7 +245,7 @@ app-gui: app-image
 app-screenshot: app-image
 	python3 tools/screenshot.py --app $(MACHINE)
 
-build/root/init: tests/init.c
+build/root/init: tests/init.c tests/pty.h
 	@mkdir -p $(@D)
 	musl-gcc $(ELFFLAGS) $< -o $@
 build/root/bin/check: tests/check.c

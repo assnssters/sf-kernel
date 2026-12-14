@@ -15,6 +15,7 @@
 #include <sys/utsname.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include "pty.h"
 
 #define CHECK(x) do { if (!(x)) { printf("FAIL %d %s errno=%d\n",__LINE__,#x,errno); return 1; } } while (0)
 static __thread int local=17;
@@ -55,6 +56,8 @@ int main(int argc,char **argv) {
     CHECK(!pthread_create(&thread,NULL,worker,buf));
     CHECK(!pthread_join(thread,&result) && result==buf && local==27);
     puts("[pass] glibc pthread, TLS, timer, futex and join");
+    CHECK(!pty_check());
+    puts("[pass] PTY isolation, canonical and raw I/O, resize, interrupt and hangup");
     int fd=open("/vol/arm.txt",O_CREAT|O_RDWR|O_TRUNC,0644);
     CHECK(fd>=0 && write(fd,"SF arm64",8)==8 && !fsync(fd));
     CHECK(pread(fd,buf,8,0)==8 && !memcmp(buf,"SF arm64",8));

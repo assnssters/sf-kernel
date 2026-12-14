@@ -380,7 +380,7 @@ make -s -j8 test DOCKER_EXPORT="$PWD/export.tar"
 
 | Bộ thử | Số điểm kiểm tra | Bằng chứng |
 | --- | ---: | --- |
-| Kernel, ELF, PE, bộ nhớ, luồng, tín hiệu | 37 | [Serial](docs/serial.log), [VGA](docs/capture.log) |
+| Kernel, ELF, PE, bộ nhớ, luồng, tín hiệu và PTY | 38 | [Serial](docs/serial.log), [VGA](docs/capture.log) |
 | `test-shell` và `shell-screenshot` | 16 + 2 | [Serial qua PTY](docs/shell.log), [PS/2 và VGA](docs/shell-capture.log) |
 | `test-storage` | 15 | [ext2/ATA, ext3 và ext4/virtio qua hai lần boot](docs/storage.log) |
 | `test-formats` | 6 | [Thư mục, tar, gzip, xz, zstd, raw](docs/formats.log) |
@@ -392,7 +392,9 @@ make -s -j8 test DOCKER_EXPORT="$PWD/export.tar"
 
 `make test-windows` kiểm tra hai lần khởi động SFOS, các ứng dụng Windows nguyên bản, runtime, driver thử nghiệm và `./run.sh exe`. Tiến trình con ghi đầu tệp qua vùng nhớ dùng chung. Tiến trình cha ghi 7 byte cuối sau khi đóng các handle. Bài thử đọc lại cả hai phần trên ext4 ngay sau khi khởi động lại, trước khi chạy lại chương trình tạo tệp. Xem [log Windows](docs/windows.log), [ảnh console](docs/windows.png) và [log APT](docs/apt.log) để đối chiếu các lượt kiểm tra riêng.
 
-Trong 37 điểm kiểm tra gốc, PID 1 dùng musl tĩnh gọi `fork` và `execve` để chạy lần lượt các chương trình ELF và PE. Chương trình Windows cuối cùng ghi `win32` vào `\Device\HarddiskVolume1\Tmp\shared.txt`. PID 1 đọc lại đúng 5 byte từ `/tmp/shared.txt` trước khi báo thành công.
+Trong 38 điểm kiểm tra, PID 1 dùng musl tĩnh gọi `fork` và `execve` để chạy lần lượt các chương trình ELF và PE. Chương trình Windows cuối cùng ghi `win32` vào `\Device\HarddiskVolume1\Tmp\shared.txt`. PID 1 đọc lại đúng 5 byte từ `/tmp/shared.txt` trước khi báo thành công.
+
+Cả x86-64 và ARM64 hỗ trợ tối đa 16 cặp PTY qua `/dev/ptmx` và `/dev/pts`. [Bài thử chung](tests/pty.h) kiểm tra hàng đợi riêng, chế độ nhập theo dòng và nhập thô, đổi kích thước, Ctrl+C và đóng kết nối.
 
 - [PID 1 Linux](tests/init.c) và [ứng dụng Windows](tests/windows.c) đọc thanh ghi `CS` để kiểm tra đặc quyền Ring 3. PID 1 cũng kiểm tra mã thoát của từng tiến trình con.
 - Dòng `vector=14 ... error=0x7` xuất hiện vì một tiến trình con cố ý ghi vào trang chỉ đọc. Tiến trình cha kiểm tra `SIGSEGV` rồi tiếp tục. Bộ thử còn đối chiếu số trang trống sau khi bỏ ánh xạ 5 MiB, sau hai lần `execve` với tệp bị cắt ngắn và sau 32 chu kỳ `fork`/`exit`/`wait`.

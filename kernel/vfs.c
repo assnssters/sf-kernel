@@ -76,6 +76,8 @@ static int mount_list(char *buf) {
         "proc /proc proc rw 0 0\nsysfs /sys sysfs ro 0 0\ndevtmpfs /dev devtmpfs rw 0 0\n";
     if (external_root) list="proc /proc proc rw 0 0\nsysfs /sys sysfs ro 0 0\ndevtmpfs /dev devtmpfs rw 0 0\n";
     size_t n=strlen(list); memcpy(buf,list,n);
+    const char devpts[]="devpts /dev/pts devpts rw 0 0\n";
+    memcpy(buf+n,devpts,sizeof(devpts)-1); n+=sizeof(devpts)-1;
     if (volume_ready) {
         const char *ext=external_root?"/dev/vda / ext4 rw 0 0\n":"/dev/vda /vol ext4 rw 0 0\n";
         memcpy(buf+n,ext,strlen(ext)); n+=strlen(ext);
@@ -188,6 +190,8 @@ void vfs_init(void) {
     mounts[0]=lookup("/tmp",false);
     mounts[0]->tmpfs=1; mounts[0]->mode=0041777;
     if (!external_root) vfs_mount("/root/AppData/Local/Temp","tmpfs");
+    add("/dev/pts",DIRECTORY,NULL,0);
+    add("/dev/ptmx",PTMX,NULL,0);
     add("/dev/console", CONSOLE, NULL, 0);
     add("/dev/tty",CONSOLE,NULL,0);
     add("/dev/ttyS0",CONSOLE,NULL,0);
@@ -221,6 +225,13 @@ void vfs_init(void) {
     add("/sys/kernel/arch", REGULAR, arch, sizeof(arch) - 1);
     add("/sys/kernel/free_pages", FREE_PAGES, NULL, 0);
     logstr("[vfs] dev, proc, sys, tmp mounted\n");
+}
+Node *devpts_add(unsigned index) {
+    char name[24]="/dev/pts/";
+    digits(name+9,index,10,0);
+    Node *n=add(name,PTS,NULL,0);
+    if (n) { n->ino=index; n->mode=0020620; }
+    return n;
 }
 void invalidate_inode(u32 ino) {
     for (unsigned i=0;i<count;i++) {
@@ -578,6 +589,7 @@ static void close_file(Object *o) {
     Object **link=&node->opened;
     while (*link!=o) link=&(*link)->next_file;
     *link=o->next_file;
+    if (node->kind==PTMX || node->kind==PTS) tty_close(o);
     if ((o->posix_delete || (node->delete_pending && !node->opened)) && !removable(node)) {
         if (node->tmpfs) unlink_tmp(node);
         else volume_change(node->kind==DIRECTORY?RMDIR:REMOVE_FILE,node->path,NULL,0);
@@ -746,21 +758,20 @@ int open_file(const char *path, unsigned flags, bool fold) {
     if (fd < 0) return fd;
     Object *o = object(fd, FILE_OBJ);
     o->node = node;
-    if (node->kind==CONSOLE) {
-        o->tty=current->tty;
-        if (starts(node->path,"/dev/tty") && node->path[8]>='1' && node->path[8]<'1'+TTY_COUNT)
-            o->tty=node->path[8]-'1';
-        if (equal(node->path,"/dev/ttyS0")) o->tty=0;
+    o->flags = flags;
+    if (is_tty(node)) {
+        int rc=tty_open(o);
+        if (rc) { o->node=NULL; close_fd(fd); return rc; }
+        node=o->node; /* /dev/tty can refer to the session's PTY slave. */
     }
     o->next_file=node->opened; node->opened=o;
-    o->flags = flags;
     if (flags & 0x80000) current->files->cloexec |= 1u << fd;
     return fd;
 }
 int close_fd(int fd) {
     Files *f = current->files;
     if ((unsigned)fd >= MAX_FD || !f->slot[fd]) return -E_BADF;
-    if (f->slot[fd]->type==FILE_OBJ) unlock_records(current->pid,f->slot[fd]->node);
+    if (f->slot[fd]->type==FILE_OBJ && f->slot[fd]->node) unlock_records(current->pid,f->slot[fd]->node);
     object_put(f->slot[fd]);
     f->slot[fd] = NULL;
     f->handle_flags[fd] = 0;
@@ -832,7 +843,7 @@ i64 file_read(int fd, u64 dst, size_t n, u64 *offset) {
     Object *o = object(fd, FILE_OBJ);
     if (!o || (o->flags & 3) == 1) return -E_BADF;
     Node *node = o->node;
-    if (node->kind==CONSOLE) return tty_read(o,dst,n);
+    if (is_tty(node)) return offset?-E_SPIPE:tty_read(o,dst,n);
     if (node->kind==RANDOM) return random_bytes(dst,n);
     if (node->kind == DIRECTORY) return -E_ISDIR;
     if (node->kind == ZERO) {
@@ -961,10 +972,7 @@ i64 file_write(int fd, u64 src, size_t n, u64 *offset) {
         kfree(buf);
         if (done>0) *pos+=done;
         return done;
-    } else if (node->kind == CONSOLE) {
-        const char *s = (const char *)src;
-        if (host_stdio) serial_output(o->stream==2?2:1,s,n);
-        else for (size_t i = 0; i < n; i++) tty_putc(o->tty,s[i]);
-    } else if (node->kind != NULLDEV && node->kind != ZERO) return -E_ROFS;
+    } else if (is_tty(node)) return offset?-E_SPIPE:tty_write(o,(const char *)src,n);
+    else if (node->kind != NULLDEV && node->kind != ZERO) return -E_ROFS;
     return n;
 }

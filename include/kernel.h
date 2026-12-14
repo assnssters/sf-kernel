@@ -146,7 +146,7 @@ typedef struct {
 void volume_performance(DiskPerformance *);
 #endif
 
-enum { E_PERM=1, E_NOENT=2, E_SRCH=3, E_INTR=4, E_IO=5, E_2BIG=7, E_NOEXEC=8, E_BADF=9,
+enum { E_PERM=1, E_NOENT=2, E_SRCH=3, E_INTR=4, E_IO=5, E_NXIO=6, E_2BIG=7, E_NOEXEC=8, E_BADF=9,
        E_CHILD=10, E_AGAIN=11, E_NOMEM=12, E_ACCES=13, E_FAULT=14, E_BUSY=16, E_EXIST=17, E_XDEV=18,
        E_NODEV=19, E_NOTDIR=20, E_ISDIR=21, E_INVAL=22, E_MFILE=24, E_NOTTY=25, E_FBIG=27,
        E_SPIPE=29, E_ROFS=30, E_NOLCK=37, E_NOSYS=38, E_NOTEMPTY=39, E_OPNOTSUPP=95, E_TIMEDOUT=110 };
@@ -160,7 +160,7 @@ void policy_init(void);
 bool permitted(enum Permission);
 unsigned policy_exec(const char *);
 bool policy_memory(u64);
-enum NodeKind { REGULAR, DIRECTORY, CONSOLE, ZERO, NULLDEV, PROC, FREE_PAGES, TMPFILE, RANDOM, PROCS, MOUNTS, SYMLINK, CMDLINE, MAPS, MEMINFO, NETDEV, ROUTES };
+enum NodeKind { REGULAR, DIRECTORY, CONSOLE, ZERO, NULLDEV, PROC, FREE_PAGES, TMPFILE, RANDOM, PROCS, MOUNTS, SYMLINK, CMDLINE, MAPS, MEMINFO, NETDEV, ROUTES, PTMX, PTS };
 typedef struct Node {
     char path[PATH_MAX];
     enum NodeKind kind;
@@ -242,6 +242,7 @@ typedef struct {
     u32 access[MAX_FD];
 } Files;
 void vfs_init(void);
+Node *devpts_add(unsigned);
 Node *lookup(const char *, bool);
 bool same_file(const Node *,const Node *);
 u32 node_id(const Node *);
@@ -311,9 +312,13 @@ int vfs_unmount(const char *);
 int tty_ioctl(int,unsigned,u64);
 void tty_poll(void);
 #define TTY_COUNT 4
-bool tty_ready(unsigned);
+static inline bool is_tty(const Node *n) { return n->kind==CONSOLE || n->kind==PTMX || n->kind==PTS; }
+int tty_open(Object *);
+void tty_close(Object *);
+void tty_end_session(int);
+unsigned tty_events(Object *);
 i64 tty_read(Object *,u64,size_t);
-void tty_putc(unsigned,char);
+i64 tty_write(Object *,const char *,size_t);
 void video_char(unsigned,char);
 void video_switch(unsigned);
 int display_ioctl(unsigned,unsigned,u64);
@@ -360,6 +365,7 @@ typedef struct task_struct {
     u64 robust,io_deadline,alarm;
     int pgid, sid;
     u8 tty;
+    bool detached_console;
     u32 dns_address;
     int dns_state;
     char dns_name[256];

@@ -1427,7 +1427,7 @@ static u32 dispatch(u32 nr, u64 *a) {
             current->vm->console_handler=a[2]; return SUCCESS;
         }
         Object *o=object(slot(a[0]),FILE_OBJ);
-        if (!o || o->node->kind!=CONSOLE) return INVALID_HANDLE;
+        if (!o || (o->node->kind!=CONSOLE && o->node->kind!=PTS)) return INVALID_HANDLE;
         return tty_ioctl(slot(a[0]),a[1]==2?0x5413:a[1]?0x5402:0x5401,a[2])?FAULT:SUCCESS;
     }
     case NtCreateEvent: case NtCreateSemaphore: case NtCreateMutant:

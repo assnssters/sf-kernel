@@ -17,7 +17,7 @@ static unsigned ready(int fd) {
         if (o->flags&1) return p->ends<2?8:p->used<sizeof(p->data)?4:0;
         return (p->used?1:0)|(p->ends<2?16:0);
     }
-    if (o->type==FILE_OBJ && o->node->kind==CONSOLE) return 4|tty_ready(o->tty);
+    if (o->type==FILE_OBJ && is_tty(o->node)) return tty_events(o);
     return 5;
 }
 static bool wait_for(i64 ms) {

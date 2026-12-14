@@ -26,7 +26,7 @@ $(ARMDIR)/entry.o: arch/aarch64/entry.S
 $(ARMDIR)/hello: examples/hello.c
 	@mkdir -p $(@D)
 	$(ARMCC) $(ELFFLAGS) $< -o $@
-$(ARMDIR)/check: tests/arm64.c
+$(ARMDIR)/check: tests/arm64.c tests/pty.h
 	@mkdir -p $(@D)
 	$(ARMCC) $(filter-out -static,$(ELFFLAGS)) -pthread $< -o $@
 $(ARMDIR)/%.elf: $(ARMDIR)/%.cpio $(ARMOBJ) arch/aarch64/link.ld

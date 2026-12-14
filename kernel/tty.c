@@ -9,17 +9,101 @@ typedef struct {
     bool video;
     u8 queue[4096];
 } Terminal;
+typedef struct {
+    Terminal input;
+    Pipe output;
+    Node *slave;
+    int session;
+    u16 size[4];
+    bool locked,hung_up,opened;
+} Pty;
+/* A PTY session keeps its originating display VT. Only its stream, line
+ * discipline and foreground job belong to the new controlling terminal. */
+static Pty *pairs[16];
 static Terminal consoles[TTY_COUNT];
 static unsigned active;
+static const Termios defaults={0x500,5,0xbf,0x8a3b,0,{3,28,127,21,4,0,1,0,17,19,26,0,18,15,23,22},38400,38400};
 static Terminal *terminal(unsigned index) {
-    Terminal *t=&consoles[index];
+    if (index>=TTY_COUNT) return &pairs[index-TTY_COUNT]->input;
+    Terminal *t=consoles+index;
     if (!t->foreground) {
         t->foreground=1;
-        t->term=(Termios){0x500,5,0xbf,0x8a3b,0,{3,28,127,21,4,0,1,0,17,19,26,0,18,15,23,22},38400,38400};
+        t->term=defaults;
     }
     return t;
 }
-void tty_putc(unsigned index,char c) {
+static Pty *session_pty(void) {
+    for (unsigned i=0;i<COUNT(pairs);i++)
+        if (pairs[i] && !pairs[i]->hung_up && pairs[i]->session==current->sid) return pairs[i];
+    return NULL;
+}
+int tty_open(Object *o) {
+    Node *n=o->node;
+    if (n->kind==PTMX) {
+        unsigned i=0;
+        while (i<COUNT(pairs) && pairs[i]) i++;
+        if (i==COUNT(pairs)) return -E_AGAIN;
+        Pty *p=kmalloc(sizeof(*p));
+        if (!p) return -E_NOMEM;
+        p->slave=devpts_add(i);
+        if (!p->slave) { kfree(p); return -E_NOMEM; }
+        p->input.term=defaults; p->locked=true;
+        o->tty=TTY_COUNT+i; pairs[i]=p;
+        return 0;
+    }
+    if (equal(n->path,"/dev/tty") && current->detached_console) {
+        Pty *p=session_pty();
+        if (!p) return -E_NXIO;
+        o->node=n=p->slave;
+    }
+    if (n->kind==PTS) {
+        Pty *p=pairs[n->ino];
+        if (!p || p->hung_up || p->locked) return -E_IO;
+        if (!(o->flags&256) && current->detached_console && current->pid==current->sid && !p->session && !session_pty()) {
+            p->session=current->sid; p->input.foreground=current->pgid;
+        }
+        o->tty=TTY_COUNT+n->ino; p->opened=true;
+        return 0;
+    }
+    o->tty=current->tty;
+    if (starts(n->path,"/dev/tty") && n->path[8]>='1' && n->path[8]<'1'+TTY_COUNT) o->tty=n->path[8]-'1';
+    if (equal(n->path,"/dev/ttyS0")) o->tty=0;
+    return 0;
+}
+static void notify(Pty *p,unsigned sig) {
+    if (!p->session || !p->input.foreground) return;
+    for (unsigned i=0;i<MAX_TASK;i++) {
+        Task *t=task_at(i);
+        if (t && t->tid==t->pid && t->sid==p->session && t->pgid==p->input.foreground) send_signal(t->tid,sig);
+    }
+}
+void tty_end_session(int sid) {
+    for (unsigned i=0;i<COUNT(pairs);i++) {
+        Pty *p=pairs[i];
+        if (!p || p->session!=sid) continue;
+        if (!p->hung_up) notify(p,1);
+        p->session=p->input.foreground=0;
+    }
+}
+void tty_close(Object *o) {
+    unsigned id=o->tty-TTY_COUNT;
+    Pty *p=pairs[id];
+    if (o->node->kind==PTMX) {
+        p->hung_up=true; p->slave->path[0]=0;
+        notify(p,1); /* SIGHUP to the foreground job */
+    }
+    if (p->hung_up && !p->slave->opened) { pairs[id]=NULL; kfree(p); }
+}
+static bool emit(Pty *p,char c) {
+    Pipe *out=&p->output;
+    bool crlf=c=='\n' && (p->input.term.out&5)==5;
+    if (out->used+1+crlf>sizeof(out->data)) return false;
+    if (crlf) out->data[(out->head+out->used++)%sizeof(out->data)]='\r';
+    out->data[(out->head+out->used++)%sizeof(out->data)]=c;
+    return true;
+}
+static void tty_putc(unsigned index,char c) {
+    if (index>=TTY_COUNT) { emit(pairs[index-TTY_COUNT],c); return; }
     if (!index) {
         if (host_stdio) serial_output(2,&c,1);
         else putc(c);
@@ -28,10 +112,30 @@ void tty_putc(unsigned index,char c) {
     if (consoles[index].video) video_char(index,c);
 #endif
 }
-bool tty_ready(unsigned index) { return consoles[index].ready!=0; }
+unsigned tty_events(Object *o) {
+    Terminal *t=terminal(o->tty);
+    if (o->tty<TTY_COUNT) return 4|!!t->ready;
+    Pty *p=pairs[o->tty-TTY_COUNT];
+    if (o->node->kind==PTMX) {
+        bool room=t->ready+t->editing<sizeof(t->queue);
+        return (p->output.used?1:0)|(room?4:0)|(p->opened && !p->slave->opened?16:0);
+    }
+    if (p->hung_up) return 1|8|16;
+    return (t->ready?1:0)|(p->output.used+2<=sizeof(p->output.data)?4:0);
+}
 i64 tty_read(Object *o,u64 dst,size_t n) {
     Terminal *t=terminal(o->tty);
     if (!n) return 0;
+    if (o->node->kind==PTMX) {
+        Pty *p=pairs[o->tty-TTY_COUNT]; Pipe *out=&p->output;
+        if (!out->used) return p->opened && !p->slave->opened?-E_IO:io_wait(o->flags);
+        n=MIN(n,out->used);
+        if (!vm_check(current->vm,dst,n,RW)) return -E_FAULT;
+        for (size_t i=0;i<n;i++) ((u8 *)dst)[i]=out->data[(out->head+i)%sizeof(out->data)];
+        out->head=(out->head+n)%sizeof(out->data); out->used-=n;
+        return n;
+    }
+    if (o->node->kind==PTS && pairs[o->tty-TTY_COUNT]->hung_up) return 0;
     if (!t->ready) return !(t->term.local&2) && !t->term.cc[6] ? 0 : io_wait(o->flags);
     if (!vm_check(current->vm,dst,MIN(t->ready,n),RW)) return -E_FAULT;
     size_t len=0;
@@ -48,11 +152,14 @@ static void input(unsigned index,u8 c) {
     Terminal *t=terminal(index);
     Termios *term=&t->term;
     bool echo=term->local&8, canonical=term->local&2;
+    if (c=='\r' && (term->in&128)) return;
     if ((term->in&256) && c=='\r') c='\n';
-    if ((term->local&1) && c==term->cc[0]) {
+    else if ((term->in&64) && c=='\n') c='\r';
+    if ((term->local&1) && c && c==term->cc[0]) {
         t->editing=0;
         if (echo) { tty_putc(index,'^'); tty_putc(index,'C'); tty_putc(index,'\n'); }
-        signal_group(t->foreground,2);
+        if (index>=TTY_COUNT) notify(pairs[index-TTY_COUNT],2);
+        else signal_group(t->foreground,2);
         return;
     }
     if (canonical && (c==term->cc[2] || c==8 || c==term->cc[3])) {
@@ -69,6 +176,23 @@ static void input(unsigned index,u8 c) {
     if (!canonical || c=='\n' || c==term->cc[4] || t->ready+t->editing==sizeof(t->queue)) {
         t->ready+=t->editing; t->editing=0;
     }
+}
+i64 tty_write(Object *o,const char *s,size_t n) {
+    if (o->tty<TTY_COUNT) {
+        if (host_stdio) serial_output(o->stream==2?2:1,s,n);
+        else for (size_t i=0;i<n;i++) tty_putc(o->tty,s[i]);
+        return n;
+    }
+    if (!n) return 0;
+    Pty *p=pairs[o->tty-TTY_COUNT];
+    if (p->hung_up) return -E_IO;
+    size_t i=0;
+    if (o->node->kind==PTMX) {
+        Terminal *t=&p->input;
+        while (i<n && t->ready+t->editing<sizeof(t->queue)) input(o->tty,s[i++]);
+    } else while (i<n && emit(p,s[i])) i++;
+    if (!i) return io_wait(o->flags);
+    return i;
 }
 static void activate(unsigned index) {
     if (index>=TTY_COUNT || index==active) return;
@@ -147,12 +271,30 @@ void tty_poll(void) {
 #endif
 int tty_ioctl(int fd,unsigned request,u64 ptr) {
     Object *o=object(fd,FILE_OBJ);
-    if (!o || o->node->kind!=CONSOLE) return -E_NOTTY;
+    if (!o || !is_tty(o->node)) return -E_NOTTY;
     Terminal *t=terminal(o->tty);
+    Pty *p=o->tty>=TTY_COUNT?pairs[o->tty-TTY_COUNT]:NULL;
+    bool master=o->node->kind==PTMX;
+    if (master) {
+        int value;
+        switch (request) {
+        case 0x80045430: return copyout(ptr,&p->slave->ino,4)?0:-E_FAULT; /* TIOCGPTN */
+        case 0x40045431: /* TIOCSPTLCK */
+            if (!copyin(&value,ptr,4)) return -E_FAULT;
+            p->locked=value!=0; return 0;
+        case 0x80045439: value=p->locked; return copyout(ptr,&value,4)?0:-E_FAULT;
+        case 0x5441: /* TIOCGPTPEER */
+            if ((ptr&~(u64)(3|256|2048|0x80000)) || (ptr&3)==3) return -E_INVAL;
+            if (lookup(p->slave->path,false)!=p->slave) return -E_IO;
+            return open_file(p->slave->path,ptr,false);
+        case 0x541b: return copyout(ptr,&p->output.used,4)?0:-E_FAULT;
+        }
+    }
+    if (p && p->hung_up) return -E_IO;
 #ifndef __aarch64__
-    if (request==SF_DISPLAY_INFO || request==SF_DISPLAY_CAPTURE)
+    if (!p && (request==SF_DISPLAY_INFO || request==SF_DISPLAY_CAPTURE))
         return current->tty==o->tty?display_read(request,ptr):-E_ACCES;
-    if ((request>=SF_DISPLAY_OPEN && request<=SF_DISPLAY_CLOSE) || request==SF_DISPLAY_SURFACE) {
+    if (!p && ((request>=SF_DISPLAY_OPEN && request<=SF_DISPLAY_CLOSE) || request==SF_DISPLAY_SURFACE)) {
         if (current->tty!=o->tty || (request==SF_DISPLAY_OPEN && t->foreground!=current->pgid)) return -E_ACCES;
         return display_ioctl(o->tty,request,ptr);
     }
@@ -167,17 +309,60 @@ int tty_ioctl(int fd,unsigned request,u64 ptr) {
         if (request==0x5404 || request==0x402c542d) t->ready=t->editing=0;
         if (!(t->term.local&2)) { t->ready+=t->editing; t->editing=0; }
         return 0;
-    case 0x540e:
-        current->tty=o->tty; t->foreground=current->pgid; t->video=true; return 0;
-    case 0x540f: return copyout(ptr,&t->foreground,4)?0:-E_FAULT;
-    case 0x5410: return copyin(&t->foreground,ptr,4)?0:-E_FAULT;
-    case 0x5413: return copyout(ptr,size,sizeof(size))?0:-E_FAULT;
+    case 0x540b: /* TCFLSH */
+        if (ptr>2) return -E_INVAL;
+        if (ptr!=1) t->ready=t->editing=0;
+        if (p && ptr!=0) p->output.used=0;
+        return 0;
+    case 0x540e: /* TIOCSCTTY */
+        if (p) {
+            Pty *owned=session_pty();
+            if (master || current->sid!=current->pid || !current->detached_console ||
+                (p->session && p->session!=current->sid) || (owned && owned!=p)) return -E_PERM;
+            p->session=current->sid; t->foreground=current->pgid; return 0;
+        }
+        if (session_pty()) return -E_PERM;
+        current->tty=o->tty; current->detached_console=false;
+        t->foreground=current->pgid; t->video=true; return 0;
+    case 0x540f:
+        if (p && !master && p->session!=current->sid) return -E_NOTTY;
+        return copyout(ptr,&t->foreground,4)?0:-E_FAULT;
+    case 0x5410: { /* TIOCSPGRP */
+        int pgid;
+        if (!copyin(&pgid,ptr,4)) return -E_FAULT;
+        if (pgid<=0) return -E_INVAL;
+        if (p) {
+            if (p->session!=current->sid) return -E_NOTTY;
+            unsigned i=0;
+            for (;i<MAX_TASK;i++) {
+                Task *job=task_at(i);
+                if (job && job->sid==current->sid && job->pgid==pgid) break;
+            }
+            if (i==MAX_TASK) return -E_PERM;
+        }
+        t->foreground=pgid; return 0;
+    }
+    case 0x5413: return copyout(ptr,p?p->size:size,sizeof(size))?0:-E_FAULT;
+    case 0x5414: /* TIOCSWINSZ */
+        if (!p) return -E_NOTTY;
+        if (!copyin(size,ptr,sizeof(size))) return -E_FAULT;
+        if (memcmp(p->size,size,sizeof(size))) {
+            memcpy(p->size,size,sizeof(size)); notify(p,28);
+        }
+        return 0;
+    case 0x5429:
+        if (!p || !p->session || (!master && p->session!=current->sid)) return -E_NOTTY;
+        return copyout(ptr,&p->session,4)?0:-E_FAULT;
     case 0x541b: return copyout(ptr,&t->ready,4)?0:-E_FAULT;
     case 0x5603: {
+        if (p) return -E_NOTTY;
         u16 state[]={active+1,0,(1u<<(TTY_COUNT+1))-1};
         return copyout(ptr,state,sizeof(state))?0:-E_FAULT;
     }
-    case 0x5606: if (!ptr || ptr>TTY_COUNT) return -E_INVAL; activate(ptr-1); return 0;
+    case 0x5606:
+        if (p) return -E_NOTTY;
+        if (!ptr || ptr>TTY_COUNT) return -E_INVAL;
+        activate(ptr-1); return 0;
     default: return -E_NOTTY;
     }
 }
