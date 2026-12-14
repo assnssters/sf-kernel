@@ -26,6 +26,7 @@ GLIBC ?= /lib/x86_64-linux-gnu/libc.so.6
 BASH_BIN ?= /bin/bash
 TINFO ?= /lib/x86_64-linux-gnu/libtinfo.so.6
 TERMINFO ?= $(firstword $(wildcard /lib/terminfo/l/linux /usr/share/terminfo/l/linux))
+XTERMINFO ?= $(firstword $(wildcard /lib/terminfo/x/xterm-256color /usr/share/terminfo/x/xterm-256color))
 ROOT := build/root/init build/root/bin/check build/root/bin/native.exe build/root/bin/dynamic \
         build/root/lib/ld-musl-x86_64.so.1 \
         build/root/lib64/ld-linux-x86-64.so.2 build/root/lib/x86_64-linux-gnu/libc.so.6 \
@@ -128,8 +129,8 @@ build/sfinit: user/init.c
 build/busybox: tools/distros.py
 	@mkdir -p $(@D)
 	PYTHONPATH=tools python3 -c 'from distros import source; import shutil; shutil.copyfile(source("busybox")/"bin/busybox", "$@")'
-build/shell.img: build/sfinit build/busybox $(BASH_BIN) $(TINFO) $(TERMINFO) $(ROOT) tools/pack.py
-	python3 tools/pack.py build/root build/shell.cpio --shell $< --bash $(BASH_BIN) $(TINFO) $(TERMINFO) build/busybox
+build/shell.img: build/sfinit build/busybox $(BASH_BIN) $(TINFO) $(TERMINFO) $(XTERMINFO) $(ROOT) tools/pack.py
+	python3 tools/pack.py build/root build/shell.cpio --shell $< --bash $(BASH_BIN) $(TINFO) $(TERMINFO) $(XTERMINFO) build/busybox
 	python3 tools/disk.py build/boot.bin build/kernel.bin build/shell.cpio $@
 
 build/$(IP)/%.o: $(IP)/%.c include/lwipopts.h include/arch/cc.h

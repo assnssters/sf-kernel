@@ -16,7 +16,11 @@ Sau khi cài các gói [bên dưới](#biên-dịch-và-chạy-thử), chạy `m
 
 Nhấn **Alt+Space** để tìm ứng dụng. Gõ `wallpaper` rồi nhấn Enter để chọn hình nền KDE. Trong Notes, nhấn **Ctrl+S** để lưu vào `~/Documents/Notes.txt` trên SFOS hoặc `/tmp/Notes.txt` trên ảnh Bash. Trên ảnh Bash, tệp mất khi tắt máy.
 
-Kéo thanh tiêu đề để di chuyển cửa sổ. Alt+1 và Alt+2 chuyển giữa hai desktop, giữ thêm Shift để mang theo cửa sổ đang dùng. Alt+D ẩn và khôi phục cửa sổ. Alt+Tab chuyển cửa sổ, Alt+Enter phóng to hoặc khôi phục, Alt+M thu nhỏ và Alt+F4 đóng. Ctrl+Alt+F1 đến F4 chuyển giữa bốn terminal độc lập. Esc đóng menu hoặc trả về Bash. `exit` ở tty1 đồng bộ đĩa và tắt máy. Xem thêm [hướng dẫn SF Desktop](https://github.com/assnssters/sf-desktop/blob/main/README.vi.md).
+Gõ `xstart terminal` để mở một cửa sổ Bash. Nhấn **Ctrl+Alt+T** để mở thêm cửa sổ. Mỗi cửa sổ có thư mục làm việc, lịch sử lệnh và nhóm tiến trình riêng. Gõ `tty` để xem tên thiết bị và `stty size` để xem số dòng, số cột. Ctrl+C chỉ ngắt lệnh ở cửa sổ đang dùng. `exit` đóng riêng cửa sổ đó.
+
+![Hai cửa sổ Bash độc lập trong QEMU, cửa sổ đầu chạy hello.exe](docs/terminals.png)
+
+Kéo thanh tiêu đề để di chuyển cửa sổ. Alt+1 và Alt+2 chuyển giữa hai desktop, giữ thêm Shift để mang theo cửa sổ đang dùng. Alt+D ẩn và khôi phục cửa sổ. Alt+Tab chuyển cửa sổ, Alt+Enter phóng to hoặc khôi phục, Alt+M thu nhỏ và Alt+F4 đóng. Ctrl+Alt+F1 đến F4 chuyển giữa bốn console. Esc đóng menu hoặc trả về console. Trong Terminal, Esc gửi vào chương trình đang chạy và Alt+Esc thoát desktop. `exit` ở tty1 đồng bộ đĩa và tắt máy. Xem thêm [hướng dẫn SF Desktop](https://github.com/assnssters/sf-desktop/blob/main/README.vi.md).
 
 ## Chạy WinMNG và quản lý dịch vụ Windows
 
@@ -126,7 +130,8 @@ sudo apt-get install build-essential binutils linux-libc-dev python3 python3-pil
     musl-tools gcc-mingw-w64-x86-64 qemu-system-x86 e2fsprogs dosfstools \
     curl ca-certificates openssl file busybox-static tar gzip xz-utils zstd fakeroot \
     ncurses-base libwayland-dev libwayland-bin wayland-protocols libxcb1-dev \
-    libxkbcommon0 xkb-data git x11-utils wayland-utils qemu-system-gui
+    libxkbcommon0 xkb-data git x11-utils wayland-utils qemu-system-gui \
+    x11proto-dev libvterm-dev fonts-dejavu-mono
 git submodule update --init --depth 1 -- user/sf-desktop
 make -j8 all build/shell.img
 make shell

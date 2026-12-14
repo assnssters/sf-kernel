@@ -6,7 +6,7 @@ import sys
 import time
 
 from PIL import Image, ImageChops
-from desktop_pixels import desktop_visible, has_color
+from desktop_pixels import desktop_visible, has_color, launcher_visible
 from qmp import receive, command, press, type_line
 
 prefix='screen-sfos' if any('virtio-blk' in arg for arg in sys.argv) else 'screen'
@@ -43,7 +43,7 @@ def desktop():
 
 def focused_client(remaining):
     image=snap()
-    for name,x in [('Clock',512),('Memory',570),('Notes',454),('Files',396)]:
+    for name,x in [('Clock',492),('Memory',550),('Notes',434),('Files',376),('Terminal',608)]:
         if name in remaining and image.getpixel((x,741))==(205,192,255):
             return name
 
@@ -80,7 +80,7 @@ def click(x,y):
 
 def launch(name):
     press(proc,'alt','spc')
-    wait(lambda: snap().getpixel((51,356))==(236,233,255),'Launcher did not open')
+    wait(lambda: launcher_visible(snap()),'Launcher did not open')
     if name=='files':
         snap().save(f'build/{prefix}-launcher.png')
     type_line(proc,name)
@@ -104,11 +104,112 @@ def cycle_to(target,clients):
     raise RuntimeError('Could not focus '+target)
 
 
-def leave():
+def leave(*keys):
     before=serial().count('[sfscreen] session ended')
-    press(proc,'esc')
+    press(proc,*(keys or ('esc',)))
     wait(lambda: serial().count('[sfscreen] session ended')>before and
          re.search(r'(?:sf|sfos)# $',serial()) and snap().size==(640,480),'Bash was not restored')
+
+
+def terminals():
+    global mouse
+    mouse=(516,654)
+    start=len(serial())
+    type_line(proc,'xstart terminal')
+    wait(lambda: 'X11 mapped Terminal' in serial()[start:] and focused_client({'Terminal'}),
+         'xstart did not launch Terminal')
+    first,second,full=(60,88),(262,288),(28,60)
+    cursor=(131,240,210)
+
+    def prompt(origin,line,path='/'):
+        # Require both the ANSI prompt and a complete caret on this row. A
+        # command's own echo can arrive well before its output under TCG.
+        x,y=origin
+        y+=19*line
+        col=x+9*(11+len(path))
+        def ready():
+            image=snap()
+            return (has_color(image,(col,y+1,col+2,y+18),cursor,34) and
+                    has_color(image,(x,y,x+64,y+19),cursor,20))
+        wait(ready,f'Missing Bash prompt in {origin} on row {line}')
+
+    prompt(first,0)
+    point(832,545)
+    for i,cmd in enumerate(('tty','uname -a','stty size','hello.exe' if prefix=='screen' else 'id -un')):
+        type_line(proc,cmd)
+        prompt(first,2*i+2)
+    type_line(proc,'cd /tmp')
+    prompt(first,9,'/tmp')
+    press(proc,'ctrl','alt','t')
+    wait(lambda: serial()[start:].count('X11 mapped Terminal')==2,'Ctrl+Alt+T failed')
+    prompt(second,0)
+    for i,cmd in enumerate(('tty','echo $TERM','pwd','ls /dev/pts','stty size')):
+        type_line(proc,cmd)
+        prompt(second,2*i+2)
+    snap().save(f'build/{prefix}-terminals.png')
+
+    # Edit in the middle of a command, then compare the rendered argument
+    # against the text printed by Bash, without a serial console shortcut.
+    for key in ('e','c','h','o','spc','a','c','left','b','right','d','ret'):
+        press(proc,key)
+    prompt(second,12)
+    image=snap()
+    x,y=second
+    y+=10*19
+    arg=image.crop((x+17*9,y,x+21*9,y+19))
+    result=image.crop((x,y+19,x+4*9,y+38))
+    if len(arg.getcolors())<4 or ImageChops.difference(arg,result).getbbox():
+        raise RuntimeError('Readline edit or rendered output differed')
+    type_line(proc,'tty >/tmp/ptb')
+    prompt(second,13)
+    press(proc,'alt','ret')
+    prompt(full,13)
+    type_line(proc,'stty size >>/tmp/ptb')
+    prompt(full,14)
+    press(proc,'alt','ret')
+    prompt(second,14)
+    type_line(proc,'stty size >>/tmp/ptb')
+    prompt(second,15)
+    press(proc,'alt','tab')
+    wait(lambda: snap().getpixel((260,265))==(25,26,42),'First terminal did not regain focus')
+    type_line(proc,'tty >pta; pwd >>pta')
+    prompt(first,10,'/tmp')
+    type_line(proc,'cat >>pta')
+    wait(lambda: snap().getpixel((60,88+11*19+4))==cursor,'First cat did not start')
+    press(proc,'alt','tab')
+    prompt(second,15)
+    type_line(proc,'cat >>/tmp/ptb')
+    wait(lambda: snap().getpixel((262,288+16*19+4))==cursor,'Second cat did not start')
+    press(proc,'ctrl','c')
+    prompt(second,17)
+    type_line(proc,'exit')
+    wait(lambda: ' status=0\n' in serial()[start:] and snap().getpixel((260,265))==(25,26,42),
+         'Second terminal did not exit cleanly')
+    type_line(proc,'still running')
+    wait(lambda: snap().getpixel((60,88+12*19+4))==cursor,'Ctrl+C reached the other PTY')
+    press(proc,'ctrl','c')
+    prompt(first,13,'/tmp')
+    press(proc,'alt','f4')
+    wait(lambda: serial()[start:].count(' status=0\n')==2 and not focused_client({'Terminal'}),
+         'Closing the terminal failed')
+    launch('terminal')
+    wait(lambda: serial()[start:].count('X11 mapped Terminal')==3,'Launcher did not reopen Terminal')
+    prompt(first,0)
+    leave('alt','esc')
+    if serial()[start:].count(' status=0\n')!=3 or serial()[start:].count('[Terminal] WM_DELETE_WINDOW')!=2:
+        raise RuntimeError('Terminal shutdown failed\n'+serial()[start:])
+    base=len(serial())
+    type_line(proc,'cat /tmp/pta /tmp/ptb')
+    wait(lambda: '/dev/pts/0\n/tmp\nstill running\n/dev/pts/1\n30 107\n18 80\n' in serial()[base:] and
+         re.search(r'(?:sf|sfos)# $',serial()[base:]),
+         'PTY names, shell directories, Ctrl+C isolation or window sizes differed')
+    base=len(serial())
+    type_line(proc,'echo /dev/pts/*')
+    # Bash echoes the command, then prints the unexpanded glob only when
+    # no slave is left. Readline can emit a reset sequence between them.
+    wait(lambda: serial()[base:].count('/dev/pts/*\n')==2 and re.search(r'(?:sf|sfos)# $',serial()[base:]),
+         'Leaked PTY after closing Terminal')
+    print('Verified two Bash PTYs, ANSI, Readline, resize, isolated Ctrl+C, reopen and shutdown',flush=True)
 
 
 cmd=[*sys.argv[1:],'-serial','file:'+str(log),'-qmp','stdio','-display','none']
@@ -143,10 +244,12 @@ with subprocess.Popen(cmd,text=True,stdin=subprocess.PIPE,stdout=subprocess.PIPE
         press(proc,'ctrl','alt','f1')
         wait(desktop,'Desktop redraw after VT switch failed')
         point(684,156)
+        wait(lambda: has_color(snap(),(684,156,700,175),(25,33,59),6),'Pointer missed Notes title bar')
         button(True)
+        wait(lambda: focused_client({'Notes'}),'Pressing the title bar did not focus Notes')
         point(663,190)
-        button(False)
         wait(lambda: note_at(837,223) and not note_at(858,189),'PS/2 drag failed')
+        button(False)
         area=(516,280,765,305)
         for key in 'hello from sf':
             original=snap().crop(area)
@@ -268,7 +371,7 @@ with subprocess.Popen(cmd,text=True,stdin=subprocess.PIPE,stdout=subprocess.PIPE
              has_color(snap(),(201,704,239,735),(189,170,255),800),
              'Panel-only session did not start')
         mouse=(516,654)  # Each new compositor starts its own relative pointer here.
-        click(396,717)
+        click(376,717)
         wait(lambda: focused_client({'Files'}) and 'X11 mapped Files' in serial()[base:],
              'Task button did not launch Files')
         leave()
@@ -276,6 +379,7 @@ with subprocess.Popen(cmd,text=True,stdin=subprocess.PIPE,stdout=subprocess.PIPE
         if session.count(' mapped ')!=1 or session.count(' status=0\n')!=1 or '[Files] WM_DELETE_WINDOW' not in session:
             raise RuntimeError('Unexpected clients in panel-only session\n'+serial()[base:])
         print('Verified xstart --empty, launching Files from the panel and graceful close',flush=True)
+        terminals()
         type_line(proc,'exit')
         wait(lambda: '[init] status=0' in serial(),'Guest did not exit cleanly')
         command(proc,'quit')

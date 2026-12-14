@@ -8,7 +8,7 @@ from urllib.request import Request
 
 from PIL import Image, ImageChops, ImageStat
 from websockets.sync.client import connect as websocket
-from desktop_pixels import desktop_visible
+from desktop_pixels import desktop_visible, launcher_visible
 from qmp import connect, framebuffer, press
 
 
@@ -84,7 +84,7 @@ def live_desktop(tty, qemu, cookies, base, work):
             deadline = time.monotonic()+15
             while time.monotonic() < deadline:
                 reference = framebuffer(qemu, work)
-                if (reference.getpixel((51, 356)) == (236, 233, 255)) == opened:
+                if launcher_visible(reference) == opened:
                     break
                 time.sleep(.06)
             else:

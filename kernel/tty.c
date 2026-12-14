@@ -157,7 +157,11 @@ static void input(unsigned index,u8 c) {
     else if ((term->in&64) && c=='\n') c='\r';
     if ((term->local&1) && c && c==term->cc[0]) {
         t->editing=0;
-        if (echo) { tty_putc(index,'^'); tty_putc(index,'C'); tty_putc(index,'\n'); }
+        if (echo) {
+            tty_putc(index,'^'); tty_putc(index,'C');
+            /* The PTY's interactive shell prints its own newline on SIGINT. */
+            if (index<TTY_COUNT) tty_putc(index,'\n');
+        }
         if (index>=TTY_COUNT) notify(pairs[index-TTY_COUNT],2);
         else signal_group(t->foreground,2);
         return;

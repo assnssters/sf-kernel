@@ -15,7 +15,7 @@ parser.add_argument('root', type=Path)
 parser.add_argument('output', type=Path)
 parser.add_argument('--app', type=Path, help='replace /init with this Linux ELF or Windows PE')
 parser.add_argument('--shell',type=Path,help='use an interactive init')
-parser.add_argument('--bash',type=Path,nargs=4,metavar=('BASH','TINFO','TERMINFO','BUSYBOX'))
+parser.add_argument('--bash',type=Path,nargs=5,metavar=('BASH','TINFO','TERMINFO','XTERMINFO','BUSYBOX'))
 parser.add_argument('--external',action='store_true')
 parser.add_argument('--arm64',type=Path,nargs=2,metavar=('APP','LIB'))
 parser.add_argument('--arm-root',action='store_true')
@@ -80,13 +80,14 @@ def desktop():
     # Keep the compositor's loader and libraries local, including on musl roots.
     gui=root.parent/'screen'
     add(800,'.sfgui',0o40555,b'')
-    files={name:gui/name for name in ('sfscreen','clock','memory','files','notes.exe','keymap','sky.rgb')}
+    clients=('sfscreen','clock','memory','files','terminal')
+    files={name:gui/name for name in (*clients,'notes.exe','keymap','sky.rgb')}
     for name in ('xwininfo','wayland-info'):
         path=shutil.which(name)
         if not path:
             parser.error('Missing '+name+' (install x11-utils and wayland-utils)')
         files[name]=Path(path)
-    for name in ('sfscreen','clock','memory','files','xwininfo','wayland-info'):
+    for name in (*clients,'xwininfo','wayland-info'):
         deps=subprocess.check_output(['ldd',files[name]],text=True)
         for line in deps.splitlines():
             parts=line.split()
@@ -98,7 +99,8 @@ def desktop():
     notices=[(gui/'notices').read_bytes()]
     for package in ('xkb-data','libwayland-client0','libwayland-server0',
                     'wayland-protocols','wayland-utils','libxcb1','libxcb-shape0','libxau6',
-                    'libxdmcp6','libffi8','libdrm2','libc6','x11-utils'):
+                    'libxdmcp6','libffi8','libdrm2','libc6','x11-utils','libvterm0',
+                    'fonts-dejavu-mono','ncurses-base'):
         copyright=Path('/usr/share/doc')/package/'copyright'
         if copyright.exists():
             notices.append(package.encode()+b'\n'+copyright.read_bytes())
@@ -245,15 +247,16 @@ if args.app:
 elif args.bash:
     ca_bundle()
     desktop()
-    bash,tinfo,terminfo,busybox=args.bash
-    for folder in ('usr','usr/share','usr/share/terminfo','usr/share/terminfo/l'):
+    bash,tinfo,terminfo,xterm,busybox=args.bash
+    for folder in ('usr','usr/share','usr/share/terminfo','usr/share/terminfo/l','usr/share/terminfo/x'):
         ino+=1
         add(ino,folder,0o40555,b'')
     for name,path in [('bin/bash',bash),('lib/x86_64-linux-gnu/libtinfo.so.6',tinfo),
-                      ('usr/share/terminfo/l/linux',terminfo),('bin/busybox',busybox)]:
+                      ('usr/share/terminfo/l/linux',terminfo),('usr/share/terminfo/x/xterm-256color',xterm),
+                      ('bin/busybox',busybox)]:
         ino+=1
         add(ino,name,0o100555,path.read_bytes())
-    for applet in 'sh cat ls cp mv rm mkdir env uname mount umount ps id date clear echo sleep ping wget head tail grep wc sort touch readlink sync'.split():
+    for applet in 'sh cat ls cp mv rm mkdir env uname mount umount ps id date clear echo sleep ping wget head tail grep wc sort touch readlink sync tty stty'.split():
         ino+=1
         add(ino,'bin/'+applet,0o120777,b'/bin/busybox')
 elif not args.shell:

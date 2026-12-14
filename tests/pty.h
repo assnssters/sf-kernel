@@ -64,6 +64,7 @@ static int pty_check(void) {
     int status;
     PTY_CHECK(write(master,"\3",1)==1 && waitpid(child,&status,0)==child);
     PTY_CHECK(WIFSIGNALED(status) && WTERMSIG(status)==SIGINT);
+    PTY_CHECK(read(master,data,sizeof(data))==2 && !memcmp(data,"^C",2));
     PTY_CHECK(tcgetsid(master)<0 && errno==ENOTTY);
     int duplicate=dup(master);
     PTY_CHECK(duplicate>=0 && !close(master) && !access(path,F_OK) && !close(duplicate));
