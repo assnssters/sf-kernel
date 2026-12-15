@@ -1,0 +1,40 @@
+#!/bin/sh
+# Keep Wine's glibc and Mesa separate from SFOS and Plasma.
+set -eu
+base=/run/sf-wine
+case ${0##*/} in
+    sfwine) ;;
+    *) set -- "${0##*/}" "$@" ;;
+esac
+if [ "$#" = 0 ]; then
+    echo 'Usage: sfwine PROGRAM.exe|PACKAGE.msi [arguments...]' >&2
+    exit 2
+fi
+app=$1
+shift
+case "$app" in
+    /Windows/System32/*) app=${app#/Windows/System32/} ;;
+    /*) app="Z:$app" ;;
+    *:*) ;;
+    *) if [ -f "$app" ]; then app="Z:$PWD/$app"; fi ;;
+esac
+case "$app" in
+    *.[mM][sS][iI]) set -- msiexec.exe /i "$app" "$@" ;;
+    wordpad.exe) set -- 'C:\Program Files\Windows NT\Accessories\wordpad.exe' "$@" ;;
+    *) set -- "$app" "$@" ;;
+esac
+export WINEPREFIX=${WINEPREFIX:-$HOME/.sf-wine}
+export LD_LIBRARY_PATH=$base/lib/native LIBGL_DRIVERS_PATH=$base/lib/native/dri
+export __EGL_VENDOR_LIBRARY_FILENAMES=$base/lib/native/egl.json LIBGL_ALWAYS_SOFTWARE=1
+export VK_DRIVER_FILES=$base/lib/native/lvp.json
+export WINEDLLOVERRIDES=${WINEDLLOVERRIDES-'mscoree,mshtml,winemenubuilder.exe='}
+if [ -f /opt/plasma/fonts.conf ]; then export FONTCONFIG_FILE=/opt/plasma/fonts.conf; fi
+if [ "${SF_WINE_WAIT-}" = 1 ]; then
+    # A standalone invocation owns the PID namespace. Flush the registry and
+    # wait for processes spawned by an installer before the namespace exits.
+    status=0
+    "$base/lib/wine/x86_64-unix/wine" "$@" || status=$?
+    "$base/bin/wineserver" -w
+    exit "$status"
+fi
+exec "$base/lib/wine/x86_64-unix/wine" "$@"

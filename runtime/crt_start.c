@@ -56,7 +56,25 @@ EXPORT char *getenv(const char *key) {
     DWORD n=GetEnvironmentVariableA(key,buf,192);
     return n && n<192?buf:NULL;
 }
+EXPORT WCHAR *_wgetenv(const WCHAR *key) {
+    if (!key || !*key) return NULL;
+    size_t len=wcslen(key);
+    for (WCHAR **p=*__p__wenviron();p && *p;p++)
+        if (!_wcsnicmp(key,*p,len) && (*p)[len]=='=') return *p+len+1;
+    WCHAR *buf=(WCHAR *)(teb()+0x340);
+    DWORD n=GetEnvironmentVariableW(key,buf,96);
+    return n && n<96?buf:NULL;
+}
 EXPORT int _getpid(void) { return GetCurrentProcessId(); }
+/* The CRT starts each thread with seed 1. Store seed xor 1 in the zeroed
+ * TEB immediately after the 9-int tm and before the wcstok context. */
+_Static_assert(sizeof(struct tm)==36,"CRT TEB time slot");
+EXPORT void srand(unsigned seed) { *(unsigned *)(teb()+0x334)=seed^1; }
+EXPORT int rand(void) {
+    unsigned seed=(*(unsigned *)(teb()+0x334)^1)*214013u+2531011u;
+    srand(seed);
+    return (seed>>16)&0x7fff;
+}
 EXPORT void _set_app_type(int type) { __set_app_type(type); }
 EXPORT int _set_new_mode(int mode) { int old=new_mode; new_mode=mode; return old; }
 EXPORT int _configthreadlocale(int mode) { int old=locale_mode; if (mode) locale_mode=mode; return old; }

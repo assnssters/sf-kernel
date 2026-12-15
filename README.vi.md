@@ -31,7 +31,7 @@ Tại `sf#`, gõ `xstart` để mở desktop gọn nhẹ của SF. Nhấn **Alt+
 | `DESKTOP=native` (mặc định) | Phiên X11 và Wayland gọn nhẹ với Clock, Files, Memory và Terminal. |
 | `DESKTOP=plasma` | KDE Plasma 6.6.7, KWin X11, điều khiển Qt/KDE cho Win32 và phiên native. Cần SFOS. |
 | `WINDOWS=off` | Bỏ các DLL Windows và cả hai trình biên dịch MinGW. |
-| `WINDOWS=win64` | 24 DLL x64 cho các ứng dụng PE32+ được hỗ trợ. Cần MinGW x86-64. |
+| `WINDOWS=win64` | 32 DLL x64 cho các ứng dụng PE32+ được hỗ trợ. Cần MinGW x86-64. |
 | `WINDOWS=wow64` (mặc định) | Thêm `ntdll`, `kernel32` và `msvcrt` 32-bit cho ứng dụng dòng lệnh i386. Cần cả hai bản MinGW. |
 
 Kết hợp các tùy chọn trong từng lệnh `make`, chẳng hạn `make -j4 run DESKTOP=none WINDOWS=off`. Công cụ đóng gói lấy DLL theo [danh sách thư viện](runtime/modules.txt). Ảnh mặc định không kèm ứng dụng Windows. `make clean` xóa kết quả biên dịch của kernel và `sfrun`. Các ổ lưu dữ liệu và ảnh raw mặc định nằm trong `state/`.
@@ -83,6 +83,7 @@ Chuẩn bị chương trình của bạn cùng các DLL riêng nếu có. Để 
 ```sh
 make -j4 build/sfos/boot.img winapi
 python3 tools/winapi.py --check /path/to/program.exe
+python3 tools/winapi.py --delay --check /path/to/program.exe
 ./run.sh exe /path/to/program.exe --version
 WIN_APPS='/path/to/plugin.dll' ./run.sh exe /path/to/program.exe
 ```
@@ -91,9 +92,19 @@ WIN_APPS='/path/to/plugin.dll' ./run.sh exe /path/to/program.exe
 
 Với ứng dụng đồ họa x64, dùng `make plasma-gui WIN_APPS='/path/to/program.exe /path/to/plugin.dll'` hoặc truyền cùng `WIN_APPS` cho `make raw DESKTOP=plasma`. Mở Plasma rồi chạy `/Windows/Apps/program.exe` trong Terminal. `C:\Apps` tương ứng với `/Windows/Apps`, `C:\Windows\System32` với `/Windows/System32`, `C:\Users\root` với `/root` và `Z:\` với `/`.
 
-SF biên dịch [các phần cần dùng của Wine 11.0](third_party/wine/README.md) vào DLL để tách tham số, xử lý đường dẫn, chuyển đổi văn bản, định dạng chuỗi, thao tác bitmap, hình chữ nhật và hộp thoại. SF đảm nhiệm nạp PE, xử lý lời gọi NT và quản lý tiến trình. Trên Plasma, `BUTTON`, `EDIT` một dòng, `STATIC` và các dạng `MessageBox` đã hỗ trợ dùng điều khiển Qt và KDE thật. Việc khớp import chỉ xác nhận có tên hàm tương ứng. Ứng dụng vẫn có thể cần hành vi chưa được triển khai.
+SF biên dịch [các phần cần dùng của Wine 11.0](third_party/wine/README.md) vào DLL để tách tham số, xử lý đường dẫn, chuyển đổi văn bản, định dạng chuỗi, thao tác bitmap, hình chữ nhật và hộp thoại. SF đảm nhiệm nạp PE, xử lý lời gọi NT và quản lý tiến trình. Trên Plasma, `BUTTON`, `EDIT` một dòng, `STATIC` và các dạng `MessageBox` đã hỗ trợ dùng điều khiển Qt và KDE thật. `inetcpl.cpl` của Wine mở được bốn trang General, Security, Content và Connections; thay đổi WPAD vẫn còn khi mở lại, còn Cancel hủy thay đổi chưa Apply. `systeminfo.exe` của Wine chạy với WMI `ROOT\CIMV2` cục bộ, chỉ đọc; ứng dụng báo phiên bản ABI hệ điều hành guest, mẫu và xung CPU, bộ nhớ, thời điểm khởi động, DHCP và IP adapter lấy từ SF Kernel. Danh sách hotfix và page file rỗng; các trường phần cứng chưa có dữ liệu được bỏ qua. `tools/winapi.py --delay --check` kiểm tra cả import tĩnh lẫn các ký hiệu nạp trễ của Wine. Khớp import chỉ xác nhận có tên hàm tương ứng, không khẳng định hành vi; ứng dụng vẫn có thể cần API chưa triển khai.
 
-[Trình quản lý dịch vụ](kernel/scm.c) hỗ trợ dịch vụ Windows cục bộ chạy trong tiến trình riêng qua ADVAPI32. Cấu hình dịch vụ được lưu trên ổ ghi được. SF hỗ trợ tự khởi động, nhận lệnh điều khiển và xử lý khi tắt máy. Các mục registry thông thường chỉ nằm trong RAM.
+`cmd.exe` của Wine trong guest đã được chạy thử với chuyển hướng output, pipeline, `for /f` nhận dữ liệu ANSI và UTF-16 từ lệnh con `/u`, cùng `mklink`. MSVCRT `_wpopen` hỗ trợ đọc, ghi, giải mã UTF-16, nhận biết EOF và lấy mã thoát của tiến trình con. Để biên dịch các chương trình Wine từ mã nguồn đã ghim và tạo runtime Wine 11.0 riêng cho Linux host:
+
+```sh
+make -j4 wine-runtime WINE_HOME=/opt/wine-stable
+./sfrun -r /path/to/rootfs.tar.gz --wine build/wine/bundle -- program.exe --help
+./sfrun -r /path/to/rootfs.tar.gz --wine build/wine/bundle --plasma
+```
+
+`WINE_HOME` phải trỏ tới bản cài Wine 11.0. `make wine-apps` biên dịch các chương trình Windows được chọn từ mã nguồn đã ghim trong `third_party/wine`; `WINE_BUILD` chọn thư mục build và bundle runtime đầu ra. Bundle giữ thư viện Linux của Wine tách biệt với các DLL WinAPI của guest.
+
+[Trình quản lý dịch vụ](kernel/scm.c) hỗ trợ dịch vụ Windows cục bộ chạy trong tiến trình riêng qua ADVAPI32. Cấu hình dịch vụ được lưu trên ổ ghi được. SF hỗ trợ tự khởi động, nhận lệnh điều khiển và xử lý khi tắt máy. Thay đổi Registry được lưu trên phân vùng guest ghi được; nếu không có phân vùng này, trạng thái Registry chỉ tồn tại trong RAM.
 
 ## Môi trường Linux khác
 

@@ -10,6 +10,8 @@ The x86-64 runtime includes selected implementations from [Wine 11.0](https://gi
 | `crypt32` | `base64.c` binary, Base64 and hex conversion |
 | `user32` | `uitools.c` rectangles, `wsprintf.c` formatting, `lstr.c` OEM conversions and `msgbox.c` entry points |
 
+`programs/` contains selected Wine applications and control panels with their upstream source files and resources. `tools/wine_apps.py` verifies and extracts the pinned Wine archive, overlays these checked-in files, then builds and installs the selected EXE/CPL targets. Reproduce the build with `make wine-apps WINE_BUILD=/path/to/build`; pass the resulting paths through `WIN_APPS` when packing an image. The imported files retain their upstream notices and are distributed under the terms in `COPYING.LIB`.
+
 SF loads PE files and handles NT calls. `MessageBoxIndirect` and child controls use [SF USER32](../../runtime/user32.c) and the Plasma display owner. No Wine server or Wine desktop is required.
 
 To reproduce the import, use a local Wine checkout containing the pinned commit. The build uses the checked-in C files directly.

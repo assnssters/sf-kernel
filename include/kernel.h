@@ -244,8 +244,10 @@ typedef struct {
     bool visible;
     char title[96], message[256];
     unsigned tty,serial,first,queued;
+    unsigned pid,tid,identity;
     u32 revision,*pixels,client_w,client_h,controls,owner;
     SfControl *children;
+    SfItems *items[SF_CONTROL_COUNT];
     SfMessage messages[16];
 } Window;
 bool display_widgets(unsigned tty);
@@ -325,6 +327,8 @@ bool section_delete_busy(Node *);
 void section_update(Node *,u64,const void *,size_t);
 void read_regular(Node *,u64,void *,size_t);
 #define SF_SERVICE_DB "/Windows/System32/config/SFServices"
+#define SF_REGISTRY_DB "/Windows/System32/config/SFRegistry"
+int save_database(const char *,const void *,size_t);
 u32 scm_call(u32,int,u64,u64);
 void scm_release(int);
 void scm_detach(int,int);
@@ -342,6 +346,7 @@ int pipe_create(u64,int);
 void net_init(void);
 void net_poll(void);
 bool net_info(u64);
+i64 net_mib(u64,u64,u64);
 size_t net_proc(char *,size_t,bool);
 int socket_ioctl(Object *,unsigned,u64);
 i64 net_resolve(u64,u64);
@@ -457,6 +462,7 @@ int nt_thread(u64, u64, u64);
 void process_abort(int,unsigned);
 void task_wake(Task *,i64);
 void task_exit(int, bool);
+void process_terminate(int,u32);
 void task_fault(unsigned);
 int wait_child(int, u64, unsigned);
 int wait_thread(int, u64);

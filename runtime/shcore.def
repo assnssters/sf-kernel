@@ -1,0 +1,2 @@
+EXPORTS
+    CommandLineToArgvW=shell32.CommandLineToArgvW

@@ -1,0 +1,2 @@
+EXPORTS
+    PropertySheetW=user32.SfPropertySheetW

@@ -86,9 +86,9 @@ if [ -n "$root" ]; then
     fi
     if [ -z "$status" ]; then echo "SFOS: $root"; fi
 fi
-set -- python3 "$runner" $status qemu-system-x86_64 -accel tcg -cpu max -machine pc -m "$memory" -smp 1 \
+set -- python3 "$runner" $status qemu-system-x86_64 -accel tcg,thread=multi -cpu max -machine pc -m "$memory" -smp 4 \
     -drive "format=raw,file=$image,if=ide,index=0,snapshot=on" -boot c \
     -no-reboot -monitor none "$@" -device isa-debug-exit,iobase=0xf4,iosize=4 \
-    -chardev stdio,id=console,signal=off -serial chardev:console $display
+    -chardev stdio,id=console,signal=off -serial chardev:console $display -vnc 0.0.0.0:4
 if [ -z "$stage" ]; then exec "$@"; fi
 "$@"

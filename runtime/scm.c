@@ -95,6 +95,13 @@ EXPORT BOOL WINAPI ChangeServiceConfigA(SC_HANDLE h,DWORD type,DWORD start,DWORD
     return change_service(h,type,start,error,command,display,
         (group && *group) || tag || (deps && *deps) || (user && *user) || password,FALSE);
 }
+EXPORT BOOL WINAPI ChangeServiceConfig2W(SC_HANDLE h,DWORD level,LPVOID info) {
+    if (!h) return result(ERROR_INVALID_HANDLE);
+    if (!info) return result(ERROR_INVALID_PARAMETER);
+    /* The SF service database has no description or failure action records. */
+    return result(level==SERVICE_CONFIG_DESCRIPTION || level==SERVICE_CONFIG_FAILURE_ACTIONS?
+                  ERROR_NOT_SUPPORTED:ERROR_INVALID_LEVEL);
+}
 EXPORT BOOL WINAPI DeleteService(SC_HANDLE h) { return result(SfService(SF_SCM_DELETE,h,0,0)); }
 EXPORT BOOL WINAPI CloseServiceHandle(SC_HANDLE h) { return result(SfService(SF_SCM_CLOSE,h,0,0)); }
 EXPORT BOOL WINAPI QueryServiceStatusEx(SC_HANDLE h,SC_STATUS_TYPE level,LPBYTE out,DWORD size,LPDWORD needed) {

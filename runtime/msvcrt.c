@@ -140,6 +140,10 @@ EXPORT void *malloc(size_t size) {
     b->size=size;
     return b+1;
 }
+EXPORT size_t _msize(void *p) {
+    if (!p) { *_errno()=22; return SIZE_MAX; }
+    return ((Block *)p)[-1].size;
+}
 EXPORT void free(void *p) {
     if (!p) return;
     Block *b=(Block *)p-1;
@@ -167,6 +171,13 @@ EXPORT void *realloc(void *p, size_t size) {
     size_t old = ((Block *)p)[-1].size;
     memcpy(next,p,old < size ? old : size);
     free(p);
+    return next;
+}
+EXPORT void *_recalloc(void *p,size_t count,size_t size) {
+    if (size && count>SIZE_MAX/size) { *_errno()=12; return NULL; }
+    size_t old=p?((Block *)p)[-1].size:0,bytes=count*size;
+    char *next=realloc(p,bytes);
+    if (next && bytes>old) memset(next+old,0,bytes-old);
     return next;
 }
 EXPORT void *memset(void *dest, int byte, size_t n) {
@@ -238,6 +249,8 @@ EXPORT char *strncpy(char *dst,const char *s,size_t n) {
 EXPORT size_t strnlen(const char *s,size_t n) { size_t i=0; while (i<n && s[i]) i++; return i; }
 EXPORT size_t wcsnlen(const wchar_t *s,size_t n) { size_t i=0; while (i<n && s[i]) i++; return i; }
 EXPORT size_t strspn(const char *s,const char *set) { size_t i=0; while (s[i] && strchr(set,s[i])) i++; return i; }
+EXPORT size_t strcspn(const char *s,const char *set) { size_t i=0; while (s[i] && !strchr(set,s[i])) i++; return i; }
+EXPORT char *strpbrk(const char *s,const char *set) { s+=strcspn(s,set); return *s?(char *)s:NULL; }
 EXPORT char *strcat(char *dst,const char *s) { strcpy(dst+strlen(dst),s); return dst; }
 EXPORT char *_strdup(const char *s) { char *p=malloc(strlen(s)+1); return p?strcpy(p,s):NULL; }
 EXPORT int isspace(int c) { return c==' ' || (c>=9 && c<=13); }

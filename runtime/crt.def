@@ -1,4 +1,5 @@
 EXPORTS
+    wcstok=ms_wcstok
     __intrinsic_setjmp
     longjmp
     _j0=j0

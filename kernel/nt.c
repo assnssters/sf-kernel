@@ -22,7 +22,7 @@ typedef struct { u64 status, info; } IoStatus;
 /* Handles are aligned indices into the process object table. */
 static u64 handle(int slot) { return (slot+1)*4; }
 static int slot(u64 h) { return h && !(h & 3) && h <= MAX_FD*4 ? (int)(h/4)-1 : -1; }
-enum { PROCESS_QUERY=0x400, PROCESS_LIMITED=0x1000, SYNCHRONIZE=0x100000, PROCESS_ALL=0x1fffff };
+enum { PROCESS_TERMINATE=1, PROCESS_QUERY=0x400, PROCESS_LIMITED=0x1000, SYNCHRONIZE=0x100000, PROCESS_ALL=0x1fffff };
 enum { SECTION_QUERY=1, SECTION_WRITE=2, SECTION_READ=4, SECTION_ALL=0xf001f,
        SEC_FILE=0x800000, SEC_COMMIT=0x8000000, VIEW_ALIGN=65536 };
 enum { PAGE_NONE=1, PAGE_READ=2, PAGE_WRITE=4, PAGE_COPY=8 };
@@ -663,13 +663,122 @@ static u32 virtual_memory(u64 *a, bool allocate) {
     return copyout(a[1],&addr,8) && copyout(sizeptr,&size,8) ? SUCCESS : FAULT;
 }
 
-/* Volatile hierarchy, with paths rooted at \Registry. */
+/* The first six slots are predefined hives. Persist indexes and data only,
+ * never the per-process handles. RAM-only boot archives keep volatile keys. */
 typedef struct { int parent; char name[64]; } Key;
 typedef struct { int key; char name[64]; u32 type, len; u8 bytes[256]; } Value;
 static Key keys[48] = {{-1,""},{0,"Registry"},{1,"Machine"},{1,"User"},{2,"Software"},{3,"Current"}};
 static unsigned key_count = 6;
 static Value values[64];
 static unsigned value_count;
+typedef struct {
+    char magic[4];
+    u32 nk,nv;
+    Key k[COUNT(keys)];
+    Value v[COUNT(values)];
+} Registry;
+static bool registry_loaded;
+/* A deleted key's handles must not refer to a later occupant of its slot. */
+static int key_ids[COUNT(keys)],last_key_id;
+static int key_index(Object *o) {
+    if (o) for (unsigned i=1;i<key_count;i++) if (key_ids[i]==o->id) return i;
+    return 0;
+}
+static u32 restore_registry(void) {
+    if (registry_loaded) return SUCCESS;
+    Node *n=external_root?lookup(SF_REGISTRY_DB,false):NULL;
+    if (n) {
+        if (!n->disk || n->kind!=REGULAR || n->links!=1 || n->size<offsetof(Registry,v) ||
+            n->size>sizeof(Registry) || !node_load(n)) return INVALID_PARAMETER;
+        const Registry *db=(const void *)n->data;
+        if (memcmp(db->magic,"SFK1",4) || db->nk<key_count || db->nk>COUNT(keys) ||
+            db->nv>COUNT(values) || n->size!=offsetof(Registry,v)+db->nv*sizeof(Value) ||
+            memcmp(db->k,keys,key_count*sizeof(Key))) return INVALID_PARAMETER;
+        for (unsigned i=key_count;i<db->nk;i++) {
+            const Key *k=db->k+i;
+            if (k->parent<=0 || (unsigned)k->parent>=i || !*k->name || k->name[63]) return INVALID_PARAMETER;
+        }
+        for (unsigned i=0;i<db->nv;i++) {
+            const Value *v=db->v+i;
+            if (v->key<=0 || (unsigned)v->key>=db->nk || v->name[63] || v->len>sizeof(v->bytes)) return INVALID_PARAMETER;
+        }
+        key_count=db->nk; value_count=db->nv;
+        memcpy(keys,db->k,key_count*sizeof(Key));
+        memcpy(values,db->v,value_count*sizeof(Value));
+    }
+    /* Like wine.inf, provide the empty home-page key that Internet Options
+     * opens for writing. Keep the six SFK1 hive indexes stable on old disks. */
+    const char *defaults[]={"Software","Microsoft","Internet Explorer","Main"};
+    unsigned parent=5,used=key_count;
+    for (unsigned i=0;i<COUNT(defaults);i++) {
+        unsigned k=1;
+        while (k<used && (keys[k].parent!=(int)parent || !iequal(keys[k].name,defaults[i]))) k++;
+        if (k==COUNT(keys)) break;
+        if (k==used) {
+            keys[k]=(Key){.parent=parent};
+            strcopy(keys[k].name,sizeof(keys[k].name),defaults[i]);
+            used++;
+        }
+        parent=k;
+        if (i+1==COUNT(defaults)) key_count=used;
+    }
+    for (unsigned i=1;i<key_count;i++) key_ids[i]=++last_key_id;
+    registry_loaded=true;
+    return SUCCESS;
+}
+static u32 store_registry(Registry *db) {
+    if (!external_root) return SUCCESS;
+    if (!permitted(DISK_WRITE)) return DENIED;
+    memcpy(db->magic,"SFK1",4);
+    memset(db->k+db->nk,0,(COUNT(keys)-db->nk)*sizeof(Key));
+    size_t bytes=offsetof(Registry,v)+db->nv*sizeof(Value);
+    return save_database(SF_REGISTRY_DB,db,bytes)?0xc0000185:SUCCESS;
+}
+static u32 save_registry(void) {
+    if (!external_root) return SUCCESS;
+    size_t bytes=offsetof(Registry,v)+value_count*sizeof(Value);
+    Registry *db=kmalloc(bytes);
+    if (!db) return NO_MEMORY;
+    db->nk=key_count; db->nv=value_count;
+    memcpy(db->k,keys,key_count*sizeof(Key));
+    memcpy(db->v,values,value_count*sizeof(Value));
+    u32 rc=store_registry(db);
+    kfree(db);
+    return rc;
+}
+static u32 remove_key(int index,unsigned op) {
+    if (!permitted(REGISTRY_WRITE) || index<6) return DENIED;
+    if (op==SF_DELETE_KEY) for (unsigned i=index+1;i<key_count;i++)
+        if (keys[i].parent==index) return DENIED;
+    /* Parents always precede children. Repack a candidate database first,
+     * then publish the new indexes and values together after the disk write. */
+    Registry *db=kmalloc(sizeof(*db));
+    if (!db) return NO_MEMORY;
+    int map[COUNT(keys)]={0};
+    db->k[0]=keys[0]; db->nk=1; db->nv=0;
+    for (unsigned i=1;i<key_count;i++) {
+        int parent=keys[i].parent;
+        if (((int)i==index && op!=SF_CLEAR_TREE) || parent==index || (parent && !map[parent])) continue;
+        map[i]=db->nk;
+        db->k[db->nk]=keys[i];
+        db->k[db->nk++].parent=map[parent];
+    }
+    for (unsigned i=0;i<value_count;i++) {
+        int k=values[i].key;
+        if (k==index || !map[k]) continue;
+        db->v[db->nv]=values[i];
+        db->v[db->nv++].key=map[k];
+    }
+    u32 rc=store_registry(db);
+    if (!rc) {
+        for (unsigned i=1;i<key_count;i++) if (map[i]) key_ids[map[i]]=key_ids[i];
+        key_count=db->nk; value_count=db->nv;
+        memcpy(keys,db->k,key_count*sizeof(Key));
+        memcpy(values,db->v,value_count*sizeof(Value));
+    }
+    kfree(db);
+    return rc;
+}
 
 static u32 key_open(u64 *a, bool create) {
     if (create && !permitted(REGISTRY_WRITE)) return DENIED;
@@ -678,47 +787,62 @@ static u32 key_open(u64 *a, bool create) {
     if (!copyin(&attr,a[2],sizeof(attr)) || !nt_unicode(attr.name,path,sizeof(path))) return INVALID_PARAMETER;
     int parent = 0;
     if (attr.root) {
-        Object *o = object(slot(attr.root),KEY_OBJ);
-        if (!o) return INVALID_HANDLE;
-        parent = o->id;
+        parent=key_index(object(slot(attr.root),KEY_OBJ));
+        if (!parent) return INVALID_HANDLE;
     }
-    bool made = false;
+    u32 rc=restore_registry();
+    if (rc) return rc;
+    unsigned count=key_count;
     for (char *p = path; *p;) {
         if (*p == '\\') { p++; continue; }
         char *part = p;
         while (*p && *p != '\\') ++p;
         if (*p) *p++ = 0;
         unsigned k = 1;
-        while (k < key_count && (keys[k].parent != parent || !iequal(keys[k].name,part))) k++;
-        if (k == key_count) {
+        while (k < count && (keys[k].parent != parent || !iequal(keys[k].name,part))) k++;
+        if (k == count) {
             if (!create || !parent) return NOT_FOUND;
-            if (k == COUNT(keys) || !strcopy(keys[k].name,sizeof(keys[k].name),part)) return NO_MEMORY;
+            if (k == COUNT(keys)) return NO_MEMORY;
+            keys[k]=(Key){0};
+            if (!strcopy(keys[k].name,sizeof(keys[k].name),part)) return NO_MEMORY;
             keys[k].parent = parent;
-            made = true; key_count++;
+            count++;
         }
         parent = k;
     }
     if (!parent) return NOT_FOUND;
-    u32 disposition = made ? 1 : 2;
+    u32 disposition = count!=key_count ? 1 : 2;
     if (create && a[6] && !copyout(a[6],&disposition,4)) return FAULT;
-    return publish(install(KEY_OBJ,parent),a[0]);
+    if (count!=key_count) {
+        unsigned previous=key_count;
+        if (count-previous>0x7fffffffu-last_key_id) return NO_MEMORY;
+        key_count=count;
+        rc=save_registry();
+        if (rc) { key_count=previous; return rc; }
+        for (unsigned i=previous;i<count;i++) key_ids[i]=++last_key_id;
+    }
+    return publish(install(KEY_OBJ,key_ids[parent]),a[0]);
 }
 static u32 key_value(u64 *a, bool set) {
     if (set && !permitted(REGISTRY_WRITE)) return DENIED;
-    Object *key = object(slot(a[0]),KEY_OBJ);
+    int key=key_index(object(slot(a[0]),KEY_OBJ));
     if (!key) return INVALID_HANDLE;
     char name[64];
     if (!nt_unicode(a[1],name,sizeof(name))) return INVALID_PARAMETER;
     unsigned i = 0;
-    while (i < value_count && (values[i].key != key->id || !iequal(values[i].name,name))) ++i;
+    while (i < value_count && (values[i].key != key || !iequal(values[i].name,name))) ++i;
     if (set) {
         if (i == COUNT(values) || (u32)a[5] > 256) return NO_MEMORY;
-        Value v = {.key=key->id, .type=a[3], .len=a[5]};
+        Value v = {.key=key, .type=a[3], .len=a[5]};
         strcopy(v.name,sizeof(v.name),name);
         if (!copyin(v.bytes,a[4],v.len)) return FAULT;
+        Value previous=values[i];
+        unsigned count=value_count;
         values[i] = v;
         if (i == value_count) ++value_count;
-        return SUCCESS;
+        u32 rc=save_registry();
+        if (rc) { values[i]=previous; value_count=count; }
+        return rc;
     }
     if (i == value_count) return NOT_FOUND;
     if ((u32)a[2] != 2) return UNSUPPORTED;
@@ -1259,11 +1383,43 @@ static u32 address_wait(u64 *a) {
     current->wake_at=(u32)a[3]==UINT32_MAX?0:ticks+((u64)(u32)a[3]*HZ+999)/1000;
     return SUCCESS;
 }
+static bool can_terminate(Task *);
+/* Enumerate by immutable identity. A table slot may have been reused while
+ * the caller was running its callback. Only local HWNDs expose a file slot. */
+static int window_lookup(u64 id,u64 out,unsigned op) {
+    SfWindowId result={0};
+    for (unsigned i=0;i<MAX_TASK;i++) {
+        Task *t=task_at(i);
+        if (!t || !can_terminate(t)) continue;
+        for (unsigned j=0;j<MAX_FD;j++) {
+            Object *o=t->files->slot[j];
+            if (!o || o->type!=WINDOW_OBJ) continue;
+            Window *w=o->window;
+            if (!w || w->pid!=(unsigned)t->pid) continue;
+            if (op==SF_WINDOW_NEXT) {
+                if (w->identity<=id || (result.serial && result.serial<=w->identity)) continue;
+            } else if (id!=w->identity) continue;
+            if (op==SF_WINDOW_CLOSE) {
+                if (w->queued==COUNT(w->messages)) return 0;
+                w->messages[(w->first+w->queued++)%COUNT(w->messages)]=(SfMessage){w->serial,0x10,0,0};
+                return 1;
+            }
+            result=(SfWindowId){w->identity,w->pid,w->tid,t->pid==current->pid?handle(j):0};
+        }
+    }
+    return result.serial && copyout(out,&result,sizeof(result));
+}
 static u32 window_service(u32 nr, u64 *a) {
+    static u32 identity;
+    if (nr==SfWindowMessage && a[2]>=SF_WINDOW_NEXT && a[2]<=SF_WINDOW_CLOSE)
+        return window_lookup(a[0],a[1],a[2]);
     if (nr == NtUserCreateWindowEx) {
         Window *win = kmalloc(sizeof(*win));
         if (!win) return 0;
         win->tty=current->tty;
+        win->pid=current->pid; win->tid=current->tid;
+        if (!++identity) ++identity;
+        win->identity=identity;
         if (!userstr(win->title,sizeof(win->title),a[0]) || !copyin(&win->x,a[1],4*sizeof(u32))) {
             kfree(win); return 0;
         }
@@ -1282,19 +1438,38 @@ static u32 window_service(u32 nr, u64 *a) {
         if (!copyin(&c,a[2],sizeof(c)) || !c.token) return 0;
         unsigned index=(c.token-1)%SF_CONTROL_COUNT;
         if (a[1]==SF_CONTROL_SET) {
-            if (c.kind<SF_BUTTON || c.kind>SF_DIALOG || c.text[SF_CONTROL_TEXT-1]) return 0;
+            if (c.kind<SF_BUTTON || c.kind>SF_TRACKBAR || c.text[SF_CONTROL_TEXT-1]) return 0;
             if (!win->children) win->children=kmalloc(SF_CONTROL_COUNT*sizeof(c));
             if (!win->children) return 0;
-            if (c.kind==SF_DIALOG && a[3]) {
+            if ((c.kind==SF_DIALOG || c.kind==SF_FILE) && a[3]) {
                 Object *owner=object(slot(a[3]),WINDOW_OBJ);
                 if (owner && owner->window->tty==win->tty) win->owner=owner->window->serial;
+            }
+            if (win->children[index].token!=c.token || win->children[index].kind!=c.kind) {
+                kfree(win->items[index]); win->items[index]=NULL;
             }
             win->children[index]=c;
         } else {
             if (!win->children || win->children[index].token!=c.token) return 0;
             if (a[1]==SF_CONTROL_GET) return copyout(a[2],win->children+index,sizeof(c));
-            if (a[1]!=SF_CONTROL_REMOVE) return 0;
-            win->children[index]=(SfControl){0};
+            SfItems *items=NULL;
+            if (a[1]==SF_CONTROL_ITEMS) {
+                unsigned count,kind=win->children[index].kind;
+                if ((kind!=SF_LISTVIEW && kind!=SF_MENU && kind!=SF_TAB) || !copyin(&count,a[3],sizeof(count)) || count>SF_ROWS) return 0;
+                size_t bytes=offsetof(SfItems,rows)+count*sizeof(SfRow);
+                items=kmalloc(bytes);
+                if (!items) return 0;
+                if (!copyin(items,a[3],bytes) || items->count!=count || items->columns>SF_COLS) {
+                    kfree(items); return 0;
+                }
+                for (unsigned j=0;j<SF_COLS;j++) {
+                    items->titles[j][63]=0;
+                    for (unsigned i=0;i<count;i++) items->rows[i].text[j][127]=0;
+                }
+                win->children[index].checked=c.checked;
+            } else if (a[1]==SF_CONTROL_REMOVE) win->children[index]=(SfControl){0};
+            else return 0;
+            kfree(win->items[index]); win->items[index]=items;
         }
         if (!++win->controls) ++win->controls;
         if (win->visible) display_input(win->tty,(SfInput){.type=SF_WINDOWS});
@@ -1415,6 +1590,10 @@ static u32 snapshot(u64 *a) {
     } else return INVALID_PARAMETER;
     return SUCCESS;
 }
+static bool can_terminate(Task *t) {
+    return t->pid==current->pid || (t->pid>1 && t->abi==WINDOWS && !t->detached_console &&
+           t->tty==current->tty && t->cred.uid[1]==current->cred.uid[1] && !(current->denied&~t->denied));
+}
 static u32 open_process(u64 *a) {
     Attributes attr;
     u64 client[2];
@@ -1424,7 +1603,8 @@ static u32 open_process(u64 *a) {
     Task *t=process_find(client[0]);
     if (!t) return INVALID_PARAMETER;
     u32 access=a[1];
-    if (t->pid!=current->pid && (access&~(PROCESS_QUERY|PROCESS_LIMITED|SYNCHRONIZE))) return DENIED;
+    if (t->pid!=current->pid && (access&~(PROCESS_QUERY|PROCESS_LIMITED|SYNCHRONIZE|PROCESS_TERMINATE))) return DENIED;
+    if ((access&PROCESS_TERMINATE) && !can_terminate(t)) return DENIED;
     if (access&PROCESS_QUERY) access|=PROCESS_LIMITED;
     int fd=install(PROCESS_OBJ,t->pid);
     if (fd<0) return NO_MEMORY;
@@ -1512,23 +1692,29 @@ static u32 dispatch(u32 nr, u64 *a) {
     case SfService: return scm_call(a[0],slot(a[1]),a[2],a[3]);
     case NtCancelIoFileEx: return cancel_io(a);
     case SfEnumKey: {
-        Object *key=object(slot(a[0]),KEY_OBJ);
+        int key=key_index(object(slot(a[0]),KEY_OBJ));
         if (!key) return INVALID_HANDLE;
-        if (a[3]==1) {
-            for (unsigned i=1;i<key_count;i++) if (keys[i].parent==key->id && !a[1]--)
+        if (a[3]>=SF_DELETE_KEY && a[3]<=SF_DELETE_TREE) return remove_key(key,a[3]);
+        if (a[3]==SF_ENUM_KEY) {
+            for (unsigned i=1;i<key_count;i++) if (keys[i].parent==key && !a[1]--)
                 return copyout(a[2],keys[i].name,strlen(keys[i].name)+1)?SUCCESS:FAULT;
             return 0x8000001a;
         }
-        if (a[3]==2) {
+        if (a[3]==SF_DELETE_VALUE) {
             char name[64];
             if (!permitted(REGISTRY_WRITE)) return DENIED;
             if (!userstr(name,sizeof(name),a[2])) return INVALID_PARAMETER;
-            for (unsigned i=0;i<value_count;i++) if (values[i].key==key->id && iequal(values[i].name,name)) {
-                values[i]=values[--value_count]; return SUCCESS;
+            for (unsigned i=0;i<value_count;i++) if (values[i].key==key && iequal(values[i].name,name)) {
+                Value previous=values[i];
+                values[i]=values[--value_count];
+                u32 rc=save_registry();
+                if (rc) { values[i]=previous; value_count++; }
+                return rc;
             }
             return NOT_FOUND;
         }
-        for (unsigned i=0;i<value_count;i++) if (values[i].key==key->id && !a[1]--)
+        if (a[3]!=SF_ENUM_VALUE) return INVALID_PARAMETER;
+        for (unsigned i=0;i<value_count;i++) if (values[i].key==key && !a[1]--)
             return copyout(a[2],values[i].name,strlen(values[i].name)+1)?SUCCESS:FAULT;
         return 0x8000001a;
     }
@@ -1605,12 +1791,12 @@ static u32 dispatch(u32 nr, u64 *a) {
         if (!o || !current->files->console[fd] || (o->node->kind!=CONSOLE && o->node->kind!=PTS)) return INVALID_HANDLE;
         bool input=current->files->console[fd]==WIN_CONSOLE_INPUT;
         if (input && (a[1]==SF_CONSOLE_CHECK_OUTPUT || a[1]==SF_CONSOLE_SIZE)) return INVALID_HANDLE;
-        if (!input && (a[1]==SF_CONSOLE_CHECK_INPUT || a[1]==SF_CONSOLE_FLUSH)) return INVALID_HANDLE;
+        if (!input && (a[1]==SF_CONSOLE_CHECK_INPUT || a[1]==SF_CONSOLE_FLUSH || a[1]==SF_CONSOLE_PENDING)) return INVALID_HANDLE;
         bool write=a[1]==SF_CONSOLE_CHECK_OUTPUT || a[1]==SF_CONSOLE_FLUSH;
         if (!(current->files->access[fd]&(write?FILE_WRITE:FILE_READ))) return DENIED;
         if (a[1]==SF_CONSOLE_CHECK_OUTPUT || a[1]==SF_CONSOLE_CHECK_INPUT) return SUCCESS;
-        if (a[1]==SF_CONSOLE_SIZE) {
-            int rc=tty_ioctl(fd,0x5413,a[2]);
+        if (a[1]==SF_CONSOLE_SIZE || a[1]==SF_CONSOLE_PENDING) {
+            int rc=tty_ioctl(fd,a[1]==SF_CONSOLE_SIZE?0x5413:0x541b,a[2]);
             return !rc?SUCCESS:rc==-E_FAULT?FAULT:INVALID_HANDLE;
         }
         if (a[1]==SF_CONSOLE_FLUSH) return tty_ioctl(fd,0x540b,0)?INVALID_HANDLE:SUCCESS;
@@ -1671,6 +1857,15 @@ static u32 dispatch(u32 nr, u64 *a) {
     }
     case NtWaitForMultipleObjects: case NtWaitForSingleObject: case NtDelayExecution: return wait(a,nr);
     case NtTerminateThread: case NtTerminateProcess:
+        if (nr==NtTerminateProcess && a[0] && a[0]!=UINT64_MAX) {
+            int fd=slot(a[0]);
+            Object *o=object(fd,PROCESS_OBJ);
+            if (!o) return INVALID_HANDLE;
+            Task *t=process_find(o->id);
+            if (!(current->files->access[fd]&PROCESS_TERMINATE) || !t || !can_terminate(t)) return DENIED;
+            if (t->pid!=current->pid) { process_terminate(t->pid,a[1]); return SUCCESS; }
+            task_exit(a[1],true); return SUCCESS;
+        }
         if (a[0] && a[0]!=(nr==NtTerminateProcess?UINT64_MAX:UINT64_MAX-1)) return DENIED;
         task_exit(a[1],nr == NtTerminateProcess); return SUCCESS;
     case NtOpenKey: case NtCreateKey: return key_open(a,nr == NtCreateKey);
@@ -1711,6 +1906,7 @@ static i64 winsock(u64 cmd,u64 ptr) {
     if (!copyin(arg,ptr,sizeof(arg))) return -E_FAULT;
     if (cmd==SF_SOCKET_POLL) return socket_poll(arg[0],arg[1],arg[2]);
     if (cmd==SF_SOCKET_RESOLVE) return net_resolve(arg[0],arg[1]);
+    if (cmd==SF_SOCKET_MIB) return net_mib(arg[0],arg[1],arg[2]);
     if (cmd!=41) {
         int fd=slot(arg[0]); Object *o=object(fd,SOCK_OBJ);
         if (!o) return -E_BADF;

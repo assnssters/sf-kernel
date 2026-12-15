@@ -104,6 +104,12 @@ EXPORT BOOL WINAPI GetVolumeInformationW(LPCWSTR root,LPWSTR name,DWORD n,LPDWOR
     if (flags) *flags=FILE_CASE_PRESERVED_NAMES|FILE_UNICODE_ON_DISK;
     return TRUE;
 }
+EXPORT BOOL WINAPI SetVolumeLabelW(LPCWSTR root,LPCWSTR label) {
+    (void)label;
+    /* The C: and Z: mappings have a fixed label, independent of the boot medium. */
+    SetLastError(GetDriveTypeW(root)==DRIVE_FIXED?ERROR_NOT_SUPPORTED:ERROR_INVALID_DRIVE);
+    return FALSE;
+}
 static const WCHAR volume[]=L"\\\\?\\" SF_VOLUME L"\\";
 EXPORT UINT WINAPI GetDriveTypeW(LPCWSTR root) {
     if (!root || !*root) return DRIVE_FIXED;

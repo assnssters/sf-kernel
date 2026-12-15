@@ -118,12 +118,53 @@ static BOOL executable(const char *name,char *full) {
     }
     return success(SfPath(SF_SEARCH,name,(ULONG_PTR)full,(ULONG_PTR)path));
 }
+static BOOL search_file(const char *path,const char *name,const char *suffix,char *full) {
+    if (!name || !*name) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    BOOL relative=TRUE,extension=FALSE;
+    for (const char *q=name;*q;q++) {
+        if (*q=='/' || *q=='\\' || *q==':') { relative=FALSE; extension=FALSE; }
+        else if (*q=='.') extension=TRUE;
+    }
+    char leaf[PATH_CAP];
+    if (!extension && suffix) {
+        DWORD len=length(name);
+        if (len+length(suffix)>=sizeof(leaf)) { SetLastError(ERROR_FILENAME_EXCED_RANGE); return FALSE; }
+        copy_text(name,leaf,sizeof(leaf),FALSE);
+        copy_text(suffix,leaf+len,sizeof(leaf)-len,FALSE);
+        name=leaf;
+    }
+    if (!path || !relative) return executable(name,full);
+    while (*path) {
+        const char *start=path;
+        while (*path && *path!=';') path++;
+        size_t len=path-start;
+        if (*path) path++;
+        char buf[PATH_CAP];
+        if (!len || len+1+length(name)>=sizeof(buf)) continue;
+        for (size_t i=0;i<len;i++) buf[i]=start[i];
+        buf[len++]='\\';
+        copy_text(name,buf+len,sizeof(buf)-len,FALSE);
+        if (executable(buf,full)) return TRUE;
+    }
+    SetLastError(ERROR_FILE_NOT_FOUND);
+    return FALSE;
+}
 EXPORT DWORD WINAPI SearchPathA(LPCSTR path,LPCSTR name,LPCSTR suffix,DWORD n,LPSTR result,LPSTR *file) {
     char full[PATH_CAP];
-    if (!name || path || (suffix && (length(suffix)!=4 || *suffix!='.' || (suffix[1]|32)!='e' ||
-            (suffix[2]|32)!='x' || (suffix[3]|32)!='e'))) { SetLastError(ERROR_NOT_SUPPORTED); return 0; }
-    if (!executable(name,full)) return 0;
+    if (!search_file(path,name,suffix,full)) return 0;
     DWORD len=copy_text(full,result,n,FALSE);
+    if (file && result && len<n) {
+        *file=result;
+        for (DWORD i=0;i<len;i++) if (result[i]=='\\') *file=result+i+1;
+    }
+    return len;
+}
+EXPORT DWORD WINAPI SearchPathW(LPCWSTR path,LPCWSTR name,LPCWSTR suffix,DWORD n,LPWSTR result,LPWSTR *file) {
+    char dirs[512],leaf[PATH_CAP],ext[PATH_CAP],full[PATH_CAP];
+    if (!narrow(name,leaf) || (suffix && !narrow(suffix,ext)) ||
+        (path && !WideCharToMultiByte(CP_UTF8,0,path,-1,dirs,sizeof(dirs),NULL,NULL)) ||
+        !search_file(path?dirs:NULL,leaf,suffix?ext:NULL,full)) return 0;
+    DWORD len=copy_text(full,result,n,TRUE);
     if (file && result && len<n) {
         *file=result;
         for (DWORD i=0;i<len;i++) if (result[i]=='\\') *file=result+i+1;

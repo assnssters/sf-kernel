@@ -43,16 +43,39 @@ static Node *mounts[8];
 static bool below(const char *path,const char *dir) {
     return starts(path,dir) && path[strlen(dir)]=='/';
 }
-/* The service manager persists its own records through volume_change().
- * Protect the database and its location on both guest syscall paths. */
-static bool service_database(const char *path,bool subtree) {
+/* Internal databases use volume_change directly. Protect both the records and
+ * their parent directories on the Linux and Windows syscall paths. */
+static bool system_database(const char *path,bool subtree) {
 #ifndef __aarch64__
-    return external_root && (equal(path,SF_SERVICE_DB) || (subtree && below(SF_SERVICE_DB,path)));
+    return external_root && (equal(path,SF_SERVICE_DB) || equal(path,SF_REGISTRY_DB) ||
+           (subtree && (below(SF_SERVICE_DB,path) || below(SF_REGISTRY_DB,path))));
 #else
     (void)path; (void)subtree;
     return false;
 #endif
 }
+#ifndef __aarch64__
+int save_database(const char *path,const void *data,size_t bytes) {
+    /* An interrupted save may have left a staging file. Only write to a
+     * fresh inode, as lwext4 does not enforce O_EXCL on existing files. */
+    char temp[PATH_MAX];
+    size_t n=strlen(path);
+    if (n+6>sizeof(temp)) return -E_INVAL;
+    memcpy(temp,path,n);
+    memcpy(temp+n,".new0",6);
+    for (;temp[n+4]<='9';temp[n+4]++) {
+        if (lookup(temp,false)) continue;
+        int rc=volume_change(CREATE_FILE,temp,NULL,0600);
+        if (rc) return rc;
+        Node *node=lookup(temp,false);
+        if (!node || !node->disk || volume_write(node,0,data,bytes)!=(i64)bytes) rc=-E_IO;
+        else rc=volume_change(RENAME,temp,path,0);
+        if (rc) volume_change(REMOVE_FILE,temp,NULL,0);
+        return rc;
+    }
+    return -E_EXIST;
+}
+#endif
 static unsigned tmp_mount(const char *path) {
     unsigned id=0;
     for (unsigned i=0;i<COUNT(mounts);i++) if (mounts[i]) {
@@ -68,7 +91,7 @@ static void unlink_tmp(Node *n) {
     if (!n->opened) { kfree((void *)n->data); n->data=NULL; }
 }
 int vfs_mount(const char *path,const char *type) {
-    if (!permitted(MOUNT_FS) || service_database(path,true)) return -E_ACCES;
+    if (!permitted(MOUNT_FS) || system_database(path,true)) return -E_ACCES;
     if (!equal(type,"tmpfs")) return -E_INVAL;
     Node *dir=lookup(path,false);
     if (!dir || dir->kind!=DIRECTORY) return -E_NOTDIR;
@@ -467,7 +490,7 @@ int vfs_setattr(Node *n,enum Attribute attr,u64 a,u64 b) {
         if (attr==TRUNCATE) { if (!node_access(n,2)) return -E_ACCES; }
         else if (n->uid!=current->cred.uid[1] || (attr==CHOWN && (a!=n->uid || b!=n->gid))) return -E_PERM;
     }
-    if (n->disk && (!permitted(DISK_WRITE) || service_database(n->path,false))) return -E_ACCES;
+    if (n->disk && (!permitted(DISK_WRITE) || system_database(n->path,false))) return -E_ACCES;
     if (!n->disk && !n->tmpfs) return -E_ROFS;
     if (attr==TRUNCATE) {
         if (n->kind==DIRECTORY) return -E_ISDIR;
@@ -506,8 +529,8 @@ static bool can_modify(const char *path) {
 }
 int vfs_change(enum Mutation op,const char *path,const char *dst,u64 mode) {
     if (current && current->cred.uid[1] && (!can_modify(path) || (dst && op!=SYM && !can_modify(dst)))) return -E_ACCES;
-    if (service_database(path,op==RENAME || op==RMDIR) ||
-        (dst && op!=SYM && service_database(dst,op==RENAME))) return -E_ACCES;
+    if (system_database(path,op==RENAME || op==RMDIR) ||
+        (dst && op!=SYM && system_database(dst,op==RENAME))) return -E_ACCES;
     unsigned id=tmp_mount(path);
     if (dst && op!=SYM && tmp_mount(dst)!=id) return -E_XDEV;
     Node *n=id || op==REMOVE_FILE || op==RENAME?lookup(path,false):NULL;
@@ -634,7 +657,7 @@ bool same_file(const Node *a,const Node *b) {
 static int removable(Node *node) {
     bool dir=node->kind==DIRECTORY;
     if (!*node->path || lookup(node->path,false)!=node) return -E_NOENT;
-    if ((!node->disk && !node->tmpfs) || service_database(node->path,dir) ||
+    if ((!node->disk && !node->tmpfs) || system_database(node->path,dir) ||
         (node->tmpfs && node==mounts[node->tmpfs-1]) || equal(node->path,"/") ||
         equal(node->path,"/Windows")) return -E_ACCES;
     if (section_busy(node,0)) return -E_BUSY;
@@ -795,7 +818,10 @@ void object_put(Object *o) {
 #ifndef __aarch64__
     if (o->type == WINDOW_OBJ) {
         if (o->window && o->window->visible) paint_window(o->window,false);
-        if (o->window) { kfree(o->window->pixels); kfree(o->window->children); }
+        if (o->window) {
+            kfree(o->window->pixels); kfree(o->window->children);
+            for (unsigned i=0;i<SF_CONTROL_COUNT;i++) kfree(o->window->items[i]);
+        }
         kfree(o->window);
     }
 #endif
@@ -851,7 +877,7 @@ int open_file(const char *path, unsigned flags, bool fold) {
     }
     if (!node) return -E_NOENT;
     if (!(flags&0x200000) && !node_access(node,((flags&3)!=1?4:0)|((flags&(3|512))?2:0))) return -E_ACCES;
-    if (node->disk && (flags&(3|512)) && (!permitted(DISK_WRITE) || service_database(node->path,false))) return -E_ACCES;
+    if (node->disk && (flags&(3|512)) && (!permitted(DISK_WRITE) || system_database(node->path,false))) return -E_ACCES;
     if ((flags & 65536) && node->kind != DIRECTORY) return -E_NOTDIR;
     if ((flags & 3) && node->kind==DIRECTORY) return -E_ISDIR;
     if ((flags & 3) && !(node->mode & 0222) && !node->disk) return -E_ROFS;
@@ -1021,7 +1047,7 @@ static i64 write_memory(Node *node,u64 pos,const void *src,size_t n) {
 }
 i64 write_regular(const Task *owner,Node *node,u64 pos,const void *src,size_t n) {
     if (!n) return 0;
-    if (node->disk && (!permitted_for(owner,DISK_WRITE) || service_database(node->path,false))) return -E_ACCES;
+    if (node->disk && (!permitted_for(owner,DISK_WRITE) || system_database(node->path,false))) return -E_ACCES;
     u64 old=node->size;
     i64 done=node->disk && node->links?volume_write(node,pos,src,n):write_memory(node,pos,src,n);
     if (done>0) {

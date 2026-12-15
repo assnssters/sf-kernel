@@ -3,7 +3,17 @@
 #define SYS_LIGHTWEIGHT_PROT 0
 #define LWIP_NETCONN 0
 #define LWIP_SOCKET 0
-#define LWIP_STATS 0
+#define LWIP_STATS 1
+#define MIB2_STATS 1
+/* Only collect MIB-II counters, not lwIP's per-protocol debug statistics. */
+#define LINK_STATS 0
+#define ETHARP_STATS 0
+#define IP_STATS 0
+#define ICMP_STATS 0
+#define TCP_STATS 0
+#define UDP_STATS 0
+#define MEM_STATS 0
+#define MEMP_STATS 0
 #define MEM_ALIGNMENT 8
 #define MEM_LIBC_MALLOC 1
 #define MEMP_MEM_MALLOC 1

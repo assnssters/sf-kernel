@@ -7,6 +7,8 @@
 #include <lwip/dns.h>
 #include <lwip/timeouts.h>
 #include <lwip/tcp.h>
+#include <lwip/priv/tcp_priv.h>
+#include <lwip/stats.h>
 #include <lwip/raw.h>
 #include <lwip/udp.h>
 #include <netif/ethernet.h>
@@ -14,6 +16,8 @@
 static struct netif nic;
 static Ethernet adapter;
 static SfNic counters,loopback;
+struct stats_ lwip_stats;
+void stats_init(void) { memset(&lwip_stats,0,sizeof(lwip_stats)); }
 unsigned short sf_dns_port=53;
 const SfNic *net_interface(bool local) {
     if (local) return &loopback;
@@ -25,6 +29,54 @@ const SfNic *net_interface(bool local) {
 bool net_info(u64 out) {
     const SfNic *info=net_interface(false);
     return info && copyout(out,info,sizeof(*info));
+}
+/* NO_SYS: the network poller cannot change a PCB list during a syscall.
+ * Count first so a short buffer never contains a partial snapshot. */
+i64 net_mib(u64 kind,u64 out,u64 capacity) {
+    if (!permitted(NETWORK)) return -E_ACCES;
+    const struct stats_mib2 *m=&lwip_stats.mib2;
+    u32 n=0;
+    if (kind==SF_UDP_TABLE || kind==SF_UDP_STATS) {
+        for (struct udp_pcb *p=udp_pcbs;p;p=p->next) n++;
+        if (kind==SF_UDP_STATS) {
+            SfUdpStats s={m->udpindatagrams,m->udpnoports,m->udpinerrors,m->udpoutdatagrams,n};
+            return copyout(out,&s,sizeof(s))?0:-E_FAULT;
+        }
+        if (capacity<n) return n;
+        for (struct udp_pcb *p=udp_pcbs;p;p=p->next) {
+            SfUdpRow row={p->local_ip.addr,lwip_htons(p->local_port)};
+            if (!copyout(out,&row,sizeof(row))) return -E_FAULT;
+            out+=sizeof(row);
+        }
+        return n;
+    }
+    if (kind!=SF_TCP_TABLE && kind!=SF_TCP_STATS) return -E_INVAL;
+    const struct tcp_pcb_listen *listeners=tcp_listen_pcbs.listen_pcbs;
+    const struct tcp_pcb *lists[]={tcp_active_pcbs,tcp_tw_pcbs};
+    u32 established=0;
+    for (const struct tcp_pcb_listen *p=listeners;p;p=p->next) n++;
+    for (unsigned i=0;i<2;i++) for (const struct tcp_pcb *p=lists[i];p;p=p->next) {
+        n++;
+        if (p->state==ESTABLISHED || p->state==CLOSE_WAIT) established++;
+    }
+    if (kind==SF_TCP_STATS) {
+        SfTcpStats s={4,TCP_SLOW_INTERVAL,0x7fff*TCP_SLOW_INTERVAL,UINT32_MAX,
+                      m->tcpactiveopens,m->tcppassiveopens,m->tcpattemptfails,m->tcpestabresets,established,
+                      m->tcpinsegs,m->tcpoutsegs,m->tcpretranssegs,m->tcpinerrs,m->tcpoutrsts,n};
+        return copyout(out,&s,sizeof(s))?0:-E_FAULT;
+    }
+    if (capacity<n) return n;
+    for (const struct tcp_pcb_listen *p=listeners;p;p=p->next) {
+        SfTcpRow row={LISTEN+1,p->local_ip.addr,lwip_htons(p->local_port),0,0};
+        if (!copyout(out,&row,sizeof(row))) return -E_FAULT;
+        out+=sizeof(row);
+    }
+    for (unsigned i=0;i<2;i++) for (const struct tcp_pcb *p=lists[i];p;p=p->next) {
+        SfTcpRow row={p->state+1,p->local_ip.addr,lwip_htons(p->local_port),p->remote_ip.addr,lwip_htons(p->remote_port)};
+        if (!copyout(out,&row,sizeof(row))) return -E_FAULT;
+        out+=sizeof(row);
+    }
+    return n;
 }
 /* lwIP delivers loopback IP directly, without calling an Ethernet driver. */
 int sf_ip_input(const struct netif *dev,unsigned len) {

@@ -2,6 +2,10 @@
 #include <windows.h>
 #include <winternl.h>
 
+NTSTATUS NTAPI NtAllocateVirtualMemory(HANDLE,PVOID *,ULONG_PTR,PSIZE_T,ULONG,ULONG);
+NTSTATUS NTAPI NtFreeVirtualMemory(HANDLE,PVOID *,PSIZE_T,ULONG);
+NTSTATUS NTAPI SfPath(ULONG_PTR,const char *,ULONG_PTR,ULONG_PTR);
+
 NTSTATUS NTAPI RtlGetVersion(PRTL_OSVERSIONINFOW v) {
     if (!v || v->dwOSVersionInfoSize<sizeof(*v)) return 0xc000000d;
     v->dwMajorVersion=10; v->dwMinorVersion=0; v->dwBuildNumber=22621;
@@ -12,6 +16,85 @@ NTSTATUS NTAPI RtlGetVersion(PRTL_OSVERSIONINFOW v) {
         ex->wProductType=VER_NT_WORKSTATION; ex->wReserved=0;
     }
     return 0;
+}
+static BOOL rtl_utf8(PCWSTR src,char *out,SIZE_T cap) {
+    SIZE_T used=0;
+    while (*src) {
+        ULONG c=*src++;
+        if (c>=0xd800 && c<=0xdbff) {
+            if (*src<0xdc00 || *src>0xdfff) return FALSE;
+            c=0x10000+((c-0xd800)<<10)+(*src++-0xdc00);
+        } else if (c>=0xdc00 && c<=0xdfff) return FALSE;
+        ULONG bytes=c<0x80?1:c<0x800?2:c<0x10000?3:4;
+        if (used+bytes>=cap) return FALSE;
+        for (ULONG i=bytes-1;i;i--) { out[used+i]=0x80|(c&63); c>>=6; }
+        out[used]=c|(bytes==1?0:bytes==2?0xc0:bytes==3?0xe0:0xf0);
+        used+=bytes;
+    }
+    out[used]=0;
+    return TRUE;
+}
+static BOOL rtl_wide(const char *src,WCHAR *out,SIZE_T cap,SIZE_T *count) {
+    SIZE_T used=0;
+    while (*src) {
+        ULONG c=(BYTE)*src++;
+        unsigned extra=c<0x80?0:c>=0xc2 && c<=0xdf?1:c>=0xe0 && c<=0xef?2:c>=0xf0 && c<=0xf4?3:4;
+        if (extra==4) return FALSE;
+        c&=extra?((1u<<(6-extra))-1):0x7f;
+        for (unsigned i=0;i<extra;i++) {
+            ULONG next=(BYTE)*src++;
+            if ((next&0xc0)!=0x80) return FALSE;
+            c=(c<<6)|(next&0x3f);
+        }
+        if ((extra==1 && c<0x80) || (extra==2 && c<0x800) || (extra==3 && c<0x10000) ||
+            c>0x10ffff || (c>=0xd800 && c<=0xdfff)) return FALSE;
+        if (c>=0x10000) {
+            if (used+2>=cap) return FALSE;
+            c-=0x10000; out[used++]=0xd800+(c>>10); out[used++]=0xdc00+(c&1023);
+        } else {
+            if (used+1>=cap) return FALSE;
+            out[used++]=c;
+        }
+    }
+    out[used]=0;
+    if (count) *count=used;
+    return TRUE;
+}
+NTSTATUS NTAPI RtlDosPathNameToNtPathName_U_WithStatus(PCWSTR path,PUNICODE_STRING out,
+                                                       PCWSTR *part,VOID *directory) {
+    (void)directory;
+    if (!path || !out) return 0xc000000d;
+    *out=(UNICODE_STRING){0};
+    if (part) *part=NULL;
+    char input[4096],full[4096];
+    if (!rtl_utf8(path,input,sizeof(input))) return 0xc0000033;
+    NTSTATUS status=SfPath(2,input,(ULONG_PTR)full,0);
+    if (status) return status;
+    WCHAR wide[4096]; SIZE_T count;
+    if (!rtl_wide(full,wide,sizeof(wide)/sizeof(*wide),&count) || count+5>=sizeof(wide)/sizeof(*wide))
+        return 0xc0000106;
+    SIZE_T allocated=(count+5)*sizeof(WCHAR);
+    PVOID memory=NULL;
+    status=NtAllocateVirtualMemory((HANDLE)-1,&memory,0,&allocated,0x3000,4);
+    if (status) return status;
+    WCHAR *dst=memory;
+    dst[0]='\\'; dst[1]='?'; dst[2]='?'; dst[3]='\\';
+    for (SIZE_T i=0;i<=count;i++) dst[i+4]=wide[i];
+    out->Buffer=dst; out->Length=(USHORT)((count+4)*sizeof(WCHAR)); out->MaximumLength=(USHORT)allocated;
+    if (part) {
+        *part=dst+4;
+        for (SIZE_T i=0;i<count;i++) if (dst[i+4]=='\\') *part=dst+i+5;
+    }
+    return 0;
+}
+BOOL NTAPI RtlDosPathNameToNtPathName_U(PCWSTR path,PUNICODE_STRING out,PCWSTR *part,VOID *directory) {
+    return RtlDosPathNameToNtPathName_U_WithStatus(path,out,part,directory)==0;
+}
+VOID NTAPI RtlFreeUnicodeString(PUNICODE_STRING string) {
+    if (!string || !string->Buffer) return;
+    PVOID base=string->Buffer; SIZE_T size=0;
+    NtFreeVirtualMemory((HANDLE)-1,&base,&size,0x8000);
+    string->Buffer=NULL; string->Length=string->MaximumLength=0;
 }
 ULONG NTAPI RtlNtStatusToDosError(NTSTATUS rc) {
     switch ((ULONG)rc) {

@@ -98,22 +98,7 @@ static u32 save(void) {
         if (s && !s->deleted) db->records[db->count++]=(Record){s->config,s->denied};
     }
     size_t bytes=8+db->count*sizeof(Record);
-    /* An interrupted save may have left a staging file. Only write to a
-     * fresh inode, as lwext4 does not enforce O_EXCL on existing files. */
-    char temp[]=SF_SERVICE_DB ".new0";
-    int rc=-E_EXIST;
-    for (char suffix='0';suffix<='9';suffix++) {
-        temp[sizeof(temp)-2]=suffix;
-        if (lookup(temp,false)) continue;
-        rc=volume_change(CREATE_FILE,temp,NULL,0600);
-        break;
-    }
-    if (!rc) {
-        Node *n=lookup(temp,false);
-        if (!n || !n->disk || volume_write(n,0,db,bytes)!=(i64)bytes) rc=-E_IO;
-        else rc=volume_change(RENAME,temp,SF_SERVICE_DB,0);
-        if (rc) volume_change(REMOVE_FILE,temp,NULL,0);
-    }
+    int rc=save_database(SF_SERVICE_DB,db,bytes);
     kfree(db);
     return rc?WRITE_ERROR:0;
 }

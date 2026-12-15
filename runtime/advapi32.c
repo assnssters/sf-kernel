@@ -1,6 +1,7 @@
 #define _ADVAPI32_
 #include <windows.h>
 #include <winternl.h>
+#include "nt_files.h"
 
 #define EXPORT __declspec(dllexport)
 NTSYSAPI NTSTATUS NTAPI NtCreateKey(PHANDLE,ACCESS_MASK,POBJECT_ATTRIBUTES,ULONG,PUNICODE_STRING,ULONG,PULONG);
@@ -16,6 +17,7 @@ static LONG error(NTSTATUS rc) {
     case 0xc0000017: return ERROR_NOT_ENOUGH_MEMORY;
     case 0xc0000023: return ERROR_MORE_DATA;
     case 0xc000000d: return ERROR_INVALID_PARAMETER;
+    case 0xc0000185: return ERROR_WRITE_FAULT;
     default: return ERROR_ACCESS_DENIED;
     }
 }
@@ -49,6 +51,12 @@ static LONG open_key(HKEY parent,LPCWSTR name,REGSAM access,PHKEY out,BOOL creat
 EXPORT LONG WINAPI RegOpenKeyExW(HKEY key,LPCWSTR path,DWORD opts,REGSAM access,PHKEY out) {
     return opts?ERROR_NOT_SUPPORTED:open_key(key,path,access,out,FALSE,NULL);
 }
+EXPORT LONG WINAPI RegOpenKeyW(HKEY key,LPCWSTR path,PHKEY out) {
+    return RegOpenKeyExW(key,path,0,MAXIMUM_ALLOWED,out);
+}
+EXPORT LONG WINAPI RegCreateKeyW(HKEY key,LPCWSTR path,PHKEY out) {
+    return RegCreateKeyExW(key,path,0,NULL,0,MAXIMUM_ALLOWED,NULL,out,NULL);
+}
 EXPORT LONG WINAPI RegCreateKeyExW(HKEY key,LPCWSTR path,DWORD reserved,LPWSTR cls,DWORD opts,
                                     REGSAM access,LPSECURITY_ATTRIBUTES sa,PHKEY out,LPDWORD disposition) {
     if (reserved || cls || sa || (opts&~REG_OPTION_VOLATILE)) return ERROR_NOT_SUPPORTED;
@@ -62,7 +70,7 @@ EXPORT LONG WINAPI RegEnumKeyExA(HKEY key,DWORD index,LPSTR name,LPDWORD n,LPDWO
                                 LPSTR cls,LPDWORD clslen,PFILETIME modified) {
     if (!n || reserved) return ERROR_INVALID_PARAMETER;
     if (cls || clslen || modified) return ERROR_NOT_SUPPORTED;
-    char buf[64]; LONG rc=SfEnumKey(key,index,buf,1);
+    char buf[64]; LONG rc=SfEnumKey(key,index,buf,SF_ENUM_KEY);
     if ((DWORD)rc==0x8000001a) return ERROR_NO_MORE_ITEMS;
     if (rc) return error(rc);
     DWORD len=0; while (buf[len]) len++;
@@ -71,18 +79,84 @@ EXPORT LONG WINAPI RegEnumKeyExA(HKEY key,DWORD index,LPSTR name,LPDWORD n,LPDWO
     *n=len; return ERROR_SUCCESS;
 }
 EXPORT LONG WINAPI RegDeleteValueA(HKEY key,LPCSTR name) {
-    return error(SfEnumKey(key,0,(char *)(name?name:""),2));
+    return error(SfEnumKey(key,0,(char *)(name?name:""),SF_DELETE_VALUE));
+}
+EXPORT LONG WINAPI RegDeleteValueW(HKEY key,LPCWSTR name) {
+    char buf[64];
+    if (!WideCharToMultiByte(CP_UTF8,0,name?name:L"",-1,buf,sizeof(buf),NULL,NULL)) return ERROR_INVALID_PARAMETER;
+    return RegDeleteValueA(key,buf);
+}
+static LONG delete_key(HKEY parent,LPCWSTR path,ULONG op) {
+    HKEY key;
+    LONG rc=RegOpenKeyExW(parent,path,0,DELETE,&key);
+    if (rc) return rc;
+    rc=error(SfEnumKey(key,0,NULL,op));
+    RegCloseKey(key);
+    return rc;
+}
+EXPORT LONG WINAPI RegDeleteKeyW(HKEY key,LPCWSTR path) {
+    return path?delete_key(key,path,SF_DELETE_KEY):ERROR_INVALID_PARAMETER;
+}
+EXPORT LONG WINAPI RegDeleteTreeW(HKEY key,LPCWSTR path) {
+    return delete_key(key,path,path && *path?SF_DELETE_TREE:SF_CLEAR_TREE);
+}
+EXPORT LONG WINAPI RegEnumKeyExW(HKEY key,DWORD index,LPWSTR name,LPDWORD n,LPDWORD reserved,
+                                 LPWSTR cls,LPDWORD clslen,PFILETIME modified) {
+    if (!n || reserved || (cls && !clslen)) return ERROR_INVALID_PARAMETER;
+    char buf[64]; DWORD bytes=sizeof(buf);
+    LONG rc=RegEnumKeyExA(key,index,buf,&bytes,NULL,NULL,NULL,NULL);
+    if (rc) return rc;
+    if (!name || !*n || (cls && !*clslen)) return ERROR_MORE_DATA;
+    int len=MultiByteToWideChar(CP_UTF8,0,buf,-1,name,*n);
+    if (!len) return ERROR_MORE_DATA;
+    *n=len-1;
+    if (cls) *cls=0;
+    if (clslen) *clslen=0;
+    if (modified) *modified=(FILETIME){0};
+    return ERROR_SUCCESS;
 }
 EXPORT LONG WINAPI RegEnumValueW(HKEY key,DWORD index,LPWSTR name,LPDWORD n,LPDWORD reserved,LPDWORD type,LPBYTE data,LPDWORD size) {
     if (!n || reserved) return ERROR_INVALID_PARAMETER;
     char buf[64];
-    LONG rc=SfEnumKey(key,index,buf,0);
+    LONG rc=SfEnumKey(key,index,buf,SF_ENUM_VALUE);
     if ((DWORD)rc==0x8000001a) return ERROR_NO_MORE_ITEMS;
     if (rc) return error(rc);
     DWORD needed=MultiByteToWideChar(CP_UTF8,0,buf,-1,NULL,0);
     if (!name || *n<needed) return ERROR_MORE_DATA;
     MultiByteToWideChar(CP_UTF8,0,buf,-1,name,*n); *n=needed-1;
     return RegQueryValueExW(key,name,NULL,type,data,size);
+}
+EXPORT LONG WINAPI RegQueryInfoKeyW(HKEY key,LPWSTR cls,LPDWORD clslen,LPDWORD reserved,LPDWORD subkeys,
+    LPDWORD maxkey,LPDWORD maxclass,LPDWORD values,LPDWORD maxname,LPDWORD maxdata,LPDWORD security,PFILETIME modified) {
+    if (reserved || (cls && !clslen)) return ERROR_INVALID_PARAMETER;
+    if (cls && !*clslen) return ERROR_MORE_DATA;
+    WCHAR name[64];
+    DWORD nk=0,nv=0,kl=0,vl=0,dl=0;
+    for (;;) {
+        DWORD n=64;
+        LONG rc=RegEnumKeyExW(key,nk,name,&n,NULL,NULL,NULL,NULL);
+        if (rc==ERROR_NO_MORE_ITEMS) break;
+        if (rc) return rc;
+        nk++; kl=max(kl,n);
+    }
+    for (;;) {
+        DWORD n=64,size=0;
+        LONG rc=RegEnumValueW(key,nv,name,&n,NULL,NULL,NULL,&size);
+        if (rc==ERROR_NO_MORE_ITEMS) break;
+        if (rc) return rc;
+        nv++; vl=max(vl,n); dl=max(dl,size);
+    }
+    if (cls) *cls=0;
+    if (clslen) *clslen=0;
+    if (maxclass) *maxclass=0;
+    if (subkeys) *subkeys=nk;
+    if (maxkey) *maxkey=kl;
+    if (values) *values=nv;
+    if (maxname) *maxname=vl;
+    if (maxdata) *maxdata=dl;
+    if (security) *security=0;
+    if (modified) *modified=(FILETIME){0};
+    return ERROR_SUCCESS;
 }
 EXPORT LONG WINAPI RegSetValueExW(HKEY key,LPCWSTR name,DWORD reserved,DWORD type,const BYTE *data,DWORD len) {
     if (reserved || (!data && len)) return ERROR_INVALID_PARAMETER;
@@ -114,6 +188,47 @@ static LONG query(HKEY key,LPCWSTR name,LPDWORD type,LPBYTE data,LPDWORD size,BO
 }
 EXPORT LONG WINAPI RegQueryValueExW(HKEY key,LPCWSTR name,LPDWORD reserved,LPDWORD type,LPBYTE data,LPDWORD size) {
     return reserved?ERROR_INVALID_PARAMETER:query(key,name,type,data,size,FALSE);
+}
+EXPORT LONG WINAPI RegGetValueW(HKEY key,LPCWSTR path,LPCWSTR name,DWORD flags,LPDWORD type,PVOID data,LPDWORD size) {
+    if ((data && !size) || (flags&RRF_WOW64_MASK)==RRF_WOW64_MASK) return ERROR_INVALID_PARAMETER;
+    HKEY sub=key;
+    DWORD cap=data?*size:0,n=256,kind=0;
+    WCHAR value[130]={0};
+    LONG rc=0;
+    if ((path && *path) || prefix(key)) {
+        REGSAM access=KEY_QUERY_VALUE;
+        if (flags&RRF_SUBKEY_WOW6432KEY) access|=KEY_WOW64_32KEY;
+        if (flags&RRF_SUBKEY_WOW6464KEY) access|=KEY_WOW64_64KEY;
+        rc=RegOpenKeyExW(key,path,0,access,&sub);
+        if (rc) goto done;
+    }
+    rc=RegQueryValueExW(sub,name,NULL,&kind,(BYTE *)value,&n);
+    if (sub!=key) RegCloseKey(sub);
+    if (rc) goto done;
+    if (text(kind)) {
+        if (n&1) { rc=ERROR_INVALID_DATA; goto done; }
+        if (!n || value[n/2-1]) n+=2;
+        if (kind==REG_MULTI_SZ && (n<4 || value[n/2-2])) n+=2;
+    }
+    BOOL expand=kind==REG_EXPAND_SZ && !(flags&RRF_NOEXPAND);
+    if (expand) {
+        n=2*ExpandEnvironmentStringsW(value,NULL,0);
+        kind=REG_SZ;
+    }
+    if (type) *type=kind;
+    if (size) *size=n;
+    static const DWORD types[]={[REG_NONE]=RRF_RT_REG_NONE,[REG_SZ]=RRF_RT_REG_SZ,[REG_EXPAND_SZ]=RRF_RT_REG_EXPAND_SZ,
+        [REG_BINARY]=RRF_RT_REG_BINARY,[REG_DWORD]=RRF_RT_REG_DWORD,[REG_MULTI_SZ]=RRF_RT_REG_MULTI_SZ,[REG_QWORD]=RRF_RT_REG_QWORD};
+    DWORD mask=flags&RRF_RT_ANY;
+    if (mask && mask!=RRF_RT_ANY && (kind>REG_QWORD || !(mask&types[kind]))) rc=ERROR_UNSUPPORTED_TYPE;
+    else if (kind==REG_BINARY && ((mask==RRF_RT_DWORD && n!=4) || (mask==RRF_RT_QWORD && n!=8))) rc=ERROR_DATATYPE_MISMATCH;
+    else if (data && cap<n) rc=ERROR_MORE_DATA;
+    else if (data && expand) {
+        if (ExpandEnvironmentStringsW(value,data,cap/2)>cap/2) rc=ERROR_MORE_DATA;
+    } else if (data) for (DWORD i=0;i<n;i++) ((BYTE *)data)[i]=((BYTE *)value)[i];
+done:
+    if (rc && (flags&RRF_ZEROONFAILURE)) for (DWORD i=0;i<cap;i++) ((BYTE *)data)[i]=0;
+    return rc;
 }
 static BOOL wide(LPCSTR name,WCHAR *out) {
     return MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,name?name:"",-1,out,192)>0;

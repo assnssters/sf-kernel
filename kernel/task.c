@@ -510,17 +510,18 @@ static void finish_code(Task *t, int status,u32 code) {
         halt(status);
     }
 }
-static void finish(Task *t,int status) { finish_code(t,status,status); }
-/* Fatal signals terminate the entire thread group. Release the leader last
+/* Terminate the entire thread group. Release the leader last
  * so that waitpid observes completed teardown even with sleeping workers. */
-void process_abort(int pid,unsigned sig) {
+static void end_group(int pid,int status,u32 code) {
     for (int i=0;i<MAX_TASK;i++) {
         Task *t=&tasks[i];
-        if (t->pid==pid && t->tid!=pid && t->state!=UNUSED && t->state!=ZOMBIE) finish(t,sig);
+        if (t->pid==pid && t->tid!=pid && t->state!=UNUSED && t->state!=ZOMBIE) finish_code(t,status,code);
     }
     Task *leader=task_find(pid);
-    if (leader && leader->state!=ZOMBIE) finish(leader,sig);
+    if (leader && leader->state!=ZOMBIE) finish_code(leader,status,code);
 }
+void process_abort(int pid,unsigned sig) { end_group(pid,sig,sig); }
+void process_terminate(int pid,u32 code) { end_group(pid,(code&255)<<8,code); }
 void task_exit(int code, bool group) {
     /* NT handles keep the full DWORD. waitpid sees the POSIX low byte. */
     if (group) for (int i = 0; i < MAX_TASK; ++i) {
@@ -656,7 +657,7 @@ Frame *schedule(bool timer) {
         sample_load();
 #ifndef __aarch64__
         scm_tick();
-        if (tasks[0].state==WAIT_SHUTDOWN && !scm_shutdown()) finish(tasks,tasks[0].status);
+        if (tasks[0].state==WAIT_SHUTDOWN && !scm_shutdown()) finish_code(tasks,tasks[0].status,tasks[0].status);
 #endif
         for (int i = 0; i < MAX_TASK; ++i) {
             Task *t = &tasks[(start + i) % MAX_TASK];

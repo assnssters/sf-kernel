@@ -8,14 +8,16 @@
 
 /* Keep one controlling terminal per session. Exiting tty1 shuts down the VM. */
 static void session(unsigned number,int sfos) {
-    char name[]="/dev/tty1";
-    name[8]+=number-1;
-    int fd=open(name,O_RDWR|O_NOCTTY);
-    if (fd<0 || setsid()<0 || ioctl(fd,TIOCSCTTY,0)<0) _exit(125);
-    for (int i=0;i<3;i++) if (dup2(fd,i)<0) _exit(125);
-    close(fd);
+    if (number) {
+        char name[]="/dev/tty1";
+        name[8]+=number-1;
+        int fd=open(name,O_RDWR|O_NOCTTY);
+        if (fd<0 || setsid()<0 || ioctl(fd,TIOCSCTTY,0)<0) _exit(125);
+        for (int i=0;i<3;i++) if (dup2(fd,i)<0) _exit(125);
+        close(fd);
+    }
     setenv("HOME",access("/root",F_OK)?"/tmp":"/root",1);
-    setenv("TERM","linux",1);
+    setenv("TERM","linux",number!=0);
     setenv("USER","root",1);
     char path[512];
     int desktop=!access("/.sfgui/xstart",X_OK);
@@ -23,7 +25,7 @@ static void session(unsigned number,int sfos) {
     snprintf(path,sizeof(path),"%s%s%s",getenv("PATH")?getenv("PATH"):"/bin",
              windows?":/Windows/Apps:/Windows/System32":"",desktop?":/.sfgui":"");
     setenv("PATH",path,1);
-    if (desktop) {
+    if (desktop && number) {
         setenv("DISPLAY",":0",1);
         setenv("WAYLAND_DISPLAY","wayland-0",1);
         setenv("XDG_RUNTIME_DIR","/tmp",1);
@@ -38,8 +40,15 @@ static void session(unsigned number,int sfos) {
         while (f && fgets(line,sizeof(line),f)) if (!strncmp(line,"PRETTY_NAME=",12)) fputs(line+12,stdout);
         if (f) fclose(f);
     }
-    printf("SF tty%u  |  Ctrl+Alt+F1..F4\n",number);
+    if (number) printf("SF tty%u  |  Ctrl+Alt+F1..F4\n",number);
+    else if (getenv("DISPLAY")) puts("Start KDE Plasma with xstart | Alt+Esc returns to Bash");
     fflush(stdout);
+    if (!number && getenv("SF_START_PLASMA")) {
+        unsetenv("SF_START_PLASMA");
+        pid_t pid=fork();
+        if (!pid) { execl("/usr/local/bin/xstart","xstart",NULL); _exit(127); }
+        if (pid>0) waitpid(pid,NULL,0);
+    }
     setenv("SHELL","/bin/bash",1);
     execl("/bin/bash","bash","--noprofile","--norc","-i",NULL);
     setenv("SHELL","/bin/sh",1);
@@ -55,6 +64,7 @@ int main(int argc,char **argv) {
         execl("/init","/init",NULL);
         return 127;
     }
+    if (getenv("SF_HOST_TTY")) session(0,sfos);
     pid_t sessions[4]={0};
     for (;;) {
         for (unsigned i=0;i<4;i++) if (!sessions[i]) {

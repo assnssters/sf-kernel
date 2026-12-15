@@ -30,9 +30,17 @@ void launch(char **,bool) __attribute__((noreturn));
 void start_filter(bool);
 int supervise(pid_t);
 void die(const char *) __attribute__((noreturn));
-int image_unpack(const char *,const char *);
+int image_unpack(const char *,const char *,bool,const char *);
 void image_detach(void);
 int image_save(void);
+int boot_extract(const void *,size_t,const char *);
+int boot_load(const char *,const char *);
+typedef struct {
+    bool init,plasma;
+    char *vnc,*geometry;
+    const char *root,*work,*cwd,*wine;
+} Session;
+int native_session(Session *,char **);
 typedef struct {
     long nr,args[6];
     pid_t pid;

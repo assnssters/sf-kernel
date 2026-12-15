@@ -183,7 +183,7 @@ def windows(apps):
         parser.error('Too many files in /Windows/Apps (maximum 256)')
     seen=set()
     for i,path in enumerate([*files,*apps],5):
-        folder='System32' if i<5+len(files) else 'Apps'
+        folder='System32' if i<5+len(files) or path.suffix.lower()=='.cpl' else 'Apps'
         name=f'Windows/{folder}/{path.name}'
         if name.lower() in seen or len(name.encode())>=191 or '\\' in name or ':' in name or not path.is_file():
             parser.error(f'Expected a unique Windows executable or DLL, got {path}')

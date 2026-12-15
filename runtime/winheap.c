@@ -12,6 +12,16 @@ struct Region { Region *next; SIZE_T bytes; };
 typedef struct { SIZE_T capacity,used; } Block;
 #define EMPTY ((SIZE_T)-1)
 static Heap process;
+/* Wine headers inline GetProcessHeap as NtCurrentTeb()->Peb->ProcessHeap. */
+BOOL WINAPI SfKernelAttach(HINSTANCE module,DWORD reason,LPVOID reserved) {
+    (void)module; (void)reserved;
+    if (reason==DLL_PROCESS_ATTACH) {
+        char *peb;
+        __asm__("movq %%gs:0x60,%0":"=r"(peb));
+        *(Heap **)(peb+0x30)=&process;
+    }
+    return TRUE;
+}
 static void acquire(Heap *heap) {
     while (__atomic_exchange_n(&heap->lock,1,__ATOMIC_ACQUIRE)) Sleep(1);
 }

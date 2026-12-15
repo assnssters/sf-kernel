@@ -272,6 +272,14 @@ EXPORT DWORD WINAPI GetFullPathNameW(LPCWSTR file,DWORD n,LPWSTR s,LPWSTR *part)
     }
     return len;
 }
+EXPORT DWORD WINAPI GetShortPathNameW(LPCWSTR file,LPWSTR out,DWORD cap) {
+    /* The SF volume has no separate 8.3 aliases. Preserve the input spelling. */
+    if (GetFileAttributesW(file)==INVALID_FILE_ATTRIBUTES) return 0;
+    DWORD len=lstrlenW(file);
+    if (!out || cap<=len) return len+1;
+    if (out!=file) lstrcpyW(out,file);
+    return len;
+}
 #define SYS_DIR(fn,path) \
 EXPORT UINT WINAPI fn##A(LPSTR out,UINT n) { return copy_text(path,out,n,FALSE); } \
 EXPORT UINT WINAPI fn##W(LPWSTR out,UINT n) { return copy_text(path,out,n,TRUE); }
@@ -293,6 +301,27 @@ static DWORD temp_path(DWORD n,void *out,BOOL wide) {
 }
 EXPORT DWORD WINAPI GetTempPathA(DWORD n,LPSTR out) { return temp_path(n,out,FALSE); }
 EXPORT DWORD WINAPI GetTempPathW(DWORD n,LPWSTR out) { return temp_path(n,out,TRUE); }
+EXPORT UINT WINAPI GetTempFileNameW(LPCWSTR dir,LPCWSTR prefix,UINT unique,LPWSTR out) {
+    if (!dir || !*dir || !out) { SetLastError(ERROR_INVALID_PARAMETER); return 0; }
+    int len=lstrlenW(dir);
+    if (len>MAX_PATH-14) { SetLastError(ERROR_FILENAME_EXCED_RANGE); return 0; }
+    lstrcpyW(out,dir);
+    if (out[len-1]!='\\' && out[len-1]!='/') out[len++]='\\';
+    for (int i=0;prefix && i<3 && prefix[i];i++) out[len++]=prefix[i];
+    unsigned id=unique?unique:GetTickCount();
+    for (int attempt=0;attempt<65536;attempt++,id++) {
+        id&=0xffff;
+        if (!id && !unique) continue;
+        int n=len;
+        for (int i=12;i>=0;i-=4) if (id>>i || !i) out[n++]=L"0123456789ABCDEF"[(id>>i)&15];
+        lstrcpyW(out+n,L".tmp");
+        if (unique) return unique;
+        HANDLE h=CreateFileW(out,GENERIC_WRITE,0,NULL,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,NULL);
+        if (h!=INVALID_HANDLE_VALUE) { CloseHandle(h); return id; }
+        if (GetLastError()!=ERROR_FILE_EXISTS && GetLastError()!=ERROR_ALREADY_EXISTS) break;
+    }
+    return 0;
+}
 EXPORT DWORD WINAPI GetTempPath2A(DWORD n,LPSTR out) { return GetTempPathA(n,out); }
 EXPORT DWORD WINAPI GetTempPath2W(DWORD n,LPWSTR out) { return GetTempPathW(n,out); }
 EXPORT DWORD WINAPI GetLogicalDrives(void) { return (1u<<2)|(1u<<25); }

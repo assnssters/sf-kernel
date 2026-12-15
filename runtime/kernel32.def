@@ -1,4 +1,5 @@
 EXPORTS
+    DisableThreadLibraryCalls=ntdll.DisableThreadLibraryCalls
     RtlCaptureContext=ntdll.RtlCaptureContext
     RtlAddFunctionTable=ntdll.RtlAddFunctionTable
     RtlDeleteFunctionTable=ntdll.RtlDeleteFunctionTable

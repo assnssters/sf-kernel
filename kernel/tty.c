@@ -362,7 +362,7 @@ int tty_ioctl(int fd,unsigned request,u64 ptr) {
 #ifndef __aarch64__
     if (!p && (request==SF_DISPLAY_INFO || request==SF_DISPLAY_CAPTURE))
         return current->tty==o->tty?display_read(request,ptr):-E_ACCES;
-    if (!p && request>=SF_DISPLAY_OPEN && request<=SF_DISPLAY_NOTIFY) {
+    if (!p && request>=SF_DISPLAY_OPEN && request<=SF_DISPLAY_ITEMS) {
         if (current->tty!=o->tty || (request==SF_DISPLAY_OPEN && t->foreground!=current->pgid)) return -E_ACCES;
         return display_ioctl(o->tty,request,ptr);
     }

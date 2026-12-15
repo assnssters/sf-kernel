@@ -90,7 +90,18 @@ static void init_tls(unsigned first) {
         for (unsigned j = 0; j < m->initial_size; ++j) slots[i][j] = ((char *)m->initial_data)[j];
     }
 }
+static unsigned char no_thread_calls[PE_MODULES];
+int DisableThreadLibraryCalls(void *module) {
+    PeStart *start=startup();
+    for (unsigned i=0;i<start->count;i++) if ((void *)start->modules[i].base==module) {
+        if (start->modules[i].tls_offset || start->modules[i].callbacks) { error(87); return 0; }
+        __atomic_store_n(no_thread_calls+i,1,__ATOMIC_RELEASE);
+        return 1;
+    }
+    error(126); return 0;
+}
 static int notify(unsigned index, unsigned reason) {
+    if (reason>=THREAD_ATTACH && __atomic_load_n(no_thread_calls+index,__ATOMIC_ACQUIRE)) return 1;
     PeModule *m = &startup()->modules[index];
     void *base = (void *)m->base;
     void *reserved = reason <= PROCESS_ATTACH ? (void *)1 : 0;

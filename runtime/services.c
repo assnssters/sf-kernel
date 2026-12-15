@@ -11,11 +11,64 @@ EXPORT BOOL WINAPI GetUserNameW(LPWSTR out,LPDWORD size) {
     if (!out || cap<5) { SetLastError(ERROR_INSUFFICIENT_BUFFER); return FALSE; }
     lstrcpyW(out,L"root"); return TRUE;
 }
+typedef struct { BYTE revision,sbz1; WORD control; DWORD owner,group,sacl,dacl; } SfSecurityDescriptor;
+EXPORT BOOL WINAPI GetFileSecurityW(LPCWSTR path,SECURITY_INFORMATION requested,
+                                    PSECURITY_DESCRIPTOR descriptor,DWORD cap,LPDWORD needed) {
+    if (!path || !needed || (requested&~OWNER_SECURITY_INFORMATION)) {
+        SetLastError(ERROR_INVALID_PARAMETER); return FALSE;
+    }
+    if (GetFileAttributesW(path)==INVALID_FILE_ATTRIBUTES) return FALSE;
+    *needed=sizeof(SfSecurityDescriptor)+sizeof(SID);
+    if (!descriptor || cap<*needed) { SetLastError(ERROR_INSUFFICIENT_BUFFER); return FALSE; }
+    for (DWORD i=0;i<*needed;i++) ((BYTE *)descriptor)[i]=0;
+    SfSecurityDescriptor *sd=(void *)descriptor;
+    sd->revision=SECURITY_DESCRIPTOR_REVISION; sd->control=SE_SELF_RELATIVE;
+    sd->owner=sizeof(*sd);
+    SID *sid=(void *)((BYTE *)descriptor+sd->owner);
+    sid->Revision=SID_REVISION; sid->SubAuthorityCount=1; sid->IdentifierAuthority.Value[5]=5;
+    sid->SubAuthority[0]=1000;
+    return TRUE;
+}
+EXPORT BOOL WINAPI GetSecurityDescriptorOwner(PSECURITY_DESCRIPTOR descriptor,PSID *owner,LPBOOL defaulted) {
+    if (!descriptor || !owner) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    SfSecurityDescriptor *sd=(void *)descriptor;
+    if (!(sd->control&SE_SELF_RELATIVE) || !sd->owner) { SetLastError(ERROR_INVALID_SECURITY_DESCR); return FALSE; }
+    *owner=(PSID)((BYTE *)descriptor+sd->owner);
+    if (defaulted) *defaulted=FALSE;
+    return TRUE;
+}
 EXPORT BOOL WINAPI IsValidSid(PSID sid) {
     SID *s=sid;
     return s && s->Revision==SID_REVISION && s->SubAuthorityCount<=SID_MAX_SUB_AUTHORITIES;
 }
 EXPORT DWORD WINAPI GetLengthSid(PSID sid) { return IsValidSid(sid)?8+4*((SID *)sid)->SubAuthorityCount:0; }
+static WCHAR *sid_number(WCHAR *p,DWORD n) {
+    if (n>=10) p=sid_number(p,n/10);
+    *p++='0'+n%10;
+    return p;
+}
+EXPORT BOOL WINAPI ConvertSidToStringSidW(PSID sid,LPWSTR *out) {
+    SID *s=sid;
+    if (!out) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    if (!IsValidSid(s)) { SetLastError(ERROR_INVALID_SID); return FALSE; }
+    WCHAR *p=LocalAlloc(LMEM_FIXED,(19+11*s->SubAuthorityCount)*sizeof(WCHAR));
+    if (!p) return FALSE;
+    *out=p;
+    *p++='S'; *p++='-'; *p++='1'; *p++='-';
+    BYTE *a=s->IdentifierAuthority.Value;
+    if (a[0] || a[1]) {
+        *p++='0'; *p++='x';
+        for (int i=0;i<6;i++) {
+            *p++=L"0123456789abcdef"[a[i]>>4];
+            *p++=L"0123456789abcdef"[a[i]&15];
+        }
+    } else p=sid_number(p,((DWORD)a[2]<<24)|(a[3]<<16)|(a[4]<<8)|a[5]);
+    for (int i=0;i<s->SubAuthorityCount;i++) {
+        *p++='-'; p=sid_number(p,s->SubAuthority[i]);
+    }
+    *p=0;
+    return TRUE;
+}
 EXPORT BOOL WINAPI CopySid(DWORD n,PSID dst,PSID src) {
     DWORD size=GetLengthSid(src);
     if (!size || !dst || n<size) { SetLastError(ERROR_INSUFFICIENT_BUFFER); return FALSE; }

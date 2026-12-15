@@ -20,7 +20,7 @@ API unsigned GetStdHandle(unsigned key) {
 }
 API unsigned short *GetCommandLineW(void) { return *(unsigned short **)(params()+0x44); }
 API unsigned GetACP(void) { return 1252; }
-API unsigned GetOEMCP(void) { return 65001; }
+API unsigned GetOEMCP(void) { return 437; }
 int __stdcall WideCharToMultiByte(unsigned,unsigned,const unsigned short *,int,char *,int,const char *,int *);
 int __stdcall MultiByteToWideChar(unsigned,unsigned,const char *,int,unsigned short *,int);
 static int utf8(const unsigned short *s,char *text,unsigned size) {

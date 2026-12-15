@@ -31,7 +31,7 @@ At `sf#`, enter `xstart` to open the native desktop. **Alt+Esc** returns to Bash
 | `DESKTOP=native` (default) | Lightweight X11 and Wayland session with Clock, Files, Memory and Terminal. |
 | `DESKTOP=plasma` | KDE Plasma 6.6.7, KWin X11, Qt/KDE controls for Win32 and the native session. Requires SFOS. |
 | `WINDOWS=off` | Omits the Windows DLLs. Skips both MinGW compilers. |
-| `WINDOWS=win64` | 24 x64 DLLs for supported PE32+ programs. Requires x86-64 MinGW. |
+| `WINDOWS=win64` | 32 x64 DLLs for supported PE32+ programs. Requires x86-64 MinGW. |
 | `WINDOWS=wow64` (default) | Adds 32-bit `ntdll`, `kernel32` and `msvcrt` for i386 console programs. Requires both MinGW compilers. |
 
 Combine the options on each `make` invocation, for instance `make -j4 run DESKTOP=none WINDOWS=off`. The packer selects modules from the [runtime manifest](runtime/modules.txt). No Windows applications are bundled. `make clean` removes kernel build outputs and `sfrun`. Persistent volumes and default raw images live under `state/`.
@@ -83,6 +83,7 @@ Supply your own program and any application-specific DLLs. To run a console prog
 ```sh
 make -j4 build/sfos/boot.img winapi
 python3 tools/winapi.py --check /path/to/program.exe
+python3 tools/winapi.py --delay --check /path/to/program.exe
 ./run.sh exe /path/to/program.exe --version
 WIN_APPS='/path/to/plugin.dll' ./run.sh exe /path/to/program.exe
 ```
@@ -91,9 +92,19 @@ WIN_APPS='/path/to/plugin.dll' ./run.sh exe /path/to/program.exe
 
 For a graphical x64 program, use `make plasma-gui WIN_APPS='/path/to/program.exe /path/to/plugin.dll'` or pass the same `WIN_APPS` to `make raw DESKTOP=plasma`. Start Plasma and run `/Windows/Apps/program.exe` in Terminal. `C:\Apps` maps to `/Windows/Apps`, `C:\Windows\System32` to `/Windows/System32`, `C:\Users\root` to `/root` and `Z:\` to `/`.
 
-SF compiles [selected Wine 11.0 sources](third_party/wine/README.md) into its DLLs for command-line parsing, paths, text conversion, formatting, bitmaps, rectangles and message boxes. SF handles PE loading, NT calls and process management. On Plasma, `BUTTON`, single-line `EDIT`, `STATIC` and supported `MessageBox` layouts use real Qt and KDE widgets. Import matching checks symbol availability. An application can still depend on unsupported behavior.
+SF compiles [selected Wine 11.0 sources](third_party/wine/README.md) into its DLLs for command-line parsing, paths, text conversion, formatting, bitmaps, rectangles and message boxes. SF handles PE loading, NT calls and process management. On Plasma, `BUTTON`, single-line `EDIT`, `STATIC` and supported `MessageBox` layouts use real Qt and KDE widgets. Wine's `inetcpl.cpl` opens its General, Security, Content and Connections pages; a WPAD change survives reopening, while Cancel discards an unapplied change. Wine's `systeminfo.exe` runs against a local, read-only `ROOT\CIMV2` provider and reports the guest OS ABI, CPU model and clock, memory, boot time, DHCP state and adapter IP from SF Kernel. Hotfix and page-file enumerations are empty; unsupported hardware fields are omitted. `tools/winapi.py --delay --check` checks static imports and Wine's delay-loaded symbols; import matching checks availability, not behavior. An application can still depend on unsupported behavior.
 
-The [service manager](kernel/scm.c) supports local, separate-process Windows services through ADVAPI32. It stores service definitions on the writable volume and handles automatic startup, control requests and shutdown. The general registry is volatile.
+The guest's Wine `cmd.exe` has been exercised with redirected output, pipelines, `for /f` over ANSI and `/u` UTF-16 command output, and `mklink`. MSVCRT `_wpopen` supports reading and writing, including UTF-16 decoding, EOF reporting and child exit status. Build the separate Linux-host Wine 11.0 runtime and the pinned-source Wine programs with:
+
+```sh
+make -j4 wine-runtime WINE_HOME=/opt/wine-stable
+./sfrun -r /path/to/rootfs.tar.gz --wine build/wine/bundle -- program.exe --help
+./sfrun -r /path/to/rootfs.tar.gz --wine build/wine/bundle --plasma
+```
+
+`WINE_HOME` must be a Wine 11.0 installation. `make wine-apps` builds the selected Windows programs from the pinned source in `third_party/wine`; `WINE_BUILD` selects their build directory and the resulting runtime bundle. The bundle keeps Wine's Linux libraries separate from the guest WinAPI DLLs.
+
+The [service manager](kernel/scm.c) supports local, separate-process Windows services through ADVAPI32. It stores service definitions on the writable volume and handles automatic startup, control requests and shutdown. Registry changes are stored on the writable guest volume; without one, registry state is volatile.
 
 ## Other Linux environments
 

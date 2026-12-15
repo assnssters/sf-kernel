@@ -224,6 +224,17 @@ build/root/lib64/ld-linux-x86-64.so.2: $(GLIBC_LOADER)
 build/root/lib/x86_64-linux-gnu/libc.so.6: $(GLIBC)
 	@mkdir -p $(@D)
 	cp -L $< $@
+WINE_BUILD ?= build/wine
+WINE_HOME ?= /opt/wine-stable
+export WINE_ARCHIVE
+.PHONY: wine-apps wine-runtime
+wine-apps:
+	python3 tools/wine_apps.py "$(WINE_BUILD)"
+	$(MAKE) -C "$(WINE_BUILD)/out" -f Makefile -f ../programs.mk sf-programs
+	python3 tools/wine_apps.py "$(WINE_BUILD)" --install
+wine-runtime: wine-apps sfrun
+	python3 tools/wine_runtime.py "$(WINE_HOME)" "$(WINE_BUILD)"
+
 WOWFLAGS := $(WINFLAGS) -shared -Wl,-e,0,--kill-at
 WOWHDR := runtime/i386/nt.h include/nt_services.h include/pe_start.h
 $(WOW)/ntdll.dll build/libnt32.a &: runtime/i386/loader.c $(WOWHDR)
@@ -239,39 +250,61 @@ MATH_OBJS := $(patsubst $(MATH)/%.c,build/win/math/%.o,$(wildcard $(MATH)/*.c))
 build/win/math/%.o: $(MATH)/%.c $(wildcard $(MATH)/*.h)
 	@mkdir -p $(@D)
 	$(WINCC) -O2 -ffreestanding -ffp-contract=off -I$(MATH) -c $< -o $@
-$(SYS)/msvcrt.dll: runtime/msvcrt.c runtime/crt_io.c runtime/crt_start.c runtime/jump.S runtime/crt.h third_party/nanoprintf.h include/nt_files.h include/pe_start.h runtime/crt.def $(MATH_OBJS) build/libntdll.a
+$(SYS)/msvcrt.dll: runtime/msvcrt.c runtime/crt_io.c runtime/crt_wide.c runtime/crt_start.c runtime/jump.S runtime/crt.h third_party/nanoprintf.h third_party/wine/printf.inc third_party/wine/printf.h include/nt_files.h include/pe_start.h runtime/crt.def $(MATH_OBJS) build/libntdll.a
 	@mkdir -p $(@D)
 	$(WINCC) $(WINFLAGS) -shared -Wl,-e,0,--image-base,0x180000000 $(filter %.c %.S %.def %.o %.a,$^) -o $@ -lkernel32 -lgcc
-WINE_USER := $(addprefix build/win/wine/,msgbox.o uitools.o wsprintf.o lstr.o)
+WINE_USER := $(addprefix build/win/wine/,msgbox.o uitools.o wsprintf.o lstr.o resource.o)
 build/win/wine/%.o: third_party/wine/%.c third_party/wine/port.h
 	@mkdir -p $(@D)
 	$(WINCC) $(WINFLAGS) -Wno-sign-compare -Wno-unused-parameter -c $< -o $@
-$(SYS)/ntdll.dll build/libntdll.a &: runtime/ntdll.S runtime/loader.c runtime/unwind.c runtime/wdm.c runtime/rtl.c include/nt_services.h include/pe_start.h build/win/wine/rtlbitmap.o
+$(SYS)/ntdll.dll build/libntdll.a &: runtime/ntdll.S runtime/ntdll.def runtime/loader.c runtime/unwind.c runtime/wdm.c runtime/rtl.c include/nt_services.h include/pe_start.h build/win/wine/rtlbitmap.o
 	@mkdir -p $(SYS)
-	$(WINCC) $(WINFLAGS) -shared -Wl,-e,0,--export-all-symbols,--image-base,0x180000000,--out-implib,build/libntdll.a $(filter %.S %.c %.o,$^) -lgcc -o $(SYS)/ntdll.dll
+	$(WINCC) $(WINFLAGS) -shared -Wl,-e,0,--export-all-symbols,--image-base,0x180000000,--out-implib,build/libntdll.a $(filter %.S %.def %.c %.o,$^) -lgcc -o $(SYS)/ntdll.dll
 WIN_TIME := $(addprefix build/win/math/,__secs_to_tm.o __tm_to_secs.o __year_to_secs.o __month_to_secs.o)
-$(SYS)/kernel32.dll: runtime/kernel32.c runtime/kernel32.def runtime/winbase.c runtime/winfile.c runtime/winsys.c runtime/winsync.c runtime/winheap.c runtime/winprocess.c runtime/winlocale.c runtime/winextra.c runtime/win.h include/nt_files.h include/pe_start.h include/win_command.h build/libntdll.a $(WIN_TIME)
-	$(WINCC) $(WINFLAGS) -shared -Wl,-e,0,--image-base,0x190000000 $(filter %.c %.def %.o %.a,$^) -o $@
+$(SYS)/kernel32.dll: runtime/kernel32.c runtime/kernel32.def runtime/winbase.c runtime/winfile.c runtime/winsys.c runtime/winsync.c runtime/winheap.c runtime/winprocess.c runtime/winlocale.c runtime/winextra.c runtime/winresource.c runtime/win.h include/nt_files.h include/pe_start.h include/win_command.h build/libntdll.a $(WIN_TIME)
+	$(WINCC) $(WINFLAGS) -shared -Wl,-e,SfKernelAttach,--image-base,0x190000000 $(filter %.c %.def %.o %.a,$^) -o $@
 $(SYS)/user32.dll $(SYS)/gdi32.dll: runtime/display.h include/screen.h
-$(SYS)/user32.dll: runtime/user32.c runtime/controls.c runtime/controls.h $(WINE_USER) build/libntdll.a
-	$(WINCC) $(WINFLAGS) -shared -Wl,-e,0,--image-base,0x1a0000000 $(filter %.c %.o %.a,$^) -o $@ -lkernel32 -lmsvcrt
+$(SYS)/user32.dll: runtime/user32.c runtime/controls.c runtime/controls.h runtime/winmenu.c runtime/windialog.c runtime/winlist.c runtime/winicons.h include/nt_files.h $(WINE_USER) build/libntdll.a
+	$(WINCC) $(WINFLAGS) -shared -Wl,-e,0,--image-base,0x1a0000000 $(filter %.c %.o %.a,$^) -o $@ -lkernel32 -lmsvcrt -lgcc
 $(SYS)/crypt32.dll: build/win/wine/base64.o
 	@mkdir -p $(@D)
 	$(WINCC) $(WINFLAGS) -shared -Wl,-e,0,--enable-auto-image-base $< -o $@ -lkernel32 -lmsvcrt
-$(SYS)/advapi32.dll: runtime/advapi32.c runtime/services.c runtime/scm.c include/nt_scm.h build/libntdll.a
-	$(WINCC) $(WINFLAGS) -shared -Wl,-e,0,--image-base,0x1d0000000 $(filter %.c %.a,$^) -o $@ -lkernel32 -lgcc
-$(SYS)/shell32.dll: runtime/shell32.c third_party/wine/argv.c runtime/shell32.def
+$(SYS)/comctl32.dll: build/win/wine/commctrl.o runtime/comctl32.c runtime/comctl32.def runtime/winicons.h include/screen.h
 	@mkdir -p $(@D)
-	$(WINCC) $(WINFLAGS) -shared -Wl,-e,0,--image-base,0x1e1000000 $^ -o $@ -lkernel32
+	$(WINCC) $(WINFLAGS) -shared -Wl,-e,0,--enable-auto-image-base $(filter %.o %.c %.def,$^) -o $@ -luser32 -lkernel32 -lmsvcrt
+$(SYS)/comdlg32.dll: runtime/comdlg32.def runtime/forward.S
+	@mkdir -p $(@D)
+	$(WINCC) $(WINFLAGS) -shared -Wl,-e,0,--enable-auto-image-base $^ -o $@
+$(SYS)/advapi32.dll: runtime/advapi32.c runtime/services.c runtime/scm.c include/nt_scm.h include/nt_files.h build/libntdll.a
+	$(WINCC) $(WINFLAGS) -shared -Wl,-e,0,--image-base,0x1d0000000 $(filter %.c %.a,$^) -o $@ -lkernel32 -lgcc
+build/win/wine/control.o: third_party/wine/cpanel.h third_party/wine/control.h third_party/wine/wine/list.h
+build/win/wine/control.res.o: third_party/wine/control.rc third_party/wine/control.h third_party/wine/control.ico
+	@mkdir -p $(@D)
+	x86_64-w64-mingw32-windres -Ithird_party/wine -O coff $< $@
+$(SYS)/shell32.dll: runtime/shell32.c third_party/wine/argv.c runtime/shell32.def build/win/wine/control.o build/win/wine/control.res.o
+	@mkdir -p $(@D)
+	$(WINCC) $(WINFLAGS) -shared -Wl,-e,0,--image-base,0x1e1000000 $^ -o $@ -lkernel32 -luser32 -lntdll -lcomctl32 -ladvapi32 -lgdi32 -lshlwapi -lmsvcrt -lgcc
 $(SYS)/bcryptprimitives.dll: runtime/bcryptprimitives.def runtime/forward.S
 	@mkdir -p $(@D)
 	$(WINCC) $(WINFLAGS) -shared -Wl,-e,0,--image-base,0x1e2000000 $^ -o $@
 $(SYS)/%.dll: runtime/%.c build/libntdll.a
-	$(WINCC) $(WINFLAGS) -shared -Wl,-e,0,--enable-auto-image-base $(filter %.c %.a,$^) -o $@ -lkernel32 -lgcc
+	$(WINCC) $(WINFLAGS) -shared -Wl,-e,0,--enable-auto-image-base $(filter %.c,$^) $(filter %.a,$^) -o $@ -lkernel32 -lgcc $(LDLIBS)
 $(SYS)/iphlpapi.dll $(SYS)/ws2_32.dll: include/nt_files.h
+$(SYS)/iphlpapi.dll: LDLIBS += -lws2_32 -lmsvcrt
+$(SYS)/ole32.dll: runtime/wbem.c
+$(SYS)/ole32.dll: LDLIBS += -loleaut32 -liphlpapi -luser32 -ladvapi32 -lwbemuuid -luuid -lmsvcrt
+$(SYS)/bcrypt.dll: third_party/wine/sha256.inc
+$(SYS)/bcrypt.dll: LDLIBS += -lmsvcrt
+$(SYS)/urlmon.dll: LDLIBS += -lmsvcrt
+$(SYS)/cryptui.dll: LDLIBS += -ladvapi32 -luser32
+$(SYS)/wininet.dll: LDLIBS += -ladvapi32 -lshell32
+$(SYS)/secur32.dll: LDLIBS += -ladvapi32
+$(SYS)/shcore.dll: build/win/wine/shcore.o runtime/shcore.def
+	@mkdir -p $(@D)
+	$(WINCC) $(WINFLAGS) -shared -Wl,-e,0,--enable-auto-image-base $^ -o $@ -ladvapi32 -lmsvcrt
 $(SYS)/shlwapi.dll: runtime/shlwapi.c
 	@mkdir -p $(@D)
-	$(WINCC) $(WINFLAGS) -shared -Wl,-e,0,--image-base,0x1b0000000 $< -o $@ -lkernel32
+	$(WINCC) $(WINFLAGS) -shared -Wl,-e,0,--image-base,0x1b0000000 $< -o $@ -lkernel32 -ladvapi32 -lpathcch -lmsvcrt
 build/win/ucrtbase.def: $(SYS)/msvcrt.dll tools/winapi.py
 	python3 tools/winapi.py --forward $< $@
 build/win/kernelbase.def: $(SYS)/kernel32.dll tools/winapi.py

@@ -45,6 +45,14 @@ static Bitmap *bitmap(HGDIOBJ h) {
     if (GlobalSize(h)<sizeof(*b) || b->kind!=OBJ_BITMAP) { SetLastError(ERROR_INVALID_HANDLE); return NULL; }
     return b;
 }
+EXPORT HGDIOBJ WINAPI GetStockObject(int index) {
+    static struct { DWORD type,color; } brushes[]={
+        {OBJ_BRUSH,0xffffff},{OBJ_BRUSH,0xc0c0c0},{OBJ_BRUSH,0x808080},
+        {OBJ_BRUSH,0x404040},{OBJ_BRUSH,0},{OBJ_BRUSH,CLR_INVALID}
+    };
+    if (index>=WHITE_BRUSH && index<=NULL_BRUSH) return brushes+index;
+    SetLastError(ERROR_NOT_SUPPORTED); return NULL;
+}
 static Bitmap *new_bitmap(LONG w,LONG h) {
     if (w<1 || w>4096 || !h || h>4096 || h< -4096) { SetLastError(ERROR_INVALID_PARAMETER); return NULL; }
     LONG height=h<0?-h:h;

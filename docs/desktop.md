@@ -64,7 +64,7 @@ Use `make plasma-gui WIN_APPS='/path/to/program.exe /path/to/plugin.dll'` and ru
 
 In Plasma, the [Win32 bridge](https://github.com/assnssters/sf-desktop/blob/main/plasma/windows.cpp) creates Qt Widgets under KWin. `EDIT` uses `KLineEdit`, `STATIC` uses `QLabel` and `BUTTON` can create push buttons, check boxes and radio buttons. `MessageBox` uses `QMessageBox` with KDE standard actions. The widgets use the session font, icons and style.
 
-[USER32](../runtime/controls.c) keeps handles and callbacks in the application. The display owner exchanges UTF-16 values, state and notifications with the kernel. Controls are identified by generation and slot so delayed events cannot target a replacement control. The x64 bridge supports 32 child controls per process and 511 UTF-16 code units per control. Single-line edits report `EN_CHANGE` and buttons report `BN_CLICKED` through `WM_COMMAND`.
+[USER32](../runtime/controls.c) keeps handles and callbacks in the application. The display owner exchanges UTF-16 values, state and notifications with the kernel. Controls are identified by generation and slot so delayed events cannot target a replacement control. The x64 bridge supports 64 child controls per process and 511 UTF-16 code units per control. Single-line edits report `EN_CHANGE` and buttons report `BN_CLICKED` through `WM_COMMAND`.
 
 ## Terminal
 

@@ -270,6 +270,22 @@ int display_ioctl(unsigned tty,unsigned op,u64 arg) {
         }
         return -E_NOENT;
     }
+    case SF_DISPLAY_ITEMS: {
+        SfItemRequest s;
+        if (!copyin(&s,arg,sizeof(s))) return -E_FAULT;
+        if (!s.token) return -E_INVAL;
+        unsigned index=(s.token-1)%SF_CONTROL_COUNT;
+        for (unsigned i=0;i<SF_WIN_COUNT;i++) {
+            Window *w=display.windows[i];
+            if (!w || w->serial!=s.window) continue;
+            if (!w->children || s.revision!=w->controls || w->children[index].token!=s.token) return -E_AGAIN;
+            SfItems *items=w->items[index];
+            if (!items) return 0;
+            size_t bytes=offsetof(SfItems,rows)+items->count*sizeof(SfRow);
+            return copyout(s.items,items,bytes)?0:-E_FAULT;
+        }
+        return -E_NOENT;
+    }
     case SF_DISPLAY_NOTIFY: {
         SfNotification s;
         if (!copyin(&s,arg,sizeof(s))) return -E_FAULT;
@@ -287,9 +303,23 @@ int display_ioctl(unsigned tty,unsigned op,u64 arg) {
                 merge=last->msg==msg.msg && last->param==msg.param;
             }
             if (!merge && w->queued==COUNT(w->messages)) return -E_AGAIN;
-            if (c->kind==SF_EDIT) {
+            if (c->kind==SF_FILE) {
+                msg.key=s.control.checked?1:2;
+                memcpy(c->text,s.control.text,sizeof(c->text));
+            } else if (c->kind==SF_EDIT) {
                 msg.key|=0x300<<16; /* EN_CHANGE */
                 memcpy(c->text,s.control.text,sizeof(c->text));
+            } else if (c->kind==SF_LISTVIEW || c->kind==SF_TAB) {
+                SfItems *items=w->items[(c->token-1)%SF_CONTROL_COUNT];
+                unsigned selection=s.control.checked&~SF_LIST_ACTIVATE;
+                if (!items || (c->kind==SF_TAB?selection>=items->count:selection>items->count)) return -E_INVAL;
+                c->checked=selection; msg.msg=SF_WM_LIST; msg.key=s.control.checked;
+            } else if (c->kind==SF_TRACKBAR) {
+                int pos=s.control.checked;
+                if (pos<c->minimum || pos>c->maximum) return -E_INVAL;
+                c->checked=pos;
+                msg.msg=(c->style&2)?0x115:0x114; /* WM_VSCROLL / WM_HSCROLL */
+                msg.key=5|(c->checked<<16); /* TB_THUMBTRACK */
             } else if (c->kind==SF_BUTTON) c->checked=s.control.checked;
             else return -E_INVAL;
             if (!merge) w->messages[(w->first+w->queued++)%COUNT(w->messages)]=msg;

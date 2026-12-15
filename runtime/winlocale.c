@@ -26,6 +26,14 @@ EXPORT void WINAPI GetSystemTime(LPSYSTEMTIME out) {
     FILETIME ft; GetSystemTimeAsFileTime(&ft); FileTimeToSystemTime(&ft,out);
 }
 EXPORT void WINAPI GetLocalTime(LPSYSTEMTIME out) { GetSystemTime(out); }
+EXPORT BOOL WINAPI FileTimeToLocalFileTime(const FILETIME *ft,LPFILETIME local) {
+    if (!ft || !local) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    *local=*ft; return TRUE;
+}
+EXPORT int WINAPI LCIDToLocaleName(LCID id,LPWSTR out,int size,DWORD flags) {
+    if (flags&~LOCALE_ALLOW_NEUTRAL_NAMES) { SetLastError(ERROR_INVALID_FLAGS); return 0; }
+    return GetLocaleInfoW(id,LOCALE_SNAME,out,size);
+}
 EXPORT BOOL WINAPI SystemTimeToTzSpecificLocalTime(const TIME_ZONE_INFORMATION *zone,const SYSTEMTIME *s,LPSYSTEMTIME out) {
     FILETIME ft;
     if (!SystemTimeToFileTime(s,&ft)) return FALSE;
@@ -41,6 +49,17 @@ EXPORT BOOL WINAPI IsValidLocale(LCID id,DWORD flags) {
     (void)flags;
     return id==0x409 || id==LOCALE_INVARIANT || id==LOCALE_SYSTEM_DEFAULT || id==LOCALE_USER_DEFAULT;
 }
+EXPORT LCID WINAPI GetThreadLocale(void) {
+    LCID id;
+    __asm__ volatile("movl %%gs:0x30c,%0":"=r"(id));
+    return id?id:GetUserDefaultLCID();
+}
+EXPORT BOOL WINAPI SetThreadLocale(LCID id) {
+    if (!IsValidLocale(id,0)) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    if (id==LOCALE_USER_DEFAULT || id==LOCALE_SYSTEM_DEFAULT) id=GetUserDefaultLCID();
+    __asm__ volatile("movl %0,%%gs:0x30c"::"r"(id):"memory");
+    return TRUE;
+}
 EXPORT BOOL WINAPI EnumSystemLocalesW(LOCALE_ENUMPROCW fn,DWORD flags) {
     (void)flags;
     WCHAR en[]=L"00000409";
@@ -54,6 +73,13 @@ EXPORT int WINAPI lstrlenA(LPCSTR s) {
     return n;
 }
 EXPORT int WINAPI lstrlenW(LPCWSTR s) { return s?wlen(s):0; }
+EXPORT LPWSTR WINAPI lstrcpynW(LPWSTR out,LPCWSTR in,int count) {
+    if (!out || !in || count<0) return NULL;
+    int i=0;
+    while (i<count-1 && in[i]) { out[i]=in[i]; i++; }
+    if (count) out[i]=0;
+    return out;
+}
 EXPORT LPWSTR WINAPI lstrcpyW(LPWSTR out,LPCWSTR in) {
     if (!out || !in) return NULL;
     LPWSTR dst=out;
@@ -76,7 +102,7 @@ EXPORT int WINAPI GetLocaleInfoW(LCID id,LCTYPE type,LPWSTR out,int size) {
     switch (type&0xffff) {
     case LOCALE_SNAME: s=id==LOCALE_INVARIANT?L"":L"en-US"; break;
     case LOCALE_ILANGUAGE: s=id==LOCALE_INVARIANT?L"007f":L"0409"; break;
-    case LOCALE_SLANGUAGE: s=L"English (United States)"; break;
+    case LOCALE_SLANGUAGE: case LOCALE_SENGLISHDISPLAYNAME: s=L"English (United States)"; break;
     case LOCALE_SENGLANGUAGE: s=L"English"; break;
     case LOCALE_SENGCOUNTRY: case LOCALE_SCOUNTRY: s=L"United States"; break;
     case LOCALE_SABBREVLANGNAME: s=L"ENU"; break;
@@ -117,6 +143,59 @@ EXPORT int WINAPI GetLocaleInfoW(LCID id,LCTYPE type,LPWSTR out,int size) {
     }
     return put(s,out,size);
 }
+EXPORT int WINAPI GetNumberFormatW(LCID id,DWORD flags,LPCWSTR src,const NUMBERFMTW *fmt,LPWSTR out,int size) {
+    static const NUMBERFMTW english={2,1,3,L".",L",",1};
+    if (!fmt) fmt=&english;
+    if (!IsValidLocale(id,0) || !src || size<0 || !fmt->lpDecimalSep || !fmt->lpThousandSep ||
+        fmt->NumDigits>9 || fmt->NegativeOrder>4 || fmt->Grouping>99 || fmt->LeadingZero>1) goto invalid;
+    if (flags) { SetLastError(ERROR_INVALID_FLAGS); return 0; }
+    BOOL neg=*src=='-';
+    if (neg) src++;
+    const WCHAR *p=src;
+    while (*p>='0' && *p<='9') p++;
+    const WCHAR *frac=p;
+    if (*p=='.') {
+        frac=++p;
+        while (*p>='0' && *p<='9') p++;
+    }
+    if (*p || p==src || (*src=='.' && p==src+1)) goto invalid;
+    while (*src=='0') src++;
+    unsigned digits=frac-src-(frac>src && frac[-1]=='.'),places=fmt->NumDigits;
+    unsigned group=fmt->Grouping,repeat=group%10;
+    if (group>=10) group/=10;
+    int decimal=wlen(fmt->lpDecimalSep),thousands=wlen(fmt->lpThousandSep);
+    if (decimal>4 || thousands>4 || digits>128) goto invalid;
+    WCHAR number[140],text[704];
+    for (unsigned i=0;i<digits;i++) number[i+1]=src[i];
+    for (unsigned i=0;i<places;i++) number[digits+i+1]=i<(unsigned)(p-frac)?frac[i]:'0';
+    unsigned start=1;
+    if ((unsigned)(p-frac)>places && frac[places]>='5') {
+        unsigned i=digits+places;
+        while (i && number[i]=='9') number[i--]='0';
+        if (i) number[i]++;
+        else { number[0]='1'; start=0; digits++; }
+    }
+    unsigned n=0,order=fmt->NegativeOrder;
+    if (neg && order<=2) text[n++]=order?'-':'(';
+    if (neg && order==2) text[n++]=' ';
+    if (!digits && (fmt->LeadingZero || !places)) text[n++]='0';
+    for (unsigned i=digits;i;i--) {
+        if (i!=digits && group && (i==group || (repeat && i>group && !((i-group)%repeat)))) {
+            lstrcpyW(text+n,fmt->lpThousandSep); n+=thousands;
+        }
+        text[n++]=number[start++];
+    }
+    if (places) {
+        lstrcpyW(text+n,fmt->lpDecimalSep); n+=decimal;
+        while (places--) text[n++]=number[start++];
+    }
+    if (neg && order==4) text[n++]=' ';
+    if (neg && (!order || order>=3)) text[n++]=order?'-':')';
+    text[n]=0;
+    return put(text,out,size);
+invalid:
+    SetLastError(ERROR_INVALID_PARAMETER); return 0;
+}
 static WCHAR lower(WCHAR c) {
     return (c>='A' && c<='Z') || (c>=192 && c<=222 && c!=215)?c+32:c;
 }
@@ -134,8 +213,33 @@ EXPORT int WINAPI CompareStringW(LCID id,DWORD flags,LPCWSTR a,int na,LPCWSTR b,
     }
     return na==nb?CSTR_EQUAL:na<nb?CSTR_LESS_THAN:CSTR_GREATER_THAN;
 }
+EXPORT int WINAPI CompareStringA(LCID id,DWORD flags,LPCSTR a,int na,LPCSTR b,int nb) {
+    if (!a || !b) { SetLastError(ERROR_INVALID_PARAMETER); return 0; }
+    if (na<0) na=lstrlenA(a);
+    if (nb<0) nb=lstrlenA(b);
+    WCHAR local[256];
+    SIZE_T len=(SIZE_T)na+nb;
+    WCHAR *w=len<=256?local:HeapAlloc(GetProcessHeap(),0,len*sizeof(*w));
+    if (!w) return 0;
+    int la=na?MultiByteToWideChar(CP_ACP,0,a,na,w,na):0;
+    int lb=nb?MultiByteToWideChar(CP_ACP,0,b,nb,w+na,nb):0;
+    int result=(na && !la) || (nb && !lb)?0:CompareStringW(id,flags,w,la,w+na,lb);
+    if (w!=local) HeapFree(GetProcessHeap(),0,w);
+    return result;
+}
 EXPORT int WINAPI CompareStringOrdinal(LPCWSTR a,int na,LPCWSTR b,int nb,BOOL fold) {
     return CompareStringW(LOCALE_INVARIANT,fold?NORM_IGNORECASE:0,a,na,b,nb);
+}
+EXPORT int WINAPI lstrcmpW(LPCWSTR a,LPCWSTR b) { return CompareStringOrdinal(a,-1,b,-1,FALSE)-CSTR_EQUAL; }
+EXPORT int WINAPI lstrcmpiW(LPCWSTR a,LPCWSTR b) { return CompareStringOrdinal(a,-1,b,-1,TRUE)-CSTR_EQUAL; }
+EXPORT LPWSTR WINAPI StrStrIW(LPCWSTR s,LPCWSTR pattern) {
+    if (!s || !pattern || !*pattern) return NULL;
+    for (;*s;s++) {
+        int n=0;
+        while (pattern[n] && lower(s[n])==lower(pattern[n])) n++;
+        if (!pattern[n]) return (LPWSTR)s;
+    }
+    return NULL;
 }
 EXPORT int WINAPI LCMapStringW(LCID id,DWORD flags,LPCWSTR src,int n,LPWSTR dst,int cap) {
     if (!src || !n || !IsValidLocale(id,0)) { SetLastError(ERROR_INVALID_PARAMETER); return 0; }
@@ -209,8 +313,92 @@ EXPORT int WINAPI GetTimeFormatW(LCID id,DWORD flags,const SYSTEMTIME *s,LPCWSTR
     if (!fmt) fmt=flags&TIME_FORCE24HOURFORMAT?L"HH:mm:ss":L"h:mm:ss tt";
     return format_time(id,s,fmt,out,size,FALSE);
 }
+/* x64 va_list is an array of pointer-sized slots. Inserts may be repeated or
+ * out of order, so neither pass advances the caller's argument list. */
+static int message_text(LPCWSTR s,const ULONG_PTR *slots,WCHAR *out,unsigned cap) {
+    unsigned used=0;
+    while (*s) {
+        WCHAR buf[256],c=*s++;
+        const WCHAR *part=buf;
+        unsigned n=1,width=0;
+        WCHAR fill=' ';
+        BOOL left=FALSE;
+        buf[0]=c;
+        if (c=='%' && *s) {
+            c=*s++;
+            if (c=='0') break;
+            if (c>='1' && c<='9') {
+                if (!slots) return -1;
+                unsigned index=c-'0';
+                if (*s>='0' && *s<='9') index=index*10+*s++-'0';
+                ULONG_PTR arg=slots[index-1];
+                WCHAR type='s';
+                if (*s=='!') {
+                    s++;
+                    while (*s=='-' || *s=='0') { if (*s=='-') left=TRUE; else fill='0'; s++; }
+                    if (*s=='*') {
+                        int value=(int)arg;
+                        if (value<0) { left=TRUE; width=0u-(unsigned)value; }
+                        else width=value;
+                        arg=slots[index]; s++;
+                        if (width>32767) return -1;
+                    }
+                    while (*s>='0' && *s<='9') {
+                        if (width>32767/10) return -1;
+                        width=width*10+*s++-'0';
+                    }
+                    if (*s=='l' || *s=='h') s++;
+                    if (!*s || s[1]!='!') return -1;
+                    type=*s; s+=2;
+                }
+                if (type=='s') {
+                    part=arg?(LPCWSTR)arg:L"(null)";
+                    n=wlen(part);
+                } else if (type=='S') {
+                    if (!arg) { part=L"(null)"; n=6; }
+                    else {
+                        n=MultiByteToWideChar(CP_ACP,0,(LPCSTR)arg,-1,buf,sizeof(buf)/sizeof(*buf));
+                        if (!n) return -1;
+                        n--;
+                    }
+                } else if (type=='c') buf[0]=arg;
+                else {
+                    if (type!='d' && type!='i' && type!='u' && type!='x' && type!='X') return -1;
+                    unsigned base=type=='x' || type=='X'?16:10;
+                    BOOL neg=(type=='d' || type=='i') && (int)arg<0;
+                    unsigned value=neg?0u-(unsigned)arg:(unsigned)arg;
+                    n=0;
+                    do {
+                        unsigned d=value%base;
+                        buf[(sizeof(buf)/sizeof(*buf))-1-n++]=d<10?'0'+d:(type=='X'?'A':'a')+d-10;
+                        value/=base;
+                    } while (value);
+                    if (neg) buf[(sizeof(buf)/sizeof(*buf))-1-n++]='-';
+                    part=buf+(sizeof(buf)/sizeof(*buf))-n;
+                }
+                if (width>n) width-=n; else width=0;
+            } else if (c=='n') { part=L"\r\n"; n=2; }
+            else buf[0]=c=='r'?'\r':c=='t'?'\t':c;
+        }
+        if (n>cap-used || width>cap-used-n) return -1;
+        if (!left) {
+            if (fill=='0' && n && *part=='-') {
+                if (out) out[used]='-';
+                used++; part++; n--;
+            }
+            if (out) for (unsigned i=0;i<width;i++) out[used+i]=fill;
+            used+=width;
+        }
+        if (out) for (unsigned i=0;i<n;i++) out[used+i]=part[i];
+        used+=n;
+        if (out && left) for (unsigned i=0;i<width;i++) out[used+i]=' ';
+        used+=left?width:0;
+    }
+    if (out) out[used]=0;
+    return used;
+}
 EXPORT DWORD WINAPI FormatMessageW(DWORD flags,LPCVOID src,DWORD id,DWORD lang,LPWSTR dst,DWORD size,va_list *args) {
-    (void)lang; (void)args;
+    (void)lang;
     LPCWSTR msg=NULL;
     if (flags&FORMAT_MESSAGE_FROM_STRING) msg=src;
     else if (flags&FORMAT_MESSAGE_FROM_SYSTEM) switch (id) {
@@ -247,14 +435,28 @@ EXPORT DWORD WINAPI FormatMessageW(DWORD flags,LPCVOID src,DWORD id,DWORD lang,L
     case WSAETIMEDOUT: msg=L"The connection timed out.\r\n"; break;
     case WSAEWOULDBLOCK: msg=L"The socket operation would block.\r\n"; break;
     }
-    if (!msg || !dst) { SetLastError(ERROR_MR_MID_NOT_FOUND); return 0; }
-    DWORD n=wlen(msg);
-    if (flags&FORMAT_MESSAGE_ALLOCATE_BUFFER) {
+    if (!dst) { SetLastError(ERROR_INVALID_PARAMETER); return 0; }
+    LPWSTR *allocated=flags&FORMAT_MESSAGE_ALLOCATE_BUFFER?(LPWSTR *)dst:NULL;
+    if (allocated) *allocated=NULL;
+    if (!msg) { SetLastError(ERROR_MR_MID_NOT_FOUND); return 0; }
+    BOOL literal=(flags&FORMAT_MESSAGE_IGNORE_INSERTS)!=0;
+    const ULONG_PTR *slots=literal || !args?NULL:flags&FORMAT_MESSAGE_ARGUMENT_ARRAY?
+                           (const ULONG_PTR *)args:(const ULONG_PTR *)*args;
+    int len=literal?wlen(msg):message_text(msg,slots,NULL,32767);
+    if (len<0 || len>32767) { SetLastError(ERROR_INVALID_PARAMETER); return 0; }
+    if (!len) { SetLastError(ERROR_NO_WORK_DONE); return 0; }
+    DWORD n=len;
+    if (allocated) {
         if (size<n+1) size=n+1;
-        dst=*(WCHAR **)dst=LocalAlloc(LMEM_FIXED,2ull*size);
+        dst=LocalAlloc(LMEM_FIXED,2ull*size);
         if (!dst) return 0;
     }
     if (size<=n) { SetLastError(ERROR_INSUFFICIENT_BUFFER); return 0; }
-    for (DWORD i=0;i<=n;i++) dst[i]=msg[i];
+    if (literal) { for (DWORD i=0;i<=n;i++) dst[i]=msg[i]; }
+    else if (message_text(msg,slots,dst,n)!=len) {
+        if (allocated) LocalFree(dst);
+        SetLastError(ERROR_INVALID_PARAMETER); return 0;
+    }
+    if (allocated) *allocated=dst;
     return n;
 }

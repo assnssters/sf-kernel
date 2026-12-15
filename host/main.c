@@ -13,7 +13,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-static char temp[PATH_MAX];
+static char temp[PATH_MAX],work[PATH_MAX];
 static pid_t owner;
 static int discard(const char *path,const struct stat *st,int type,struct FTW *ftw) {
     (void)st; (void)type; (void)ftw;
@@ -26,7 +26,9 @@ static int writable_dir(const char *path,const struct stat *st,int type,struct F
     return 0;
 }
 static void cleanup(void) {
-    if (getpid()!=owner || !*temp) return;
+    if (getpid()!=owner) return;
+    if (*work) nftw(work,discard,32,FTW_DEPTH|FTW_PHYS);
+    if (!*temp) return;
     /* A tar may have restored read-only directory modes, including on / itself. */
     if (nftw(temp,discard,32,FTW_DEPTH|FTW_PHYS) &&
         (nftw(temp,writable_dir,32,FTW_PHYS) || nftw(temp,discard,32,FTW_DEPTH|FTW_PHYS)))
@@ -38,7 +40,15 @@ void die(const char *what) {
     exit(err==ENOENT?127:126);
 }
 static void usage(int status) {
-    fprintf(status?stderr:stdout,"Usage: sfrun [--backend ptrace|sigsys] (-r DIR_OR_TAR_OR_IMAGE | --image EXT4) [-b HOST:GUEST] [-w DIR] [-0] -- PROGRAM [ARG ...]\n");
+    fprintf(status?stderr:stdout,"Usage: sfrun (-r DIR_OR_TAR_OR_IMAGE | --image EXT4_OR_RAW) [options] [-- PROGRAM [ARG ...]]\n"
+        "  --init                  start guest init as PID 1 on the current terminal\n"
+        "  --plasma                start KDE in a nested X11 window\n"
+        "  --vnc IP:PORT           use a private X display with passwordless VNC (defaults to Plasma)\n"
+        "  --resolution WxH        session geometry (default 1280x800)\n"
+        "  --boot FILE.cpio        supply SF init and desktop programs for a separate root\n"
+        "  --wine DIR              use the wine-runtime bundle for EXE, MSI and Plasma\n"
+        "  --snapshot              discard image changes at exit\n"
+        "  --backend ptrace|sigsys|native   -b HOST:GUEST   -w DIR   -0\n");
     exit(status);
 }
 static int wait_child(pid_t pid) {
@@ -50,12 +60,11 @@ static bool directory(const char *path) {
     struct stat st;
     return !lstat(path,&st) && S_ISDIR(st.st_mode);
 }
-static void temporary_root(char *root) {
+static void temporary_dir(char *path) {
     const char *dir=getenv("TMPDIR");
     if (!dir || *dir!='/') dir="/tmp";
-    if (snprintf(temp,sizeof(temp),"%s/sfrun-XXXXXX",dir)>=(int)sizeof(temp) || !mkdtemp(temp)) die("temporary root");
-    owner=getpid(); atexit(cleanup);
-    if (!realpath(temp,root)) die(temp);
+    if (snprintf(path,PATH_MAX,"%s/sfrun-XXXXXX",dir)>=PATH_MAX || !mkdtemp(path)) die("temporary directory");
+    if (!owner) { owner=getpid(); atexit(cleanup); }
 }
 /* Some bootstrap tarballs contain a wrapper directory next to metadata. */
 static void unpack(const char *src,char *root) {
@@ -108,62 +117,16 @@ static void resume(int argc,char **argv) {
     strcpy(config.exe,argv[i+1]);
     prefix(); launch(argv+i+2,false);
 }
-int main(int argc,char **argv) {
-    if (argc>1 && !strcmp(argv[1],"--sf-exec")) resume(argc,argv);
-    char *src=NULL,*wd="/",*binds[BIND_MAX]; unsigned count=0;
-    bool image=false;
-    int i=1;
-    while (i<argc) {
-        const char *opt=argv[i++];
-        if (!strcmp(opt,"--")) break;
-        if (!strcmp(opt,"--help") || !strcmp(opt,"-h")) usage(0);
-        if (!strcmp(opt,"-0")) { config.fake=true; continue; }
-        if (i==argc) usage(2);
-        char *value=argv[i++];
-        if (!src && (!strcmp(opt,"-r") || !strcmp(opt,"--image"))) {
-            src=value; image=!strcmp(opt,"--image");
-        }
-        else if (!strcmp(opt,"-b") && count<BIND_MAX) binds[count++]=value;
-        else if (!strcmp(opt,"-w")) wd=value;
-        else if (!strcmp(opt,"--backend") && !strcmp(value,"ptrace")) config.trap=false;
-        else if (!strcmp(opt,"--backend") && (!strcmp(value,"sigsys") || !strcmp(value,"trap"))) config.trap=true;
-        else usage(2);
-    }
-    if (!src || i==argc || *wd!='/') usage(2);
-    char root[PATH_MAX],host[PATH_MAX],guest[PATH_MAX],input[PATH_MAX];
-    if (!realpath(src,input)) die(src);
-    if (directory(input) && !image) strcpy(root,input);
-    else {
-        int fd=open(input,O_RDONLY|O_CLOEXEC);
-        if (fd<0) die(input);
-        uint16_t magic;
-        image=image || (pread(fd,&magic,2,1080)==2 && magic==0xef53);
-        close(fd);
-        temporary_root(root);
-        if (image) {
-            int err=image_unpack(input,root);
-            if (err) { errno=err; die(input); }
-        } else unpack(input,root);
-    }
-    add_bind(root,"/");
-    const char *defaults[]={"/dev","/proc","/sys","/tmp","/etc/resolv.conf"};
-    for (unsigned j=0;j<COUNT(defaults);j++)
-        if (realpath(defaults[j],host)) add_bind(host,defaults[j]);
-    for (unsigned j=0;j<count;j++) {
-        char *sep=strchr(binds[j],':');
-        if (!sep) usage(2);
-        *sep++=0;
-        if (!realpath(binds[j],host)) die(binds[j]);
-        add_bind(host,sep);
-    }
+static int traced_session(char **cmd,const char *wd,bool image) {
+    char guest[PATH_MAX],host[PATH_MAX];
     int rc=resolve(getpid(),AT_FDCWD,wd,true,guest,host);
     if (rc) { errno=-rc; die(wd); }
     if (chdir(host)) die(wd);
     setenv("PWD",guest,1);
     setenv("PATH","/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",1);
     if (config.fake) { setenv("HOME","/root",1); setenv("USER","root",1); }
-    rc=resolve(getpid(),AT_FDCWD,argv[i],true,config.exe,host);
-    if (rc) { errno=-rc; die(argv[i]); }
+    rc=resolve(getpid(),AT_FDCWD,*cmd,true,config.exe,host);
+    if (rc) { errno=-rc; die(*cmd); }
     prefix();
     if (config.trap && prctl(PR_SET_CHILD_SUBREAPER,1,0,0,0)) die("subreaper");
     pid_t pid=fork(); if (pid<0) die("fork");
@@ -173,16 +136,107 @@ int main(int argc,char **argv) {
             if (ptrace(PTRACE_TRACEME,0,0,0)) die("ptrace");
             raise(SIGSTOP);
         }
-        launch(argv+i,true);
+        launch(cmd,true);
     }
     signal(SIGINT,SIG_IGN); signal(SIGQUIT,SIG_IGN);
     int result=config.trap?wait_child(pid):supervise(pid);
     if (config.trap) while (waitpid(-1,NULL,0)>0 || errno==EINTR) {}
-    if (image) {
+    return result;
+}
+int main(int argc,char **argv) {
+    if (argc>1 && !strcmp(argv[1],"--sf-exec")) resume(argc,argv);
+    char *src=NULL,*wd="/",*binds[BIND_MAX]; unsigned count=0;
+    bool image=false,snapshot=false,native=false,backend=false;
+    Session session={.work=work};
+    char *boot=NULL;
+    int i=1;
+    while (i<argc) {
+        const char *opt=argv[i++];
+        if (!strcmp(opt,"--")) break;
+        if (!strcmp(opt,"--help") || !strcmp(opt,"-h")) usage(0);
+        if (!strcmp(opt,"-0")) { config.fake=true; continue; }
+        if (!strcmp(opt,"--snapshot")) { snapshot=true; continue; }
+        if (!strcmp(opt,"--init")) { session.init=true; continue; }
+        if (!strcmp(opt,"--plasma")) { session.plasma=true; continue; }
+        if (i==argc) usage(2);
+        char *value=argv[i++];
+        if (!src && (!strcmp(opt,"-r") || !strcmp(opt,"--image"))) {
+            src=value; image=!strcmp(opt,"--image");
+        }
+        else if (!strcmp(opt,"-b") && count<BIND_MAX) binds[count++]=value;
+        else if (!strcmp(opt,"-w")) wd=value;
+        else if (!strcmp(opt,"--boot")) boot=value;
+        else if (!strcmp(opt,"--wine")) session.wine=value;
+        else if (!strcmp(opt,"--vnc")) session.vnc=value;
+        else if (!strcmp(opt,"--resolution")) session.geometry=value;
+        else if (!strcmp(opt,"--backend") && !backend) {
+            backend=true;
+            if (!strcmp(value,"native")) native=true;
+            else if (!strcmp(value,"sigsys") || !strcmp(value,"trap")) config.trap=true;
+            else if (strcmp(value,"ptrace")) usage(2);
+        }
+        else usage(2);
+    }
+    if (!src || *wd!='/') usage(2);
+    if (session.vnc && !session.init && i==argc) session.plasma=true;
+    if (i==argc && !session.plasma) session.init=true;
+    if (session.init || session.plasma || boot || session.vnc || session.wine) {
+        if (backend && !native) usage(2);
+        native=true;
+    }
+    if (session.geometry && !session.vnc && !session.plasma) usage(2);
+    if (native) temporary_dir(work);
+    char root[PATH_MAX],host[PATH_MAX],input[PATH_MAX];
+    char wine[PATH_MAX];
+    if (session.wine) {
+        if (!realpath(session.wine,wine)) die(session.wine);
+        if (snprintf(host,sizeof(host),"%s/bin/sfwine",wine)>=PATH_MAX || access(host,X_OK)) {
+            fputs("sfrun: --wine requires a bundle from make wine-runtime\n",stderr);
+            return 2;
+        }
+        session.wine=wine;
+    }
+    if (!realpath(src,input)) die(src);
+    if (directory(input) && !image) strcpy(root,input);
+    else {
+        int fd=open(input,O_RDONLY|O_CLOEXEC);
+        if (fd<0) die(input);
+        uint16_t magic;
+        char marker[4];
+        image=image || (pread(fd,&magic,2,1080)==2 && magic==0xef53) ||
+              (pread(fd,marker,4,440)==4 && !memcmp(marker,"SFR1",4));
+        close(fd);
+        temporary_dir(temp);
+        if (!realpath(temp,root)) die(temp);
+        if (image) {
+            int err=image_unpack(input,root,snapshot,native && !boot?work:NULL);
+            if (err) { errno=err; die(input); }
+        } else unpack(input,root);
+    }
+    if (snapshot && !image) { fputs("sfrun: --snapshot requires an image\n",stderr); return 2; }
+    if (boot) {
+        int err=boot_load(boot,work);
+        if (err) { errno=err; die(boot); }
+    }
+    add_bind(root,"/");
+    const char *defaults[]={"/dev","/proc","/sys","/tmp","/etc/resolv.conf"};
+    for (unsigned j=0;!native && j<COUNT(defaults);j++)
+        if (realpath(defaults[j],host)) add_bind(host,defaults[j]);
+    for (unsigned j=0;j<count;j++) {
+        char *sep=strchr(binds[j],':');
+        if (!sep) usage(2);
+        *sep++=0;
+        if (!realpath(binds[j],host)) die(binds[j]);
+        add_bind(host,sep);
+    }
+    session.root=root;
+    session.cwd=wd;
+    int result=native?native_session(&session,argv+i):traced_session(argv+i,wd,image);
+    if (image && !snapshot) {
         int err=image_save();
         if (err) {
             fprintf(stderr,"sfrun: failed to save %s (%s). Working tree retained at %s\n",input,strerror(err),temp);
-            owner=0; return 125;
+            *temp=0; return 125;
         }
     }
     return result;

@@ -11,6 +11,7 @@
 #endif
 #define EXPORT __declspec(dllexport)
 __declspec(dllimport) intptr_t SfSocket(uintptr_t,const uintptr_t *);
+__declspec(dllimport) LONG SfStats(SfNic *,ULONG_PTR);
 
 static int error(int e) {
     switch (e) {
@@ -206,6 +207,26 @@ EXPORT PCWSTR WINAPI InetNtopW(int family,const void *src,WCHAR *out,size_t cap)
     if (!out) { fail(WSAEFAULT); return NULL; }
     for (unsigned i=0;;i++) if (!(out[i]=text[i])) return out;
 }
+EXPORT int WINAPI WSAAddressToStringW(LPSOCKADDR addr,DWORD bytes,LPWSAPROTOCOL_INFOW info,LPWSTR out,LPDWORD size) {
+    (void)info;
+    if (!addr || !size || bytes<sizeof(SOCKADDR_IN)) return fail(WSAEFAULT);
+    if (addr->sa_family!=AF_INET) return fail(WSAEAFNOSUPPORT);
+    SOCKADDR_IN *in=(SOCKADDR_IN *)addr;
+    WCHAR text[22];
+    if (!InetNtopW(AF_INET,&in->sin_addr,text,16)) return SOCKET_ERROR;
+    unsigned n=lstrlenW(text),port=ntohs(in->sin_port);
+    if (port) {
+        text[n++]=':';
+        unsigned div=1;
+        while (div<=port/10) div*=10;
+        for (;div;div/=10) text[n++]='0'+port/div%10;
+    }
+    text[n]=0;
+    DWORD cap=*size; *size=n+1;
+    if (!out || cap<=n) return fail(WSAEFAULT);
+    lstrcpyW(out,text);
+    return 0;
+}
 static BOOL same(const char *text,const char *lower) {
     while (*lower && (*text|32)==*lower) { ++text; ++lower; }
     return !*text && !*lower;
@@ -217,6 +238,57 @@ static int resolve(const char *host,int flags,ULONG *ip) {
     if (same(host,"localhost")) { *ip=htonl(INADDR_LOOPBACK); return 0; }
     intptr_t rc=SfSocket(SF_SOCKET_RESOLVE,(uintptr_t[]){(uintptr_t)host,(uintptr_t)ip,0,0,0,0});
     return rc==-11?EAI_AGAIN:rc?EAI_NONAME:0;
+}
+/* WinSock owns the returned buffers until the next call on this thread. */
+typedef struct {
+    struct hostent entry;
+    char *addresses[2],*aliases[1];
+    ULONG ip;
+    char name[256],text[16];
+} Host;
+static void WINAPI release_host(void *p) { HeapFree(GetProcessHeap(),0,p); }
+static Host *host_buffer(void) {
+    static LONG index=-1;
+    LONG i=__atomic_load_n(&index,__ATOMIC_ACQUIRE);
+    if (i==-1) {
+        DWORD slot=FlsAlloc(release_host);
+        if (slot==~0u) goto fail;
+        LONG expected=-1;
+        if (__atomic_compare_exchange_n(&index,&expected,slot,0,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE)) i=slot;
+        else { FlsFree(slot); i=expected; }
+    }
+    Host *host=FlsGetValue(i);
+    if (host) return host;
+    host=HeapAlloc(GetProcessHeap(),HEAP_ZERO_MEMORY,sizeof(*host));
+    if (host && FlsSetValue(i,host)) return host;
+    if (host) release_host(host);
+fail:
+    SetLastError(WSAENOBUFS); return NULL;
+}
+EXPORT char *WINAPI inet_ntoa(struct in_addr ip) {
+    Host *h=host_buffer();
+    return h?(char *)inet_ntop(AF_INET,&ip,h->text,sizeof(h->text)):NULL;
+}
+EXPORT struct hostent *WINAPI gethostbyname(const char *name) {
+    Host *h=host_buffer();
+    if (!h) return NULL;
+    if (!name || !*name) {
+        WCHAR computer[MAX_COMPUTERNAME_LENGTH+1];
+        DWORD len=MAX_COMPUTERNAME_LENGTH+1;
+        if (!GetComputerNameW(computer,&len) ||
+            !WideCharToMultiByte(CP_ACP,0,computer,-1,h->name,sizeof(h->name),NULL,NULL)) return NULL;
+        SfNic nic;
+        h->ip=!SfStats(&nic,2) && nic.address?nic.address:htonl(INADDR_LOOPBACK);
+    } else {
+        unsigned len=lstrlenA(name);
+        if (len>=sizeof(h->name)) { WSASetLastError(WSAHOST_NOT_FOUND); return NULL; }
+        int rc=resolve(name,0,&h->ip);
+        if (rc) { WSASetLastError(rc==EAI_AGAIN?WSATRY_AGAIN:WSAHOST_NOT_FOUND); return NULL; }
+        for (unsigned i=0;i<=len;i++) h->name[i]=name[i];
+    }
+    h->addresses[0]=(char *)&h->ip;
+    h->entry=(struct hostent){h->name,h->aliases,AF_INET,sizeof(h->ip),h->addresses};
+    return &h->entry;
 }
 static int lookup(PCSTR host,PCSTR service,const ADDRINFOA *hint,PADDRINFOA *out,BOOL wide) {
     if (!out) return EAI_FAIL;

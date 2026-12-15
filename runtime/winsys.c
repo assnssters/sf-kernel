@@ -29,6 +29,27 @@ EXPORT BOOL WINAPI GetModuleHandleExW(DWORD flags,LPCWSTR name,HMODULE *out) {
 }
 EXPORT void WINAPI FreeLibraryAndExitThread(HMODULE h,DWORD code) { FreeLibrary(h); ExitThread(code); }
 EXPORT BOOL WINAPI IsDebuggerPresent(void) { return FALSE; }
+EXPORT BOOL WINAPI GetComputerNameW(LPWSTR out,LPDWORD size) {
+    if (!size) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    DWORD n=GetEnvironmentVariableW(L"COMPUTERNAME",out,*size);
+    if (!n) return FALSE;
+    BOOL ok=out && n<*size;
+    *size=n;
+    if (!ok) SetLastError(ERROR_BUFFER_OVERFLOW);
+    return ok;
+}
+EXPORT BOOL WINAPI IsBadStringPtrW(LPCWSTR s,UINT_PTR count) {
+    while (count) {
+        MEMORY_BASIC_INFORMATION m;
+        if (!VirtualQuery(s,&m,sizeof(m)) || m.State!=MEM_COMMIT ||
+            m.Protect&(PAGE_NOACCESS|PAGE_GUARD|PAGE_EXECUTE)) return TRUE;
+        SIZE_T n=((ULONG_PTR)m.BaseAddress+m.RegionSize-(ULONG_PTR)s)/sizeof(*s);
+        if (!n) return TRUE;
+        n=min(n,count); count-=n;
+        while (n--) if (!*s++) return FALSE;
+    }
+    return FALSE;
+}
 EXPORT BOOL WINAPI IsThreadAFiber(void) { return FALSE; }
 EXPORT void WINAPI DebugBreak(void) { RaiseException(EXCEPTION_BREAKPOINT,0,0,NULL); }
 static UINT error_mode;
@@ -49,6 +70,10 @@ EXPORT HMODULE WINAPI LoadLibraryW(LPCWSTR name) {
     char s[PATH_CAP]; return narrow(name,s)?module(s,TRUE):NULL;
 }
 EXPORT HMODULE WINAPI LoadLibraryExA(LPCSTR name,HANDLE file,DWORD flags) {
+    if (!file && flags==LOAD_LIBRARY_AS_DATAFILE) {
+        if (!module(name,FALSE)) { SetLastError(ERROR_MOD_NOT_FOUND); return NULL; }
+        return module(name,TRUE);
+    }
     if (file || (flags&~(LOAD_LIBRARY_SEARCH_SYSTEM32|LOAD_LIBRARY_SEARCH_DEFAULT_DIRS))) {
         SetLastError(ERROR_NOT_SUPPORTED); return NULL;
     }
@@ -122,6 +147,16 @@ EXPORT BOOL WINAPI IsWow64Process(HANDLE process,PBOOL result) {
     if (!result || !IsWow64Process2(process,&machine,NULL)) return FALSE;
     *result=machine!=IMAGE_FILE_MACHINE_UNKNOWN; return TRUE;
 }
+/* This DLL runs only in the native 64-bit view. There is no redirector. */
+EXPORT BOOL WINAPI Wow64DisableWow64FsRedirection(PVOID *previous) {
+    if (!previous) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    *previous=NULL;
+    return TRUE;
+}
+EXPORT BOOL WINAPI Wow64RevertWow64FsRedirection(PVOID previous) {
+    if (previous) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    return TRUE;
+}
 EXPORT HANDLE WINAPI GetCurrentThread(void) { return (HANDLE)-2; }
 EXPORT DWORD WINAPI GetCurrentProcessorNumber(void) { return 0; }
 EXPORT BOOL WINAPI GetProcessAffinityMask(HANDLE h,PDWORD_PTR process,PDWORD_PTR system) {
@@ -193,9 +228,10 @@ EXPORT BOOL WINAPI SetPriorityClass(HANDLE h,DWORD cls) {
     if (h!=GetCurrentProcess() || cls!=NORMAL_PRIORITY_CLASS) { SetLastError(ERROR_NOT_SUPPORTED); return FALSE; }
     return TRUE;
 }
+IMPORT LONG NtTerminateProcess(HANDLE,UINT);
 EXPORT BOOL WINAPI TerminateProcess(HANDLE h,UINT status) {
-    if (h!=GetCurrentProcess()) { SetLastError(ERROR_ACCESS_DENIED); return FALSE; }
-    ExitProcess(status);
+    if (!h) { SetLastError(ERROR_INVALID_HANDLE); return FALSE; }
+    return success(NtTerminateProcess(h,status));
 }
 EXPORT BOOL WINAPI QueryPerformanceCounter(LARGE_INTEGER *v) { return success(NtQueryPerformanceCounter(v,NULL)); }
 EXPORT BOOL WINAPI QueryPerformanceFrequency(LARGE_INTEGER *v) {
@@ -284,10 +320,12 @@ EXPORT BOOL WINAPI WriteConsoleW(HANDLE h,const void *s,DWORD n,LPDWORD done,LPV
 EXPORT UINT WINAPI GetConsoleCP(void) { return CP_UTF8; }
 EXPORT UINT WINAPI GetConsoleOutputCP(void) { return CP_UTF8; }
 EXPORT UINT WINAPI GetACP(void) { return 1252; }
-EXPORT UINT WINAPI GetOEMCP(void) { return CP_UTF8; }
-EXPORT BOOL WINAPI IsValidCodePage(UINT cp) { return cp==1252 || cp==CP_UTF8; }
+EXPORT UINT WINAPI GetOEMCP(void) { return 437; }
+EXPORT BOOL WINAPI IsValidCodePage(UINT cp) { return cp==437 || cp==1252 || cp==CP_UTF8; }
 EXPORT BOOL WINAPI GetCPInfo(UINT cp,LPCPINFO info) {
-    if (!info || (cp && cp!=CP_THREAD_ACP && cp!=1252 && cp!=CP_UTF8)) return FALSE;
+    if (cp==CP_OEMCP) cp=GetOEMCP();
+    if (cp==CP_ACP || cp==CP_THREAD_ACP) cp=GetACP();
+    if (!info || !IsValidCodePage(cp)) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
     *info=(CPINFO){.MaxCharSize=cp==CP_UTF8?4:1,.DefaultChar={'?',0}}; return TRUE;
 }
 EXPORT void WINAPI OutputDebugStringA(LPCSTR s) {
@@ -333,6 +371,127 @@ EXPORT BOOL WINAPI GetConsoleScreenBufferInfo(HANDLE h,PCONSOLE_SCREEN_BUFFER_IN
     *info=(CONSOLE_SCREEN_BUFFER_INFO){.dwSize={size[1],size[0]},.wAttributes=7,
         .srWindow={0,0,size[1]-1,size[0]-1},.dwMaximumWindowSize={size[1],size[0]}};
     return TRUE;
+}
+static char *decimal(char *out,unsigned n) {
+    char digits[12]; unsigned count=0;
+    do { digits[count++]='0'+n%10; n/=10; } while (n);
+    while (count) *out++=digits[--count];
+    return out;
+}
+static BOOL console_sequence(HANDLE h,const char *s,DWORD n) {
+    DWORD done=0;
+    return WriteConsoleA(h,s,n,&done,NULL) && done==n;
+}
+EXPORT BOOL WINAPI VerifyConsoleIoHandle(HANDLE h) {
+    DWORD mode;
+    return GetConsoleMode(h,&mode);
+}
+EXPORT BOOL WINAPI GetNumberOfConsoleInputEvents(HANDLE h,LPDWORD count) {
+    if (!count) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    DWORD bytes=0;
+    if (!success(SfConsole(h,SF_CONSOLE_PENDING,&bytes))) return FALSE;
+    *count=bytes;
+    return TRUE;
+}
+EXPORT BOOL WINAPI ReadConsoleInputA(HANDLE h,PINPUT_RECORD records,DWORD count,LPDWORD read) {
+    if (!records || !read) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    *read=0;
+    if (!success(SfConsole(h,SF_CONSOLE_CHECK_INPUT,NULL))) return FALSE;
+    while (*read<count) {
+        BYTE c; DWORD n=0;
+        if (!ReadFile(h,&c,1,&n,NULL)) return *read!=0;
+        if (!n) break;
+        records[*read]=(INPUT_RECORD){.EventType=KEY_EVENT,
+            .Event.KeyEvent={.bKeyDown=TRUE,.wRepeatCount=1,.uChar.AsciiChar=(CHAR)c}};
+        ++*read;
+    }
+    return TRUE;
+}
+EXPORT BOOL WINAPI SetConsoleCursorPosition(HANDLE h,COORD pos) {
+    CONSOLE_SCREEN_BUFFER_INFO info;
+    if (!GetConsoleScreenBufferInfo(h,&info)) return FALSE;
+    if (pos.X<0 || pos.Y<0 || pos.X>=info.dwSize.X || pos.Y>=info.dwSize.Y) {
+        SetLastError(ERROR_INVALID_PARAMETER); return FALSE;
+    }
+    char sequence[32],*p=sequence;
+    *p++=27; *p++='['; p=decimal(p,(unsigned)pos.Y+1); *p++=';';
+    p=decimal(p,(unsigned)pos.X+1); *p++='H';
+    return console_sequence(h,sequence,p-sequence);
+}
+EXPORT BOOL WINAPI GetConsoleCursorInfo(HANDLE h,PCONSOLE_CURSOR_INFO info) {
+    if (!info || !GetConsoleScreenBufferInfo(h,&(CONSOLE_SCREEN_BUFFER_INFO){0})) {
+        if (!info) SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    *info=(CONSOLE_CURSOR_INFO){25,TRUE};
+    return TRUE;
+}
+EXPORT BOOL WINAPI SetConsoleCursorInfo(HANDLE h,const CONSOLE_CURSOR_INFO *info) {
+    if (!info || !info->dwSize || info->dwSize>100 || !GetConsoleScreenBufferInfo(h,&(CONSOLE_SCREEN_BUFFER_INFO){0})) {
+        if (info && (info->dwSize==0 || info->dwSize>100)) SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    static const char hide[]={27,'[','?','2','5','l'},show[]={27,'[','?','2','5','h'};
+    return console_sequence(h,info->bVisible?show:hide,sizeof(hide));
+}
+EXPORT BOOL WINAPI FillConsoleOutputCharacterW(HANDLE h,WCHAR value,DWORD count,COORD pos,LPDWORD written) {
+    if (written) *written=0;
+    CONSOLE_SCREEN_BUFFER_INFO info;
+    if (!written || !GetConsoleScreenBufferInfo(h,&info)) return FALSE;
+    if (pos.X<0 || pos.Y<0 || pos.X>=info.dwSize.X || pos.Y>=info.dwSize.Y) {
+        SetLastError(ERROR_INVALID_PARAMETER); return FALSE;
+    }
+    DWORD total=(DWORD)(info.dwSize.X-pos.X)+(DWORD)(info.dwSize.Y-pos.Y-1)*info.dwSize.X;
+    if (count>total) count=total;
+    if (!SetConsoleCursorPosition(h,pos)) return FALSE;
+    WCHAR buffer[128];
+    for (unsigned i=0;i<sizeof(buffer)/sizeof(*buffer);i++) buffer[i]=value;
+    while (*written<count) {
+        DWORD n=count-*written,done=0;
+        if (n>sizeof(buffer)/sizeof(*buffer)) n=sizeof(buffer)/sizeof(*buffer);
+        if (!WriteConsoleW(h,buffer,n,&done,NULL)) return FALSE;
+        *written+=done;
+        if (done<n) return FALSE;
+    }
+    SetConsoleCursorPosition(h,info.dwCursorPosition);
+    return TRUE;
+}
+EXPORT BOOL WINAPI FillConsoleOutputAttribute(HANDLE h,WORD attributes,DWORD count,COORD pos,LPDWORD written) {
+    (void)attributes;
+    CONSOLE_SCREEN_BUFFER_INFO info;
+    if (!written || !GetConsoleScreenBufferInfo(h,&info)) return FALSE;
+    if (pos.X<0 || pos.Y<0 || pos.X>=info.dwSize.X || pos.Y>=info.dwSize.Y) {
+        SetLastError(ERROR_INVALID_PARAMETER); return FALSE;
+    }
+    DWORD total=(DWORD)(info.dwSize.X-pos.X)+(DWORD)(info.dwSize.Y-pos.Y-1)*info.dwSize.X;
+    *written=count<total?count:total;
+    return TRUE;
+}
+EXPORT BOOL WINAPI SetConsoleTextAttribute(HANDLE h,WORD attributes) {
+    if (!success(SfConsole(h,SF_CONSOLE_CHECK_OUTPUT,NULL))) return FALSE;
+    unsigned fg=attributes&15,bg=(attributes>>4)&15;
+    char sequence[32],*p=sequence;
+    *p++=27; *p++='['; p=decimal(p,fg<8?30+fg:90+fg-8); *p++=';';
+    p=decimal(p,bg<8?40+bg:100+bg-8); *p++='m';
+    return console_sequence(h,sequence,p-sequence);
+}
+EXPORT BOOL WINAPI SetConsoleTitleW(LPCWSTR title) {
+    if (!title) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    int n=WideCharToMultiByte(CP_UTF8,0,title,-1,NULL,0,NULL,NULL);
+    if (!n || n>4096) return FALSE;
+    char *text=HeapAlloc(GetProcessHeap(),0,n);
+    if (!text) return FALSE;
+    BOOL ok=WideCharToMultiByte(CP_UTF8,0,title,-1,text,n,NULL,NULL)>0;
+    if (ok) {
+        HANDLE h=GetStdHandle(STD_OUTPUT_HANDLE);
+        static const char prefix[]={27,']','0',';'},suffix=7;
+        DWORD done;
+        DWORD text_len=(DWORD)n-1;
+        ok=WriteFile(h,prefix,sizeof(prefix),&done,NULL) && done==sizeof(prefix) &&
+           WriteFile(h,text,text_len,&done,NULL) && done==text_len && WriteFile(h,&suffix,1,&done,NULL) && done==1;
+    }
+    HeapFree(GetProcessHeap(),0,text);
+    return ok;
 }
 static LPTOP_LEVEL_EXCEPTION_FILTER filter;
 static PVECTORED_EXCEPTION_HANDLER handlers[16];

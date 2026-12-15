@@ -2,3 +2,11 @@ EXPORTS
     IsUserAnAdmin @680
     CommandLineToArgvW
     ShellExecuteW
+    ShellExecuteExW
+    ExtractIconExW
+    ShellAboutA
+    ShellAboutW
+    SHGetSpecialFolderPathW
+    FindExecutableW
+    SHFileOperationW
+    SHGetFileInfoW

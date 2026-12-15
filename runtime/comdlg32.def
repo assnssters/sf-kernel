@@ -1,0 +1,2 @@
+EXPORTS
+    GetOpenFileNameW=user32.SfOpenFileNameW

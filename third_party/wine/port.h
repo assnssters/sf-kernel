@@ -3,17 +3,44 @@
 #ifdef SF_WINE_USER32
 #define _USER32_
 #endif
+#ifdef SF_WINE_COMCTL32
+#define _COMCTL32_
+#endif
+#ifdef SF_WINE_SHELL32
+#define _SHELL32_
+#define UNICODE
+#endif
 #ifdef SF_WINE_CRYPT32
 #define WINIMPM
 #endif
 #include <windows.h>
+#ifdef SF_WINE_COMCTL32
+#include <commctrl.h>
+#endif
 #include <stdbool.h>
 #include <string.h>
 #include <stdlib.h>
 #include <wchar.h>
+#ifndef DECLSPEC_HOTPATCH
+#define DECLSPEC_HOTPATCH
+#endif
 #define TRACE(...) ((void)0)
 #define FIXME(...) ((void)0)
 #define ARRAY_SIZE(a) (sizeof(a)/sizeof((a)[0]))
+
+#ifdef SF_WINE_SHELL32
+#include <commctrl.h>
+#include <shlwapi.h>
+#include "cpanel.h"
+#include "control.h"
+#define MAX_STRING_LEN 1024
+#define WARN(...) ((void)0)
+#define shell32_hInstance GetModuleHandleW(L"shell32.dll")
+#define ListView_InsertColumnW ListView_InsertColumn
+#define ListView_InsertItemW ListView_InsertItem
+#define ListView_SetItemTextW ListView_SetItemText
+#define swprintf(buf,size,...) wsprintfW(buf,__VA_ARGS__)
+#endif
 
 #ifdef SF_WINE_NTDLL
 typedef struct { ULONG SizeOfBitMap; ULONG *Buffer; } RTL_BITMAP,*PRTL_BITMAP;

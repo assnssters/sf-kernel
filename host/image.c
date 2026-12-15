@@ -15,7 +15,7 @@
 
 static int disk;
 static bool writable,changed;
-static uint64_t length;
+static uint64_t offset,length;
 static unsigned char **pages;
 static const char *root;
 static size_t prefix_len;
@@ -34,11 +34,11 @@ static int io(void *data,uint64_t lba,uint32_t count,bool write) {
         if (write && !pages[i]) {
             pages[i]=malloc(4096);
             if (!pages[i]) return ENOMEM;
-            if (pread(disk,pages[i],page_size(i),i*4096)!=(ssize_t)page_size(i)) return EIO;
+            if (pread(disk,pages[i],page_size(i),offset+i*4096)!=(ssize_t)page_size(i)) return EIO;
         }
         if (write) memcpy(pages[i]+off*512,p,n);
         else if (pages[i]) memcpy(p,pages[i]+off*512,n);
-        else if (pread(disk,p,n,lba*512)!=(ssize_t)n) return EIO;
+        else if (pread(disk,p,n,offset+lba*512)!=(ssize_t)n) return EIO;
         count-=blocks; lba+=blocks; p+=n;
     }
     return 0;
@@ -159,18 +159,67 @@ static int extract_tree(char *host,size_t len,unsigned depth) {
     host[len]=0; ext4_dir_close(&d);
     return rc;
 }
-int image_unpack(const char *src,const char *dest) {
-    disk=open(src,O_RDWR|O_CLOEXEC);
+static uint64_t partition(const unsigned char *field) {
+    uint32_t sectors;
+    memcpy(&sectors,field,sizeof(sectors));
+    return (uint64_t)sectors*512;
+}
+static int mount_part(uint64_t start,uint64_t size,bool ro) {
+    offset=start;
+    device.part_size=length=size;
+    device.bdif->ph_bcnt=length/512;
+    pages=calloc((length+4095)/4096,sizeof(*pages)); if (!pages) return ENOMEM;
+    int rc=ext4_device_register(&device,"root");
+    return rc?rc:ext4_mount("root","/",ro);
+}
+static int boot_part(uint64_t start,uint64_t size,const char *work) {
+    int rc=mount_part(start,size,true);
+    if (rc) return rc;
+    ext4_file file;
+    rc=ext4_fopen(&file,"/boot/initramfs.cpio","r");
+    if (rc) return rc;
+    uint64_t n=ext4_fsize(&file);
+    if (n>64*1024*1024) return EFBIG;
+    void *data=malloc(n);
+    if (!data) return ENOMEM;
+    size_t got;
+    rc=ext4_fread(&file,data,n,&got);
+    if (!rc) rc=got==n?boot_extract(data,n,work):EIO;
+    free(data);
+    ext4_fclose(&file);
+    if (!rc) rc=ext4_umount("/");
+    if (!rc) rc=ext4_device_unregister("root");
+    free(pages);
+    return rc;
+}
+int image_unpack(const char *src,const char *dest,bool snapshot,const char *work) {
+    disk=snapshot?-1:open(src,O_RDWR|O_CLOEXEC);
     writable=disk>=0;
     if (!writable) disk=open(src,O_RDONLY|O_CLOEXEC);
     if (disk<0 || flock(disk,(writable?LOCK_EX:LOCK_SH)|LOCK_NB)) return errno;
+    /* QEMU uses byte-range locks, independent from flock. Take the entire
+     * image before reading the MBR and keep it locked through writeback. */
+    struct flock lock={.l_type=writable?F_WRLCK:F_RDLCK,.l_whence=SEEK_SET};
+    if (fcntl(disk,F_SETLK,&lock)<0) return errno;
     struct stat st;
     if (fstat(disk,&st)) return errno;
     if (!S_ISREG(st.st_mode) || st.st_size<2048 || st.st_size%512) return EINVAL;
-    device.part_size=length=st.st_size; device.bdif->ph_bcnt=length/512;
-    pages=calloc((length+4095)/4096,sizeof(*pages)); if (!pages) return ENOMEM;
-    int rc=ext4_device_register(&device,"root");
-    if (!rc) rc=ext4_mount("root","/",false);
+    unsigned char mbr[512];
+    if (pread(disk,mbr,sizeof(mbr),0)!=sizeof(mbr)) return EIO;
+    uint64_t start=0,size=st.st_size;
+    if (!memcmp(mbr+440,"SFR1",4)) {
+        uint64_t boot=partition(mbr+454),bytes=partition(mbr+458);
+        start=partition(mbr+486); size=partition(mbr+490);
+        uint64_t fat=partition(mbr+470),fat_size=partition(mbr+474);
+        if (mbr[510]!=0x55 || mbr[511]!=0xaa || mbr[450]!=0x83 || mbr[482]!=0x83 ||
+            boot<512 || bytes<2048 || boot+bytes>fat || fat+fat_size>start ||
+            size<2048 || start+size>(uint64_t)st.st_size) return EINVAL;
+        if (work) {
+            int rc=boot_part(boot,bytes,work);
+            if (rc) return rc;
+        }
+    }
+    int rc=mount_part(start,size,snapshot);
     if (rc) return rc;
     root=dest; prefix_len=strlen(root);
     char host[PATH_MAX]; strcpy(host,root);
@@ -260,7 +309,7 @@ int image_save(void) {
     if (rc || !changed) return rc;
     if (!writable) return EROFS;
     for (uint64_t i=0;i*4096<length;i++) if (pages[i]) {
-        if (pwrite(disk,pages[i],page_size(i),i*4096)!=(ssize_t)page_size(i)) return EIO;
+        if (pwrite(disk,pages[i],page_size(i),offset+i*4096)!=(ssize_t)page_size(i)) return EIO;
     }
     return fsync(disk)?errno:0;
 }

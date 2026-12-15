@@ -1,7 +1,9 @@
 #define _USER32_
 #include <windows.h>
+#include <commctrl.h>
 #include "display.h"
 #include "controls.h"
+#include "nt_files.h"
 
 #define EXPORT __declspec(dllexport)
 __declspec(dllimport) int NtUserMessageBox(const char *, const char *);
@@ -9,12 +11,57 @@ __declspec(dllimport) HWND NtUserCreateWindowEx(const char *, const int *);
 __declspec(dllimport) int NtUserShowWindow(HWND, int);
 __declspec(dllimport) int NtUserDrawText(HDC, const char *, int);
 __declspec(dllimport) int NtUserDestroyWindow(HWND);
-__declspec(dllimport) int SfWindowMessage(HWND,SfMessage *,int);
+__declspec(dllimport) int SfWindowMessage(HWND,void *,int);
+#define REMOTE_HWND 0x200000000ull
+EXPORT BOOL WINAPI IsCharAlphaW(WCHAR c) {
+    WORD bits;
+    return GetStringTypeW(CT_CTYPE1,&c,1,&bits) && (bits&C1_ALPHA);
+}
+EXPORT LPSTR WINAPI CharNextExA(WORD cp,LPCSTR p,DWORD flags) {
+    (void)flags;
+    if (!p || !*p) return (LPSTR)p;
+    if (cp==CP_UTF8 || (cp==CP_OEMCP && GetOEMCP()==CP_UTF8)) {
+        BYTE ch=*p;
+        int n=ch<0xc2 || ch>0xf4?1:ch<0xe0?2:ch<0xf0?3:4;
+        for (int i=1;i<n;i++) if ((p[i]&0xc0)!=0x80) return (LPSTR)p+1;
+        return (LPSTR)p+n;
+    }
+    return (LPSTR)p+1+(IsDBCSLeadByteEx(cp,*p) && p[1]);
+}
+EXPORT HWND WINAPI GetDesktopWindow(void) { return (HWND)1; }
+EXPORT BOOL WINAPI EnumWindows(WNDENUMPROC callback,LPARAM param) {
+    if (!callback) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    SfWindowId id={0};
+    while (SfWindowMessage((HWND)(UINT_PTR)id.serial,&id,SF_WINDOW_NEXT)) {
+        HWND hwnd=(HWND)(id.handle?id.handle:REMOTE_HWND+id.serial);
+        if (!callback(hwnd,param)) return FALSE;
+    }
+    return TRUE;
+}
+EXPORT DWORD WINAPI GetWindowThreadProcessId(HWND h,DWORD *pid) {
+    SfWindowId id={0};
+    if (is_control(h)) h=GetParent(h);
+    h=page_window(h);
+    if ((UINT_PTR)h>>32==2) {
+        if (SfWindowMessage((HWND)(UINT_PTR)(DWORD)(UINT_PTR)h,&id,SF_WINDOW_QUERY)) goto found;
+    } else if (h) {
+        while (SfWindowMessage((HWND)(UINT_PTR)id.serial,&id,SF_WINDOW_NEXT))
+            if (id.handle==(UINT_PTR)h) goto found;
+    }
+    SetLastError(ERROR_INVALID_WINDOW_HANDLE);
+    return 0;
+found:
+    if (pid) *pid=id.pid;
+    return id.tid;
+}
+EXPORT DWORD WINAPI CharUpperBuffW(LPWSTR text,DWORD n) {
+    return n?LCMapStringW(LOCALE_USER_DEFAULT,LCMAP_UPPERCASE,text,n,text,n):0;
+}
 static int display(HWND owner,const char *title,SfControl *dialog) {
     int bounds[]={-1,-1,380,168};
     HWND h=NtUserCreateWindowEx(title,bounds);
     if (!h) return 0;
-    int native=SfWindowControl(h,SF_CONTROL_SET,dialog,owner),result=0;
+    int native=SfWindowControl(h,SF_CONTROL_SET,dialog,page_window(owner)),result=0;
     if (!native) {
         char text[256];
         if ((dialog->style&MB_TYPEMASK)!=MB_OK ||
@@ -68,8 +115,11 @@ EXPORT int WINAPI MessageBoxIndirectA(const MSGBOXPARAMSA *p) {
 }
 
 /* Keep callbacks in user mode. Kernel window handles own the drawing state. */
-static struct { char name[64]; WNDPROC proc; } classes[8];
-typedef struct { HWND handle; WNDPROC proc; RECT client; BOOL visible; } Window;
+static struct { char name[64]; WNDPROC proc; int extra; } classes[8];
+typedef struct {
+    HWND handle; WNDPROC proc; RECT client; BOOL visible;
+    DWORD style; LONG_PTR user,extra[8]; int bytes;
+} Window;
 static Window windows[8];
 static Window *find_window(HWND handle) {
     if (handle) for (int i=0; i<8; ++i) if (windows[i].handle == handle) return &windows[i];
@@ -97,6 +147,7 @@ EXPORT ATOM WINAPI RegisterClassA(const WNDCLASSA *wc) {
         }
         classes[i].name[j] = 0;
         classes[i].proc = wc->lpfnWndProc;
+        classes[i].extra = wc->cbWndExtra;
         return i+1;
     }
     return 0;
@@ -104,7 +155,7 @@ EXPORT ATOM WINAPI RegisterClassA(const WNDCLASSA *wc) {
 static HWND create_window(DWORD extra,LPCSTR cls,LPCSTR title,DWORD style,int x,int y,int w,int h,
                           HWND parent,HMENU menu,HINSTANCE instance,LPVOID arg,const CREATESTRUCTW *wide) {
     if (style&WS_CHILD) {
-        if (!find_window(parent)) return NULL;
+        if (!find_window(parent) && !is_page(parent)) return NULL;
         return create_control(parent,(UINT_PTR)menu,cls,wide?(const void *)wide->lpszName:(const void *)title,
                               wide!=NULL,style,x,y,w,h);
     }
@@ -113,12 +164,13 @@ static HWND create_window(DWORD extra,LPCSTR cls,LPCSTR title,DWORD style,int x,
     for (int i=0; i<8; ++i) {
         Window *win = &windows[i];
         if (win->handle) continue;
-        if (w < 160 || w > SF_MAX_WIDTH) w = 400;
-        if (h < 120 || h > SF_MAX_HEIGHT) h = 160;
+        if (w < 160 || w > SF_MAX_WIDTH) w = 640;
+        if (h < 120 || h > SF_MAX_HEIGHT) h = 420;
         int bounds[] = {x,y,w,h};
         HWND handle = NtUserCreateWindowEx(title ? title : "",bounds);
         if (!handle) return NULL;
-        *win = (Window){handle,proc,{0,0,w,h-SF_TITLE_HEIGHT},FALSE};
+        *win = (Window){.handle=handle,.proc=proc,.client={0,0,w,h-SF_TITLE_HEIGHT},.style=style};
+        for (unsigned j=0;j<8;j++) if (classes[j].proc==proc) win->bytes=classes[j].extra;
         CREATESTRUCTA cs = {arg,instance,menu,parent,h,w,y,x,style,title,cls,extra};
         if (proc(handle,WM_CREATE,0,wide?(LPARAM)wide:(LPARAM)&cs) == -1) {
             forget_controls(handle);
@@ -170,6 +222,7 @@ EXPORT BOOL WINAPI DestroyWindow(HWND handle) {
     Window *win = find_window(handle);
     if (!win) return FALSE;
     win->proc(handle,WM_DESTROY,0,0);
+    free_menu(handle);
     forget_controls(handle);
     win->handle = NULL;
     return NtUserDestroyWindow(handle);
@@ -177,6 +230,8 @@ EXPORT BOOL WINAPI DestroyWindow(HWND handle) {
 static MSG posted[32];
 static unsigned count;
 EXPORT BOOL WINAPI PostMessageA(HWND h,UINT msg,WPARAM w,LPARAM l) {
+    if ((UINT_PTR)h>>32==2 && msg==WM_CLOSE && !w && !l)
+        return SfWindowMessage((HWND)(UINT_PTR)(DWORD)(UINT_PTR)h,NULL,SF_WINDOW_CLOSE);
     if ((h && !find_window(h)) || count>=32) return FALSE;
     posted[count++]=(MSG){.hwnd=h,.message=msg,.wParam=w,.lParam=l,.time=GetTickCount()};
     return TRUE;
@@ -210,7 +265,7 @@ EXPORT BOOL WINAPI PeekMessageA(MSG *out,HWND h,UINT low,UINT high,UINT flags) {
         SfMessage m;
         if (SfWindowMessage(win->handle,&m,1)!=1) continue;
         LPARAM param=m.param;
-        if (m.msg==WM_COMMAND && param) {
+        if ((m.msg==WM_COMMAND || m.msg==SF_WM_LIST || m.msg==WM_VSCROLL || m.msg==WM_HSCROLL) && param) {
             param=(LPARAM)control_handle(win->handle,m.param);
             if (!param) continue;
         }
@@ -228,6 +283,7 @@ EXPORT BOOL WINAPI GetMessageA(MSG *out,HWND h,UINT low,UINT high) {
 EXPORT BOOL WINAPI GetMessageW(MSG *out,HWND h,UINT low,UINT high) { return GetMessageA(out,h,low,high); }
 EXPORT LRESULT WINAPI SendMessageA(HWND h,UINT msg,WPARAM w,LPARAM l) {
     if (is_control(h)) return control_message(h,msg,w,l,FALSE);
+    if (is_page(h)) return page_message(h,msg,w,l);
     Window *win=find_window(h);
     return win?win->proc(h,msg,w,l):0;
 }
@@ -236,6 +292,22 @@ EXPORT LRESULT WINAPI SendMessageW(HWND h,UINT msg,WPARAM w,LPARAM l) {
 }
 EXPORT LRESULT WINAPI DispatchMessageA(const MSG *m) {
     if (!m) return 0;
+    if ((m->message==WM_COMMAND || m->message==WM_VSCROLL || m->message==WM_HSCROLL) && m->lParam) {
+        HWND parent=GetParent((HWND)m->lParam);
+        if (parent && parent!=m->hwnd && page_window(parent)==m->hwnd)
+            return SendMessageW(parent,m->message,m->wParam,m->lParam);
+    }
+    if (m->message==SF_WM_LIST) {
+        HWND child=(HWND)m->lParam;
+        if (page_window(GetParent(child))==m->hwnd) {
+            SfControl control;
+            if (get_control(child,&control) && control.kind==SF_TAB) {
+                NMHDR notify={child,(UINT_PTR)GetDlgCtrlID(child),TCN_SELCHANGE};
+                SendMessageW(m->hwnd,WM_NOTIFY,notify.idFrom,(LPARAM)&notify);
+            } else list_event(child,m->wParam);
+        }
+        return 0;
+    }
     if (m->message==WM_SIZE && m->wParam!=SIZE_MINIMIZED) {
         Window *win=find_window(m->hwnd);
         if (win) win->client=(RECT){0,0,LOWORD(m->lParam),HIWORD(m->lParam)};
@@ -253,7 +325,11 @@ EXPORT BOOL WINAPI TranslateMessage(const MSG *m) {
     return TRUE;
 }
 EXPORT BOOL WINAPI GetClientRect(HWND h,RECT *rect) {
-    Window *win=find_window(h); if (!win || !rect) return FALSE;
+    if (!rect) return FALSE;
+    h=page_window(h);
+    SfControl c;
+    if (get_control(h,&c)) { *rect=(RECT){0,0,c.w,c.h}; return TRUE; }
+    Window *win=find_window(h); if (!win) return FALSE;
     *rect=win->client; return TRUE;
 }
 EXPORT BOOL WINAPI InvalidateRect(HWND h,const RECT *rect,BOOL erase) {
@@ -272,8 +348,38 @@ EXPORT LRESULT WINAPI DefWindowProcA(HWND handle, UINT msg, WPARAM w, LPARAM l) 
 EXPORT ATOM WINAPI RegisterClassW(const WNDCLASSW *wc) {
     char name[64];
     if (!wc || !WideCharToMultiByte(CP_UTF8,0,wc->lpszClassName,-1,name,sizeof(name),NULL,NULL)) return 0;
-    WNDCLASSA a={.lpfnWndProc=wc->lpfnWndProc,.lpszClassName=name}; return RegisterClassA(&a);
+    WNDCLASSA a={.lpfnWndProc=wc->lpfnWndProc,.lpszClassName=name,.cbWndExtra=wc->cbWndExtra}; return RegisterClassA(&a);
 }
+EXPORT ATOM WINAPI RegisterClassExW(const WNDCLASSEXW *wc) {
+    if (!wc || wc->cbSize!=sizeof(*wc) || wc->cbWndExtra<0 || wc->cbWndExtra>64) return 0;
+    WNDCLASSW cls={.lpfnWndProc=wc->lpfnWndProc,.lpszClassName=wc->lpszClassName,.cbWndExtra=wc->cbWndExtra};
+    return RegisterClassW(&cls);
+}
+static LONG_PTR window_long(HWND h,int index,LONG_PTR value,BOOL write) {
+    if (is_page(h)) return page_long(h,index,value,write);
+    SfControl c;
+    if (get_control(h,&c)) {
+        if (index==GWLP_ID) return c.id;
+        if (index!=GWL_STYLE) { SetLastError(ERROR_INVALID_INDEX); return 0; }
+        LONG old=c.style;
+        if (write) { c.style=value; if (!set_control(h,&c)) return 0; }
+        return old;
+    }
+    Window *win=find_window(h);
+    if (!win) { SetLastError(ERROR_INVALID_WINDOW_HANDLE); return 0; }
+    if (index==GWL_STYLE) { LONG old=win->style; if (write) win->style=value; return old; }
+    LONG_PTR *slot;
+    if (index==GWLP_USERDATA) slot=&win->user;
+    else if (index>=0 && index<=win->bytes-8 && index<=56 && !(index&7)) slot=&win->extra[index/8];
+    else { SetLastError(ERROR_INVALID_INDEX); return 0; }
+    LONG_PTR old=*slot;
+    if (write) *slot=value;
+    return old;
+}
+EXPORT LONG_PTR WINAPI GetWindowLongPtrW(HWND h,int index) { return window_long(h,index,0,FALSE); }
+EXPORT LONG_PTR WINAPI SetWindowLongPtrW(HWND h,int index,LONG_PTR value) { return window_long(h,index,value,TRUE); }
+EXPORT LONG WINAPI GetWindowLongW(HWND h,int index) { return GetWindowLongPtrW(h,index); }
+EXPORT LONG WINAPI SetWindowLongW(HWND h,int index,LONG value) { return SetWindowLongPtrW(h,index,value); }
 EXPORT HWND WINAPI CreateWindowExW(DWORD ex,LPCWSTR cls,LPCWSTR title,DWORD style,int x,int y,int w,int h,
                                     HWND owner,HMENU menu,HINSTANCE instance,LPVOID arg) {
     char name[64],text[96]={0};
@@ -289,6 +395,8 @@ EXPORT int WINAPI ReleaseDC(HWND h,HDC dc) { return dc && dc==GetDC(h); }
 EXPORT int WINAPI GetSystemMetrics(int index) {
     SfDisplayInfo info;
     switch (index) {
+    case SM_CXICON: case SM_CYICON: return SF_ICON_SIZE;
+    case SM_CXSMICON: case SM_CYSMICON: return 16;
     case SM_CXSCREEN: case SM_CXVIRTUALSCREEN:
         return display_call(SF_DISPLAY_INFO,&info)?info.width:0;
     case SM_CYSCREEN: case SM_CYVIRTUALSCREEN:
