@@ -34,7 +34,7 @@ Tại `sf#`, gõ `xstart` để mở desktop gọn nhẹ của SF. Nhấn **Alt+
 | `WINDOWS=win64` | 32 DLL x64 cho các ứng dụng PE32+ được hỗ trợ. Cần MinGW x86-64. |
 | `WINDOWS=wow64` (mặc định) | Thêm `ntdll`, `kernel32` và `msvcrt` 32-bit cho ứng dụng dòng lệnh i386. Cần cả hai bản MinGW. |
 
-Kết hợp các tùy chọn trong từng lệnh `make`, chẳng hạn `make -j4 run DESKTOP=none WINDOWS=off`. Công cụ đóng gói lấy DLL theo [danh sách thư viện](runtime/modules.txt). Ảnh mặc định không kèm ứng dụng Windows. `make clean` xóa kết quả biên dịch của kernel và `sfrun`. Các ổ lưu dữ liệu và ảnh raw mặc định nằm trong `state/`.
+Kết hợp các tùy chọn trong từng lệnh `make`, chẳng hạn `make -j4 run DESKTOP=none WINDOWS=off`. Công cụ đóng gói lấy DLL theo [danh sách thư viện](runtime/modules.txt). Ảnh Plasma cũng biên dịch các ứng dụng Wine được chọn từ mã nguồn khi bật hỗ trợ Windows. `make clean` xóa kết quả biên dịch của kernel và `sfrun`. Các ổ lưu dữ liệu và ảnh raw mặc định nằm trong `state/`.
 
 ## SFOS và KDE Plasma
 
@@ -53,13 +53,13 @@ make -j4 sfos-gui
 
 ```sh
 xargs sudo apt-get install -y --no-install-recommends < user/sf-desktop/plasma/ubuntu-26.04.txt
-make -j4 plasma-image
-make plasma-gui
+make -j4 plasma-image DESKTOP=plasma
+make plasma-gui DESKTOP=plasma
 ```
 
 Gõ `xstart` tại `sfos#`. Mở **Terminal** từ panel hoặc dùng **Kickoff** để tìm ứng dụng. Plasma mặc định ở 1280×800, 96 DPI với 2304 MiB RAM cho máy ảo. QEMU TCG có thể cần vài phút để khởi động. Dùng `xstart --resolution 1600x900` để đổi độ phân giải. Sau khi thoát Plasma, chạy `/.sfgui/xstart` để mở phiên native.
 
-Lần đầu dựng Plasma, công cụ tăng dung lượng bản sao của `SFOS_FS` thêm 768 MiB và cài KDE vào `/opt/plasma`. Những lần sau dùng lại `state/plasma/rootfs.ext4`. Để cài phiên bản desktop mới bên cạnh bản đang dùng, chọn `PLASMA_DIR` khác cho cả hai lệnh. Xem [hướng dẫn desktop](docs/desktop.md) để biết cách quản lý cửa sổ và phiên làm việc.
+Lần đầu dựng Plasma, công cụ ước lượng dung lượng cần thêm từ các tệp KDE đã stage rồi chừa khoảng trống cho ext4. Những lần sau dùng lại `state/plasma/rootfs.ext4`. Để cài phiên bản desktop mới bên cạnh bản đang dùng, chọn `PLASMA_DIR` khác cho cả hai lệnh. Xem [hướng dẫn desktop](docs/desktop.md) để biết cách quản lý cửa sổ và phiên làm việc.
 
 ## Ảnh raw cho ổ đĩa và USB
 
@@ -103,6 +103,8 @@ make -j4 wine-runtime WINE_HOME=/opt/wine-stable
 ```
 
 `WINE_HOME` phải trỏ tới bản cài Wine 11.0. `make wine-apps` biên dịch các chương trình Windows được chọn từ mã nguồn đã ghim trong `third_party/wine`; `WINE_BUILD` chọn thư mục build và bundle runtime đầu ra. Bundle giữ thư viện Linux của Wine tách biệt với các DLL WinAPI của guest.
+
+Với ảnh `DESKTOP=plasma` có hỗ trợ Windows, bản build từ mã nguồn cung cấp 31 chương trình Windows trong Kickoff và bốn mô-đun Control Panel. EXE nằm trong `/Windows/Apps`, CPL nằm trong `/Windows/System32`; tiện ích dòng lệnh chạy trong Terminal của SF. Xem [bảng tương thích](docs/windows.vi.md) để biết số import, hành vi đã thử và phần còn thiếu. Repo không lưu binary đã biên dịch.
 
 [Trình quản lý dịch vụ](kernel/scm.c) hỗ trợ dịch vụ Windows cục bộ chạy trong tiến trình riêng qua ADVAPI32. Cấu hình dịch vụ được lưu trên ổ ghi được. SF hỗ trợ tự khởi động, nhận lệnh điều khiển và xử lý khi tắt máy. Thay đổi Registry được lưu trên phân vùng guest ghi được; nếu không có phân vùng này, trạng thái Registry chỉ tồn tại trong RAM.
 

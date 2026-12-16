@@ -34,7 +34,7 @@ At `sf#`, enter `xstart` to open the native desktop. **Alt+Esc** returns to Bash
 | `WINDOWS=win64` | 32 x64 DLLs for supported PE32+ programs. Requires x86-64 MinGW. |
 | `WINDOWS=wow64` (default) | Adds 32-bit `ntdll`, `kernel32` and `msvcrt` for i386 console programs. Requires both MinGW compilers. |
 
-Combine the options on each `make` invocation, for instance `make -j4 run DESKTOP=none WINDOWS=off`. The packer selects modules from the [runtime manifest](runtime/modules.txt). No Windows applications are bundled. `make clean` removes kernel build outputs and `sfrun`. Persistent volumes and default raw images live under `state/`.
+Combine the options on each `make` invocation, for instance `make -j4 run DESKTOP=none WINDOWS=off`. The packer selects modules from the [runtime manifest](runtime/modules.txt). Plasma images also build the selected Wine applications from source when Windows support is enabled. `make clean` removes kernel build outputs and `sfrun`. Persistent volumes and default raw images live under `state/`.
 
 ## SFOS and KDE Plasma
 
@@ -53,13 +53,13 @@ For Plasma, install the [additional packages](https://github.com/assnssters/sf-d
 
 ```sh
 xargs sudo apt-get install -y --no-install-recommends < user/sf-desktop/plasma/ubuntu-26.04.txt
-make -j4 plasma-image
-make plasma-gui
+make -j4 plasma-image DESKTOP=plasma
+make plasma-gui DESKTOP=plasma
 ```
 
 Enter `xstart` at `sfos#`. Open **Terminal** from the panel or use **Kickoff** to find applications. Plasma defaults to 1280×800 at 96 DPI with 2304 MiB of guest RAM. Startup can take several minutes under QEMU TCG. For another resolution, use `xstart --resolution 1600x900`. After leaving Plasma, `/.sfgui/xstart` starts the native desktop.
 
-The first Plasma build expands a copy of `SFOS_FS` by 768 MiB and installs KDE under `/opt/plasma`. Subsequent launches reuse `state/plasma/rootfs.ext4`. To install an updated desktop alongside the current one, choose a new `PLASMA_DIR` for both commands. See the [desktop guide](docs/desktop.md) for window controls and session details.
+The first Plasma build estimates the extra space from staged KDE files and leaves ext4 working room under `/opt/plasma`. Subsequent launches reuse `state/plasma/rootfs.ext4`. To install an updated desktop alongside the current one, choose a new `PLASMA_DIR` for both commands. See the [desktop guide](docs/desktop.md) for window controls and session details.
 
 ## Raw disk and USB
 
@@ -103,6 +103,8 @@ make -j4 wine-runtime WINE_HOME=/opt/wine-stable
 ```
 
 `WINE_HOME` must be a Wine 11.0 installation. `make wine-apps` builds the selected Windows programs from the pinned source in `third_party/wine`; `WINE_BUILD` selects their build directory and the resulting runtime bundle. The bundle keeps Wine's Linux libraries separate from the guest WinAPI DLLs.
+
+For `DESKTOP=plasma` images with Windows support, the same source build supplies 31 Windows programs in Kickoff and four Control Panel modules. EXEs go into `/Windows/Apps` and CPLs into `/Windows/System32`; console tools run in the native SF terminal. See the [compatibility table](docs/windows.md) for import counts, tested behavior and remaining gaps. The repository does not store compiled Wine application binaries.
 
 The [service manager](kernel/scm.c) supports local, separate-process Windows services through ADVAPI32. It stores service definitions on the writable volume and handles automatic startup, control requests and shutdown. Registry changes are stored on the writable guest volume; without one, registry state is volatile.
 

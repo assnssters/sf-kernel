@@ -20,8 +20,8 @@ Use an Ubuntu 26.04 x86-64 host with the [kernel build tools](../README.md#build
 ```sh
 git submodule update --init --depth 1 -- user/sf-desktop
 xargs sudo apt-get install -y --no-install-recommends < user/sf-desktop/plasma/ubuntu-26.04.txt
-make -j4 plasma-image SFOS_FS=/path/to/sfos-v1.1.0-amd64.ext4.gz
-make plasma-gui
+make -j4 plasma-image DESKTOP=plasma SFOS_FS=/path/to/sfos-v1.1.0-amd64.ext4.gz
+make plasma-gui DESKTOP=plasma
 ```
 
 At `sfos#`, run `xstart` and wait for the floating panel. The first launch can take several minutes under QEMU TCG. The guest has 2304 MiB of RAM. The default resolution is 1280×800 at 96 DPI. Use `xstart --resolution 1600x900` to change it for one session.
@@ -33,7 +33,7 @@ At `sfos#`, run `xstart` and wait for the floating panel. The first launch can t
 
 `make plasma` fetches the pinned KDE 6.6.7 `plasma-desktop` and `plasma-workspace` sources. The build changes the default favorites and pinned applications in a working copy, then compiles `plasmashell`, the panel, Kickoff, task manager, Show Desktop and digital clock. The [Plasma build guide](https://github.com/assnssters/sf-desktop/blob/main/docs/plasma.md) lists the Ubuntu libraries, KWin X11 and Breeze versions used with this build.
 
-The [image builder](../tools/plasma_image.py) takes a compressed SFOS image or a stopped `.ext4` volume with your packages and files. It expands a copy by 768 MiB and runs `e2fsck` before and after installation. KDE uses a private loader and libraries in `/opt/plasma`. Existing X11 and D-Bus resources on the volume take precedence. Subsequent boots reuse `state/plasma/rootfs.ext4`. To install a rebuilt runtime, choose a fresh `PLASMA_DIR` for both `plasma-image` and `plasma-gui`.
+The [image builder](../tools/plasma_image.py) takes a compressed SFOS image or a stopped `.ext4` volume with your packages and files. It estimates the extra space from staged KDE files, leaves ext4 working room and runs `e2fsck` before and after installation. KDE uses a private loader and libraries in `/opt/plasma`. Existing X11 and D-Bus files on the volume take precedence. Subsequent boots reuse `state/plasma/rootfs.ext4`. To install a rebuilt runtime, choose a fresh `PLASMA_DIR` for both `plasma-image` and `plasma-gui`.
 
 Plasma uses Xvfb, a D-Bus session, Activity Manager and `kwin_x11`. Qt Quick renders in software. `sf-display` copies the shared XWD framebuffer to SF video, forwards input with XTest and presents Win32 surfaces as X11 windows. KWin handles focus, placement and window frames. GPU compositing, Plasma Wayland, desktop portals and the system session manager are unavailable.
 

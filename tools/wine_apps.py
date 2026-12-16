@@ -87,6 +87,11 @@ def install(build):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('build', type=Path)
-    parser.add_argument('--install', action='store_true')
+    action = parser.add_mutually_exclusive_group()
+    action.add_argument('--install', action='store_true')
+    action.add_argument('--list', action='store_true', help='list the selected EXE/CPL output paths')
     args = parser.parse_args()
-    (install if args.install else prepare)(args.build.resolve())
+    if args.list:
+        print('\n'.join(str(args.build / 'apps' / path.name) for path in targets()))
+    else:
+        (install if args.install else prepare)(args.build.resolve())

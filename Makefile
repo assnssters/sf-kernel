@@ -164,7 +164,7 @@ boot-image: boot-disk
 	tools/mkrootfs.sh "$$ROOTFS" "$(BOOT_DIR)/rootfs.ext4"
 boot-disk build/sfos/boot.img: $(DISK_INPUTS) $(WINLIBS) build/sfinit build/busybox FORCE
 	@mkdir -p "$(BOOT_DIR)"
-	python3 tools/pack.py build/root "$(BOOT_DIR)/boot.cpio" --external --cmd "$$CMD" --options "$$OPTIONS"
+	python3 tools/pack.py build/root "$(BOOT_DIR)/boot.cpio" --external --cmd "$$CMD" --options "$$OPTIONS" $(PLASMA_WIN_ARGS)
 	python3 tools/disk.py build/boot.bin build/kernel.bin "$(BOOT_DIR)/boot.cpio" "$(BOOT_DIR)/boot.img"
 	@printf '%s %s\n' '$(WINDOWS)' '$(DESKTOP)' > "$(BOOT_DIR)/profile"
 
@@ -199,7 +199,7 @@ RAW_ROOT ?= $(SFOS_FS)
 RAW_DIR := build/raw/$(DESKTOP)-$(WINDOWS)
 raw: $(DISK_INPUTS) $(WINLIBS) build/sfinit build/busybox
 	@mkdir -p $(RAW_DIR)
-	python3 tools/pack.py build/root $(RAW_DIR)/boot.cpio --external --cmd '/.sfinit sfos' --options sf.quiet=1
+	python3 tools/pack.py build/root $(RAW_DIR)/boot.cpio --external --cmd '/.sfinit sfos' --options sf.quiet=1 $(PLASMA_WIN_ARGS)
 	python3 tools/disk.py build/boot.bin build/kernel.bin $(RAW_DIR)/boot.cpio "$(RAW_IMAGE)" --root "$(RAW_ROOT)" $(RAW_PLASMA)
 raw-run raw-usb: MEM = 2304M
 raw-run raw-usb: NIC = $(USER_NET)
@@ -234,6 +234,17 @@ wine-apps:
 	python3 tools/wine_apps.py "$(WINE_BUILD)" --install
 wine-runtime: wine-apps sfrun
 	python3 tools/wine_runtime.py "$(WINE_HOME)" "$(WINE_BUILD)"
+
+# Pack the selected Wine EXEs and CPLs after wine-apps has built them.
+# Explicit targets exclude unrelated PEs left in the build directory.
+ifeq ($(DESKTOP),plasma)
+ifneq ($(WINDOWS),off)
+PLASMA_WIN_APPS := $(shell python3 tools/wine_apps.py "$(WINE_BUILD)" --list)
+PLASMA_WIN_ARGS = $(foreach app,$(filter-out $(WIN_APPS),$(PLASMA_WIN_APPS)),--win-app "$(app)")
+build/sfos/boot.img: wine-apps
+raw: wine-apps
+endif
+endif
 
 WOWFLAGS := $(WINFLAGS) -shared -Wl,-e,0,--kill-at
 WOWHDR := runtime/i386/nt.h include/nt_services.h include/pe_start.h

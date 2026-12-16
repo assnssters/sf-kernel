@@ -58,7 +58,15 @@ def main():
         subprocess.run([sys.executable, args.stage, args.dist, tree], check=True)
         rootfs.create(args.source, disk)
         subprocess.run(['e2fsck', '-fn', disk], check=True)
-        size = disk.stat().st_size // (1024 * 1024) + 768
+        mib = 1024 * 1024
+        files = [p for p in tree.rglob('*') if p.is_file()]
+        directories = sum(p.is_dir() for p in tree.rglob('*'))
+        payload = sum(p.stat().st_size for p in files)
+        # Budget for ext4 blocks and inodes, then leave 64 MiB of working room.
+        # The previous fixed 768 MiB reserve made small Plasma overlays needlessly large.
+        required = payload + len(files) * 4096 + directories * 1024
+        growth = max(256, (required * 3 // 2 + mib - 1) // mib + 64)
+        size = disk.stat().st_size // mib + growth
         subprocess.run(['resize2fs', disk, f'{size}M'], check=True)
         install(tree, disk)
         subprocess.run(['e2fsck', '-fn', disk], check=True)
