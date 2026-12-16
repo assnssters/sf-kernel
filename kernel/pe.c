@@ -338,6 +338,12 @@ static bool parameters(Vm *vm, const Args *args) {
     for (int env = 0; env < 2; ++env) {
         for (int i = 0; i < (env ? args->envc : args->argc); ++i) {
             const char *s = env ? args->env[i] : args->argv[i];
+            char executable[PATH_MAX];
+            /* Windows parsers can treat slashes in a Unix argv[0] as options. */
+            if (!env && !i && *s=='/') {
+                if (!dos_path(s,executable)) return false;
+                s=executable;
+            }
             if (env && starts(s,"PATH=/")) s="PATH=C:\\Windows\\System32;C:\\Windows;C:\\Apps";
             if (str+strlen(s)+1>command) return false;
             vectors[env][i] = str;
