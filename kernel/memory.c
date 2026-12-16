@@ -143,10 +143,12 @@ bool page_ref(u64 addr) {
 /* Small allocations share a page. Keep larger extents whole so a long-lived
  * object (e.g. a recurring lwIP timer) cannot pin a freed multi-page block. */
 typedef struct Block {
-    struct Block *next;
-    size_t bytes, extent;
+    struct Block *next, *prev;
+    size_t bytes;
+    u32 extent;
     bool used;
 } Block;
+_Static_assert(sizeof(Block)%16==0,"heap payload alignment");
 static Block *blocks;
 static Spinlock heap;
 void *kmalloc(size_t size) {
@@ -160,12 +162,14 @@ void *kmalloc(size_t size) {
         u64 addr = allocate(count);
         if (!addr) { unlock(&heap); return NULL; }
         b = phys(addr);
-        *b = (Block){blocks, count * PAGE - sizeof(*b), count, false};
+        *b = (Block){.next=blocks,.bytes=count*PAGE-sizeof(*b),.extent=count};
+        if (blocks) blocks->prev=b;
         blocks = b;
     }
     if (b->extent <= 1 && b->bytes >= size + sizeof(*b) + 16) {
         Block *tail = (void *)((u8 *)(b + 1) + size);
-        *tail = (Block){b->next, b->bytes - size - sizeof(*b), 0, false};
+        *tail = (Block){.next=b->next,.prev=b,.bytes=b->bytes-size-sizeof(*b)};
+        if (tail->next) tail->next->prev=tail;
         b->next = tail;
         b->bytes = size;
     }
@@ -179,17 +183,20 @@ void kfree(void *ptr) {
     Block *b = (Block *)ptr - 1;
     CHECK(b->used);
     b->used = false;
-    for (Block **link = &blocks; *link;) {
-        Block *head = *link;
-        while (!head->used && head->next && !head->next->used && !head->next->extent) {
-            head->bytes += sizeof(*head) + head->next->bytes;
-            head->next = head->next->next;
-        }
-        if (!head->used && head->extent && head->bytes + sizeof(*head) == head->extent * PAGE) {
-            *link = head->next;
-            size_t count = head->extent;
-            for (size_t i = 0; i < count; ++i) page_free((u64)head - DIRECT + i * PAGE);
-        } else link = &head->next;
+    /* Only the freed block's neighbors can become mergeable. Extent heads
+     * prevent coalescing separate page allocations. */
+    if (!b->extent && b->prev && !b->prev->used) b=b->prev;
+    while (b->next && !b->next->used && !b->next->extent) {
+        b->bytes+=sizeof(*b)+b->next->bytes;
+        b->next=b->next->next;
+        if (b->next) b->next->prev=b;
+    }
+    if (b->extent && b->bytes+sizeof(*b)==(size_t)b->extent*PAGE) {
+        if (b->prev) b->prev->next=b->next;
+        else blocks=b->next;
+        if (b->next) b->next->prev=b->prev;
+        size_t count=b->extent;
+        for (size_t i=0;i<count;i++) page_free((u64)b-DIRECT+i*PAGE);
     }
     unlock(&heap);
 }
