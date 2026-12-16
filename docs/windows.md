@@ -57,4 +57,8 @@ The audit currently exits with status 1 because imports remain missing. The tabl
 
 CRT checks cover CRLF across output-buffer boundaries, repeated CR, trailing CR, UTF-16 BOM and surrogate pairs, binary reads, EOF, seek/tell, and `_wpopen` read/write and child exit status. The probes remain outside the source tree.
 
-`appwiz.cpl` still lacks `msi.dll!MsiInstallProductW`. Certificate management returns `ERROR_NOT_SUPPORTED`; URL cache clearing does not manage a persistent cache. Proxy/PAC/WPAD reboot behavior, picker cancellation, service control, task termination, audio and USB need further behavior tests. The Qt/KDE bridge supports 64 controls per process and 511 UTF-16 code units per control.
+A private writable SFOS image passed a WinSock TCP request/response with a host listener. Enforce policy blocked socket creation for the restricted executable with `WSAEACCES`. Proxy server, bypass list, PAC URL and WPAD flags written through `InternetSetOptionW` were read back through `InternetQueryOptionW` after shutdown and a second QEMU boot. This verifies stored configuration; PAC execution and WPAD discovery have not been exercised.
+
+Stricter GUI checks require a mapped desktop and panel, painted wallpaper, and removal of application windows after their processes exit. The native SF guest paints the wallpaper but has not passed panel readiness. The same staged image maps both desktop and panel under Linux host `sfrun`; that comparison does not validate SF's display path. Earlier API and focus checks alone do not establish complete Plasma rendering.
+
+`appwiz.cpl` still lacks `msi.dll!MsiInstallProductW`. Certificate management returns `ERROR_NOT_SUPPORTED`; URL cache clearing does not manage a persistent cache. Picker cancellation, service control, task termination, audio and USB need further behavior tests. The Qt/KDE bridge supports 64 controls per process and 511 UTF-16 code units per control.

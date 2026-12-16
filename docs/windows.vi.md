@@ -57,4 +57,8 @@ Audit hiện trả mã 1 vì vẫn thiếu import. Bảng chỉ ghi hành vi đ�
 
 Kiểm thử CRT bao gồm CRLF đúng ranh giới bộ đệm đầu ra, CR lặp, CR cuối tệp, BOM và surrogate UTF-16, đọc binary, EOF, seek/tell, `_wpopen` đọc/ghi và mã thoát tiến trình con. Các probe nằm ngoài cây mã nguồn.
 
-`appwiz.cpl` vẫn thiếu `msi.dll!MsiInstallProductW`. Quản lý chứng chỉ trả `ERROR_NOT_SUPPORTED`; xóa URL cache chưa quản lý cache lưu lâu dài. Proxy/PAC/WPAD sau reboot, hủy hộp chọn tệp, điều khiển dịch vụ, dừng tiến trình, âm thanh và USB cần thêm kiểm thử hành vi. Cầu nối Qt/KDE hỗ trợ 64 điều khiển mỗi tiến trình và 511 đơn vị mã UTF-16 mỗi điều khiển.
+Ảnh SFOS ghi được riêng đã qua trao đổi TCP WinSock với listener trên host. Policy enforce chặn tạo socket của executable bị hạn chế bằng `WSAEACCES`. Proxy server, danh sách bypass, URL PAC và cờ WPAD được ghi qua `InternetSetOptionW` đã đọc lại đúng qua `InternetQueryOptionW` sau khi tắt máy và boot QEMU lần hai. Kết quả này xác nhận cấu hình được lưu; chưa thử thực thi PAC hay phát hiện WPAD.
+
+Kiểm tra GUI chặt hơn yêu cầu desktop và panel được map, wallpaper có hình và cửa sổ ứng dụng biến mất sau khi tiến trình thoát. Guest SF đã vẽ wallpaper nhưng chưa qua kiểm tra panel sẵn sàng. Cùng ảnh đã stage map được cả desktop và panel khi chạy bằng `sfrun` trên Linux host; đối chiếu này chưa xác nhận đường hiển thị của SF. Các kiểm tra API và focus trước đó chưa đủ để xác nhận Plasma hiển thị đầy đủ.
+
+`appwiz.cpl` vẫn thiếu `msi.dll!MsiInstallProductW`. Quản lý chứng chỉ trả `ERROR_NOT_SUPPORTED`; xóa URL cache chưa quản lý cache lưu lâu dài. Hủy hộp chọn tệp, điều khiển dịch vụ, dừng tiến trình, âm thanh và USB cần thêm kiểm thử hành vi. Cầu nối Qt/KDE hỗ trợ 64 điều khiển mỗi tiến trình và 511 đơn vị mã UTF-16 mỗi điều khiển.
