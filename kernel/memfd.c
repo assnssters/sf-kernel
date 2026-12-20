@@ -5,19 +5,24 @@
 int memfd_create(u64 name,unsigned flags) {
     char label[250];
     if (!userstr(label,sizeof(label),name)) return -E_FAULT;
-    if (flags&~1u) return -E_INVAL;
+    if (flags&~3u) return -E_INVAL;
     int fd=install(MEMFD_OBJ,0);
     if (fd<0) return fd;
     Object *o=object(fd,MEMFD_OBJ);
     o->private=kmalloc(sizeof(Memfd));
     if (!o->private) { close_fd(fd); return -E_NOMEM; }
+    ((Memfd *)o->private)->sealable=(flags&2)!=0;
     o->flags=2;
     if (flags&1) current->files->cloexec|=1ull<<fd;
     return fd;
 }
+/* Linux seal bits: SEAL=1 SHRINK=2 GROW=4 WRITE=8 FUTURE_WRITE=16. */
+enum { F_SEAL_SEAL=1, F_SEAL_SHRINK=2, F_SEAL_GROW=4, F_SEAL_WRITE=8, F_SEAL_FUTURE_WRITE=16 };
 int memfd_resize(Object *o,size_t size) {
     Memfd *file=o->private;
     if (size>32*1024*1024) return -E_FBIG;
+    if ((file->seals&F_SEAL_SHRINK) && size<file->size) return -E_PERM;
+    if ((file->seals&F_SEAL_GROW) && size>file->size) return -E_PERM;
     size_t old=ROUND(file->size,PAGE)/PAGE,count=ROUND(size,PAGE)/PAGE;
     if (count>old) {
         u64 *pages=kmalloc(count*sizeof(*pages));
@@ -42,6 +47,7 @@ i64 memfd_io(Object *o,u64 buf,size_t n,u64 *offset,bool write) {
     if (!write) n=MIN(n,file->size-*pos);
     if (!vm_check(current->vm,buf,n,write?0:RW)) return -E_FAULT;
     if (write) {
+        if (file->seals&(F_SEAL_WRITE|F_SEAL_FUTURE_WRITE)) return -E_PERM;
         if (n>SIZE_MAX-*pos) return -E_FBIG;
         if (*pos+n>file->size) { int rc=memfd_resize(o,*pos+n); if (rc) return rc; }
     }
@@ -52,4 +58,18 @@ i64 memfd_io(Object *o,u64 buf,size_t n,u64 *offset,bool write) {
         *pos+=k; i+=k;
     }
     return n;
+}
+/* F_ADD_SEALS (1033) / F_GET_SEALS (1034). Seals are honoured for
+ * F_SEAL_WRITE, F_SEAL_GROW and F_SEAL_SHRINK; the rest are recorded. */
+i64 memfd_seals(Object *o,int cmd,u64 set) {
+    Memfd *file=o->private;
+    if (cmd==1034) return file->seals;
+    if (!file->sealable) return -E_INVAL;
+    if (set&~0x1ful) return -E_INVAL;
+    if (file->seals&F_SEAL_SEAL) return -E_PERM; /* no new seals once sealed */
+    if ((file->seals&set)==set) return 0;
+    /* Existing mappings keep the pages they were given, so recording the
+     * seal is enough to stop further writes through the fd. */
+    file->seals|=set;
+    return 0;
 }

@@ -1,6 +1,9 @@
 #include "kernel.h"
 #include "nt_files.h"
 
+int task_pdeath_sig(int);
+int task_set_pdeath_sig(int,int);
+
 /* x86-64 Linux syscall register order: rdi, rsi, rdx, r10, r8, r9. */
 struct Timespec { i64 sec, nsec; };
 struct Stat {
@@ -99,9 +102,19 @@ static int statfs(Node *n,u64 dst) {
 static int statx(int fd,u64 name,unsigned flags,u64 ptr) {
     char path[PATH_MAX],first;
     Node *n;
+    u32 anon_mode=0; u64 anon_size=0;
     if ((flags&4096) && (!name || (copyin(&first,name,1) && !first))) {
-        Object *o=object(fd,FILE_OBJ); if (!o) return -E_BADF;
-        n=o->node;
+        Object *o=object(fd,FILE_OBJ);
+        if (o) n=o->node;
+        else {
+            /* AT_EMPTY_PATH also covers anonymous files, which have no Node.
+             * glibc's fstat uses statx, so memfd/pipe/socket must answer. */
+            Object *mem=object(fd,MEMFD_OBJ),*pipe=object(fd,PIPE_OBJ),*sock=object(fd,SOCK_OBJ);
+            if (!mem && !pipe && !sock) return -E_BADF;
+            anon_mode=mem?0100600:pipe?0010600:0140600;
+            anon_size=mem?((Memfd *)mem->private)->size:0;
+            n=NULL;
+        }
     } else {
         int rc=path_flags(fd,name,path,!(flags&256)); if (rc) return rc;
         n=lookup(path,false); if (!n) return -E_NOENT;
@@ -110,12 +123,19 @@ static int statx(int fd,u64 name,unsigned flags,u64 ptr) {
         u32 mask,blksize; u64 attr; u32 links,uid,gid; u16 mode,pad;
         u64 ino,size,blocks,supported; struct Timespec atime,btime,ctime,mtime;
         u32 rmajor,rminor,major,minor; u64 reserved[14];
-    } st={.mask=0x7ff,.blksize=4096,.links=n->disk?n->links:!!*n->path,.mode=n->mode,.uid=n->uid,.gid=n->gid,
-          .ino=n->disk?n->ino:(u64)n/sizeof(*n),.size=n->size,.blocks=(n->size+511)/512,.minor=n->disk?2:1,
-          .atime={n->atime,0},.ctime={n->mtime,0},.mtime={n->mtime,0}};
-    st.rmajor=n->rdev>>8; st.rminor=n->rdev&255;
-    st.major=fs_device(n)>>8; st.minor=fs_device(n)&255;
-    if (n->kind==BLOCKDEV) st.size=st.blocks=0;
+    } st={.mask=0x7ff,.blksize=4096,.minor=1};
+    if (n) {
+        st.links=n->disk?n->links:!!*n->path; st.mode=n->mode; st.uid=n->uid; st.gid=n->gid;
+        st.ino=n->disk?n->ino:(u64)n/sizeof(*n); st.size=n->size; st.blocks=(n->size+511)/512;
+        st.minor=n->disk?2:1;
+        st.atime=(struct Timespec){n->atime,0}; st.ctime=(struct Timespec){n->mtime,0}; st.mtime=(struct Timespec){n->mtime,0};
+        st.rmajor=n->rdev>>8; st.rminor=n->rdev&255;
+        st.major=fs_device(n)>>8; st.minor=fs_device(n)&255;
+        if (n->kind==BLOCKDEV) st.size=st.blocks=0;
+    } else {
+        st.mode=anon_mode; st.ino=fd; st.size=anon_size; st.blocks=(anon_size+511)/512;
+        st.uid=current->cred.uid[0]; st.gid=current->cred.gid[0];
+    }
     return copyout(ptr,&st,sizeof(st))?0:-E_FAULT;
 }
 static i64 seek(int fd, i64 offset, int whence) {
@@ -630,6 +650,7 @@ static i64 dispatch(Syscall *f) {
         if (b == 3) return o->flags;
         if (b == 4) { o->flags=(o->flags&3)|(c&3072); return 0; }
         if (b>=5 && b<=7) return record_lock(o,b,c);
+        if ((b==1033 || b==1034) && o->type==MEMFD_OBJ) return memfd_seals(o,b,c);
         return -E_INVAL;
     }
     case 73: return file_lock(a,b);
@@ -752,6 +773,14 @@ static i64 dispatch(Syscall *f) {
         return o?statfs(o->node,b):-E_BADF;
     }
     case 157: /* prctl */
+        if (a==1) { /* PR_SET_PDEATHSIG: a parent death delivers this signal */
+            if (b>64) return -E_INVAL;
+            return task_set_pdeath_sig(current->tid,(int)b);
+        }
+        if (a==2) { /* PR_GET_PDEATHSIG */
+            int sig=task_pdeath_sig(current->tid);
+            return copyout(b,&sig,sizeof(sig))?0:-E_FAULT;
+        }
         if (a==15) { /* PR_SET_NAME */
             char name[16]={0};
             for (unsigned i=0;i<15;i++) {
@@ -921,16 +950,6 @@ void linux_call(Syscall *f) {
     case 43: case 288: poll_consumed(f->rdi); break;
     }
     if (current->state!=IO_WAIT) current->io_deadline=0;
-    /* TEMP: trace the glycin loader's startup. */
-    static const char gl[]="glycin-svg";
-    bool is_gly=strace_enabled;
-    for (unsigned i=0; is_gly && i<sizeof(gl)-1; i++) is_gly=current->comm[i]==gl[i];
-    if (is_gly) {
-        logstr("[gly] pid="); number(current->pid); logstr(" nr="); number(nr);
-        logstr(" rc="); number((int)f->rax); logstr(" a="); number((int)f->rdi);
-        logstr(" b="); number((int)f->rsi); logstr(" c="); number((int)f->rdx);
-        logstr(" d="); number((int)f->r10); putc('\n');
-    }
     if (strace_enabled && (i64)f->rax==-E_NOSYS) {
         if (nr<COUNT(missing)) missing[nr]++;
         logstr("[strace] pid="); number(current->pid); logstr(" nr="); number(nr); logstr(" ENOSYS\n");

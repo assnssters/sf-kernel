@@ -9,6 +9,28 @@ bool host_stdio;
 u64 preemptions;
 unsigned load_average[3];
 int last_task_id(void) { return next_id-1; }
+/* PR_SET_PDEATHSIG state. Task has no field for it and kernel.h is fixed,
+ * so keep a small side table keyed by tid. */
+#define MAX_PDEATHSIG 64
+static struct { int tid, sig; } pdeath[MAX_PDEATHSIG];
+static int pdeath_index(int tid, bool create) {
+    int free_slot = -1;
+    for (int i = 0; i < MAX_PDEATHSIG; ++i) {
+        if (pdeath[i].tid == tid) return i;
+        if (free_slot < 0 && !pdeath[i].tid) free_slot = i;
+    }
+    if (!create || free_slot < 0) return -1;
+    pdeath[free_slot].tid = tid;
+    pdeath[free_slot].sig = 0;
+    return free_slot;
+}
+int task_pdeath_sig(int tid) { int i = pdeath_index(tid, false); return i < 0 ? 0 : pdeath[i].sig; }
+int task_set_pdeath_sig(int tid, int sig) {
+    int i = pdeath_index(tid, true);
+    if (i < 0) return -E_AGAIN;
+    pdeath[i].sig = sig;
+    return 0;
+}
 static void sample_load(void) {
     static u64 next=5*HZ;
     static u64 scaled[3];
@@ -108,6 +130,8 @@ static Task *new_task(void) {
         memset(t, 0, sizeof(*t));
         t->tid = t->pid = next_id++;
         t->state = READY;
+        int p = pdeath_index(t->tid, false);
+        if (p >= 0) { pdeath[p].tid = 0; pdeath[p].sig = 0; }
         return t;
     }
     return NULL;
@@ -387,6 +411,8 @@ static bool child_of(Task *p, Task *t, int id) {
 static int reap(Task *parent, Task *child, u64 out) {
     if (out && (!vm_check(parent->vm, out, 4, RW) || !vm_put(parent->vm, out, &child->status, 4))) return -E_FAULT;
     child->state = UNUSED;
+    int i = pdeath_index(child->tid, false);
+    if (i >= 0) { pdeath[i].tid = 0; pdeath[i].sig = 0; }
     return child->tid;
 }
 static int queue_signal(Task *t,unsigned sig,const Task *child) {
@@ -518,6 +544,10 @@ static void finish_code(Task *t, int status,u32 code) {
         if (p->state == WAIT_THREAD && (int)p->wait_key == t->tid) task_wake(p, 0);
         if (last && p->state!=UNUSED && p->ppid==t->pid) {
             p->ppid=1;
+            /* PR_SET_PDEATHSIG: the child asked for a signal when its
+             * parent dies. Deliver it now, like the Linux kernel does. */
+            int sig = task_pdeath_sig(p->tid);
+            if (sig) send_signal(p->tid, (unsigned)sig);
             /* A launcher can exit with children already waiting to be reaped.
              * There will be no further exit to wake init for those children. */
             if (p->state==ZOMBIE && !process_find(p->pid)) notify_parent(p);

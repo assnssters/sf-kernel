@@ -5,6 +5,14 @@ Mỗi mục là một thay đổi đã kiểm tra (build sạch + test/boot khi 
 
 ## 2026-12-20
 
+### kernel: prctl PDEATHSIG, statx on special fds, memfd seals, SCM_RIGHTS sockets
+- `kernel/linux.c`, `kernel/task.c`, `kernel/exec.c`, `kernel/net.c`, `kernel/memfd.c`, `include/kernel.h`
+- `PR_SET/GET_PDEATHSIG` (prctl 1/2) trước đây trả `-EINVAL`, làm `pre_exec` của Rust `Command::spawn` thất bại nên glycin loader không spawn. Thêm bảng phụ 64 slot `{tid, sig}`, gửi signal khi cha chết, xoá khi exec/reap.
+- `statx(AT_EMPTY_PATH)` chấp nhận memfd/pipe/socket như `stat_fd` (memmap2 `fstat` trên memfd cần điều này).
+- memfd seal đúng theo Linux (`SEAL=1, SHRINK=2, GROW=4, WRITE=8, FUTURE_WRITE=16`), tôn trọng seal khi resize/write, nhớ `MFD_ALLOW_SEALING`; `F_ADD_SEALS/F_GET_SEALS` trên memfd.
+- `sendmsg` SCM_RIGHTS cho phép gửi `SOCK_OBJ` (glycin chuyển D-Bus socket cho loader).
+- Chứng cứ: trước – panel abort `libwnck xutils.c:1510` + "Bad file descriptor"; sau – icon load OK, `grep -c Wnck serial.log` = 0, `pdeath`/`fdpass` probe trong guest đúng, ảnh /tmp/opencode/gly-dbus/g2.png, f2.png.
+
 ### kernel: display owner is the controlling tty, not the foreground group
 - `kernel/tty.c` (`tty_ioctl`, `SF_DISPLAY_OPEN`)
 - Linux chỉ kiểm controlling terminal khi mở `/dev/tty`; foreground process group điều khiển SIGTTIN/SIGTTOU trên read/write, không phải open/ioctl. Vì vậy `xstart &` (job ở process group riêng) trước đây bị `sf-display: mode: Permission denied` và session kết thúc.

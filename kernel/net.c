@@ -516,6 +516,8 @@ static int send_rights(SfSocketMessage *msg,Rights **out) {
         if (!o) o=object(cm.fd[i],TIMER_OBJ);
         if (!o) o=object(cm.fd[i],FILE_OBJ);
         if (!o) o=object(cm.fd[i],PIPE_OBJ);
+        /* glycin passes its D-Bus socket to the image loader over SCM_RIGHTS. */
+        if (!o) o=object(cm.fd[i],SOCK_OBJ);
         if (!o) { discard_rights(r); return -E_BADF; }
         r->files[r->count++]=o; o->refs++;
     }

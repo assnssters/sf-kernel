@@ -1,6 +1,9 @@
 #include "kernel.h"
 #include "io.h"
 
+int task_pdeath_sig(int);
+int task_set_pdeath_sig(int,int);
+
 bool quiet_exec;
 
 struct PACKED Elf {
@@ -199,6 +202,7 @@ static int load_image_inner(const char *path, const Args *args,int depth) {
     current->frame = (Frame){.cs=img.vm->pe32?0x3b:0x23, .ss=0x1b, .rip=img.entry, .rsp=img.sp, .flags=0x202};
 #endif
     current->fs = current->clear_tid = current->robust = 0;
+    task_set_pdeath_sig(current->tid, 0); /* execve clears PR_SET_PDEATHSIG */
     if (img.vm->pe32) current->fs=img.gs;
     current->gs = img.vm->pe32?0:img.gs;
     current->abi = img.abi;
