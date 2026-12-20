@@ -364,9 +364,15 @@ int tty_ioctl(int fd,unsigned request,u64 ptr) {
         return current->tty==o->tty?display_read(request,ptr):-E_ACCES;
     if (!p && request>=SF_DISPLAY_OPEN && request<=SF_DISPLAY_ITEMS) {
         if (current->tty!=o->tty) return -E_ACCES;
-        if (request==SF_DISPLAY_OPEN) {
-            if (t->foreground!=current->pgid) return -E_ACCES;
-        } else if (display_active(o->tty)) {
+        /* Linux only checks the controlling terminal when opening /dev/tty.
+         * The foreground process group governs job-control signals
+         * (SIGTTIN/SIGTTOU) on reads and writes, not open or ioctl, so a
+         * background `xstart &` may own the display of its own tty. The
+         * owner check in display_ioctl still keeps one process per tty, and
+         * TIOCSPGRP already lets any process in the session take the
+         * foreground, so this is not an input-isolation boundary. */
+        if (request==SF_DISPLAY_OPEN) return display_ioctl(o->tty,request,ptr);
+        if (display_active(o->tty)) {
             if (!current->files) return -E_ACCES;
             bool owns_display=false;
             for (unsigned i=0;i<MAX_FD;i++) {

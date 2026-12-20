@@ -5,6 +5,12 @@ Mỗi mục là một thay đổi đã kiểm tra (build sạch + test/boot khi 
 
 ## 2026-12-20
 
+### kernel: display owner is the controlling tty, not the foreground group
+- `kernel/tty.c` (`tty_ioctl`, `SF_DISPLAY_OPEN`)
+- Linux chỉ kiểm controlling terminal khi mở `/dev/tty`; foreground process group điều khiển SIGTTIN/SIGTTOU trên read/write, không phải open/ioctl. Vì vậy `xstart &` (job ở process group riêng) trước đây bị `sf-display: mode: Permission denied` và session kết thúc.
+- `display_ioctl` vẫn giữ một owner mỗi tty; các ioctl sau `OPEN` vẫn cần fd `/dev/tty` của owner (nên input không mất kiểm soát).
+- Chứng cứ: trước – "mode: Permission denied" + session ended; sau – `[sf-display] X11 1280x800`, desktop sống >160 s khi chạy nền; foreground `xstart` vẫn OK (150 s). Ảnh trong /tmp/opencode/tty-fg/.
+
 ### kernel: vfork / CLONE_VFORK
 - `include/kernel.h`, `kernel/task.c`, `kernel/exec.c`
 - Rust `Command::spawn` dùng `posix_spawn` = `clone(CLONE_VM|CLONE_VFORK)`. Thêm ngữ nghĩa vfork: parent ngủ `WAIT_CHILD`, child exec xong thì đánh thức parent với tid, exec lỗi thì đánh thức với lỗi.
