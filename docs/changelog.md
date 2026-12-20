@@ -5,6 +5,11 @@ Mỗi mục là một thay đổi đã kiểm tra (build sạch + test/boot khi 
 
 ## 2026-12-20
 
+### aarch64: build and boot the ARM64 kernel
+- `kernel/sfpkg.c`
+- `descriptor`/`descriptor_size` chỉ dùng trong `#ifndef __aarch64__`; đưa khai báo vào cùng điều kiện để `-Werror=unused-variable` không chặn build ARM.
+- Chứng cứ: `make -j2 arm64-image` OK → `build/aarch64/app.elf`; boot QEMU virt tới `sfsh$` (serial /tmp/opencode/arm64/serial.log); x86_64 `build/kernel.bin` vẫn OK.
+
 ### kernel: raise MAX_TASK and keep file_read scratch off the stack
 - `include/kernel.h` (`MAX_TASK 64→256`), `kernel/vfs.c` (`file_read`)
 - Một phiên XFCE bình thường đã dùng ~50 task; thread của mỗi GTK app cộng loader glycin làm tràn 64 slot nên `clone` trả `EAGAIN` và glycin panic ("cannot spawn async-io thread").

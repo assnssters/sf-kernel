@@ -31,10 +31,12 @@ _Static_assert(sizeof(Member) == 48, "package member");
 
 enum { MEMBER_FILE = 1, MEMBER_DIRECTORY = 2 };
 
+#ifndef __aarch64__
 /* ext2_read_file keeps the descriptor for the lifetime of the boot, so the
  * command line can be applied after the archive has been unpacked. */
 static const u8 *descriptor;
 static size_t descriptor_size;
+#endif
 
 #ifndef __aarch64__
 static const Member *member(const u8 *base, size_t length, const char *magic, const char *name) {
