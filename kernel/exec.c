@@ -93,7 +93,21 @@ bool load_elf(Node *file, Image *img, const Args *args) {
     img->entry = app.interp ? ld.entry : app.entry;
     return initial_stack(img,args,&app,ld.base);
 }
+static int load_image_inner(const char *path, const Args *args,int depth);
 static int load_image(const char *path, const Args *args,int depth) {
+    int rc = load_image_inner(path, args, depth);
+    /* A vfork child that cannot exec must release its waiting parent. */
+    if (rc && current->vfork) {
+        current->vfork = false;
+        for (int i=0;i<MAX_TASK;i++) {
+            Task *p=task_at(i); if (!p) continue;
+            if (p->state==WAIT_CHILD && (int)p->wait_key==current->tid) { task_wake(p,rc); break; }
+        }
+    }
+    return rc;
+}
+static int load_image_inner(const char *path, const Args *args,int depth) {
+    if (strace_enabled) { logstr("[try] pid="); number(current->pid); logstr(" tid="); number(current->tid); logstr(" "); logstr(path); putc('\n'); }
     Node *file = lookup(path, false);
     if (!file) return -E_NOENT;
     if (current->nt_child) {
@@ -132,7 +146,11 @@ static int load_image(const char *path, const Args *args,int depth) {
         if (rc) current->denied=saved;
         kfree(next); return rc;
     }
-    if (current->pid != current->tid || (current->vm && current->vm->refs > 1)) return -E_AGAIN;
+    /* A vfork child shares the parent's address space until it execs: the
+     * exec installs a new image and drops the child's reference, leaving the
+     * suspended parent on its own. */
+    bool vfork_exec = current->vfork && current->vm && current->vm->refs > 1;
+    if (current->pid != current->tid || (current->vm && current->vm->refs > 1 && !vfork_exec)) return -E_AGAIN;
     Image img = {.vm = vm_create()};
     if (!img.vm) return -E_NOMEM;
     current->denied=policy_exec(file->path);
@@ -159,8 +177,22 @@ static int load_image(const char *path, const Args *args,int depth) {
     display_detach(current->pid);
     if (pe) nt_init_stdio(img.vm);
 #endif
-    vm_release(current->vm);
-    current->vm = img.vm;
+    if (vfork_exec) {
+        /* The parent is asleep in clone sharing the old address space. Give
+         * the child its own copy, then resume the parent at the clone call
+         * with the child's tid as result; it never sees the new image. */
+        current->vm = img.vm;
+        current->vfork = false;
+        /* vfork makes the clone syscall return the child's tid. */
+        current->frame.rax = current->tid;
+        for (int i=0;i<MAX_TASK;i++) {
+            Task *p=task_at(i); if (!p) continue;
+            if (p->state==WAIT_CHILD && (int)p->wait_key==current->tid) { task_wake(p,current->tid); break; }
+        }
+    } else {
+        vm_release(current->vm);
+        current->vm = img.vm;
+    }
 #ifdef __aarch64__
     current->frame = (Frame){.rip=img.entry,.rsp=img.sp};
 #else

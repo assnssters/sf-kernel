@@ -1,0 +1,103 @@
+.\" Host runner
+.TH SFRUN 1 "20 December 2026" "SFOS 1.1" "General Commands Manual"
+.SH NAME
+sfrun \- run SF guest programs on a Linux host
+.SH SYNOPSIS
+.B sfrun
+.BR ( \-r
+.IR DIR_OR_TAR_OR_IMAGE " | " \-\-image
+.IR EXT4_OR_RAW )
+.RI [ options ]
+.RB [ \-\-
+.IR PROGRAM " [" ARG " ...]]"
+.SH DESCRIPTION
+.B sfrun
+runs SF's user-space environment on top of the host Linux kernel.
+It is a separate static binary built by
+.BR "make sfrun" .
+The guest sees its own root filesystem, paths and system calls, while the
+host provides the CPU, network, memory and permissions.
+It does not isolate the guest the way the kernel does.
+.PP
+The root can be a directory, a tar archive, an ext4 image or an SF raw disk.
+Without a program argument,
+.B sfrun
+starts the guest init or shell it finds in the root.
+.SH OPTIONS
+.TP
+.BR \-r " DIR_OR_TAR_OR_IMAGE"
+Use this directory, archive or filesystem as the guest root.
+.TP
+.BR \-\-image " EXT4_OR_RAW"
+Use an ext4 or SF raw image as the guest root.
+.TP
+.B \-\-init
+Start the guest init as PID 1 on the current terminal.
+.TP
+.B \-\-plasma
+Start KDE Plasma in a nested X11 window.
+.TP
+.BI \-\-vnc " IP:PORT"
+Use a private X display served over passwordless VNC.
+Implies
+.B \-\-plasma
+when no program is given.
+.TP
+.BI \-\-resolution " WxH"
+Geometry for the nested or VNC session. The default is
+.BR 1280x800 .
+.TP
+.BI \-\-boot " FILE.cpio"
+Supply the SF init and desktop programs for a separate root.
+.TP
+.BI \-\-wine " DIR"
+Use the Wine runtime bundle built by
+.BR "make wine-runtime" ,
+for Windows EXE and MSI programs and for Plasma.
+.TP
+.B \-\-snapshot
+Discard changes to the image when the session exits.
+.TP
+.BI \-\-backend " sigsys|native"
+Select how guest system calls are trapped.
+.B ptrace
+is the default when the option is omitted, but cannot be requested by name.
+.B sigsys
+traps with seccomp.
+.B native
+uses the host's own system calls and is selected automatically for
+.BR \-\-init ,
+.BR \-\-plasma ,
+.BR \-\-vnc ,
+.B \-\-boot
+and
+.BR \-\-wine .
+.TP
+.BI \-b " HOST:GUEST"
+Mount
+.I HOST
+from the host at
+.I GUEST
+in the guest.
+.TP
+.BI \-w " DIR"
+Set the guest working directory.
+.TP
+.B \-0
+Set
+.B HOME=/root
+and
+.B USER=root
+for the guest instead of the host identity.
+.SH EXAMPLES
+.nf
+\&./sfrun \-r /path/to/rootfs.tar.gz \-0 \-\- /bin/sh
+\&./sfrun \-r /path/to/rootfs.tar.gz \-\-wine build/wine/bundle \-\- program.exe
+\&./sfrun \-r /path/to/rootfs.tar.gz \-\-wine build/wine/bundle \-\-plasma
+.fi
+.SH NOTES
+The runner maps paths and system calls but keeps the host's permissions.
+Use the SF kernel under QEMU to test the real kernel behaviour.
+.SH SEE ALSO
+.BR sfos (1),
+.BR sfos.conf (5)

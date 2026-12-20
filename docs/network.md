@@ -1,6 +1,6 @@
 # Networking on SF
 
-`make boot`, `make sfos`, `./run.sh sfos` and `./run.sh exe` connect one adapter to QEMU user networking. On x86-64, `SF_NIC` selects the emulated device at launch. All three drivers are built into the same kernel.
+`make boot`, `make sfos` and the desktop and raw targets connect one adapter to QEMU user networking. On x86-64, `SF_NIC` selects the emulated device at launch. All three drivers are built into the same kernel.
 
 | `SF_NIC` | Driver | Windows adapter description |
 | --- | --- | --- |
@@ -9,7 +9,7 @@
 | `rtl8139` | [Realtek RTL8139](../arch/x86_64/rtl8139.c) | Realtek RTL8139 |
 
 ```sh
-SF_NIC=e1000 SF_FORWARD=8765:8765 ./run.sh sfos
+SF_NIC=e1000 make sfos
 make boot ROOTFS=alpine.tar.gz SF_NIC=rtl8139
 ```
 
@@ -17,7 +17,7 @@ Linux and Windows share one lwIP instance and the `sf0` Ethernet interface. `Get
 
 QEMU normally supplies address `10.0.2.15`, gateway `10.0.2.2` and resolver `10.0.2.3` via DHCP. Look for `[net] sf0` and `[net] DHCP` in the serial log. With a card present, SF waits up to three seconds for the initial lease and continues DHCP in the background if needed.
 
-`SF_DNS=IPv4` overrides the DHCP resolver when packing an external boot disk. An optional `:port` selects the destination UDP port for the in-kernel Winsock resolver. Linux `/etc/resolv.conf` uses the address with the standard DNS port. Set `SF_FORWARD=host_port:guest_port` on `./run.sh sfos` or `./run.sh exe` to forward one TCP port on host loopback.
+`SF_DNS=IPv4` overrides the DHCP resolver when packing an external boot disk. An optional `:port` selects the destination UDP port for the in-kernel Winsock resolver. Linux `/etc/resolv.conf` uses the address with the standard DNS port. QEMU user networking is configured by the make targets; forward host ports with QEMU's own `-netdev` options when you launch it yourself.
 
 Winsock supports IPv4 stream and datagram sockets, nonblocking I/O, `select`, `WSAPoll`, single-address DNS A lookups, `getaddrinfo` and `GetAddrInfoW`. `GetAdaptersAddresses` exposes the DHCP prefix, gateway and resolver. The raw IPv4 interface accepts protocol numbers 1 through 254. The stack supplies the IPv4 header on send and includes it on receive. Payloads are limited to 1,480 bytes. IPv6, `IP_HDRINCL` and IP fragmentation are unsupported. QEMU user networking also limits which protocols can leave the guest.
 

@@ -1,4 +1,5 @@
 #include "kernel.h"
+#include "sfpkg.h"
 
 static Task *tasks;
 static int next_id = 1;
@@ -184,6 +185,10 @@ _Noreturn void run_init(void) {
         static char config[4096];
         unsigned size=cfg->size<sizeof(config)-1?cfg->size:sizeof(config)-1;
         memcpy(config,cfg->data,size); config[size]=0;
+        sfpkg_cmdline();
+        cfg=lookup("/.sfroot",false);
+        size=cfg->size<sizeof(config)-1?cfg->size:sizeof(config)-1;
+        memcpy(config,cfg->data,size); config[size]=0;
         const char *p=config,*end=p+size;
         strace_enabled=equal(p,"sf.strace=1");
         host_stdio=equal(p,"sf.exe") || equal(p,"sf.exe.stdin");
@@ -247,6 +252,7 @@ _Noreturn void run_init(void) {
 
 #define CLONE_VM 0x100
 #define CLONE_FILES 0x400
+#define CLONE_VFORK 0x4000
 #define CLONE_THREAD 0x10000
 #define CLONE_SETTLS 0x80000
 #define CLONE_PARENT_SETTID 0x100000
@@ -293,6 +299,11 @@ int task_clone(u64 flags, u64 stack, u64 ptid, u64 ctid, u64 tls) {
     memcpy(t->fp, current->fp, sizeof(t->fp));
     strcopy(t->name, sizeof(t->name), current->name);
     memcpy(t->comm,current->comm,sizeof(t->comm));
+    if (flags & CLONE_VFORK) {
+        /* The parent sleeps until the child execs or exits, like vfork(). */
+        t->vfork = true;
+        block(WAIT_CHILD, t->tid, 0);
+    }
     return t->tid;
 }
 #ifndef __aarch64__
@@ -408,6 +419,14 @@ int send_signal(int tid,unsigned sig) {
 }
 static void notify_parent(Task *child) {
     if (child->nt_child || child->tid!=child->pid) return;
+    /* A vfork parent is not waiting for a status: it resumes from clone. */
+    for (int i=0;i<MAX_TASK;i++) {
+        Task *p=tasks+i;
+        if (p->state==WAIT_CHILD && (int)p->wait_key==child->tid && !p->wait_out) {
+            task_wake(p,0);
+            return;
+        }
+    }
     /* Complete waitpid before queuing SIGCHLD so a handler cannot turn a
      * successful wait into EINTR. Shells can also wait via sigsuspend. */
     for (int i=0;i<MAX_TASK;i++) {

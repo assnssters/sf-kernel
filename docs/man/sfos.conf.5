@@ -1,0 +1,168 @@
+.\" Boot configuration format
+.TH SFOS.CONF 5 "20 December 2026" "SFOS 1.1" "File Formats Manual"
+.SH NAME
+sfos.conf \- SF kernel boot options and init command line
+.SH DESCRIPTION
+The SF kernel receives its boot options and the first program to run from
+small files at the root of the boot archive.
+There is no file named
+.BR sfos.conf ;
+this page documents the format of those files.
+.TP
+.B /.sfroot
+Used when the boot archive belongs to an external root filesystem, such as
+an SFOS image.
+.TP
+.B /.sfargs
+Used on AArch64 when the kernel boots without an external root.
+.PP
+Both files are read-only entries in the boot archive.
+An archive counts as an external root when its first entry is named
+.BR .sfroot .
+A file in the writable guest volume cannot change the options, because they
+come from the archive that the boot loader read.
+A
+.B cmdline
+member in the boot descriptor
+.RB ( boot/initramfs.sfbdl )
+overrides
+.B /.sfroot
+on an external root.
+.B docs/sfkg.md
+in the source tree describes that container.
+.PP
+The contents are NUL-terminated strings stored one after another, without a
+final terminator after the last string.
+The first string is an option word and the remaining strings are the init
+command line.
+.SH FORMAT
+In
+.BR /.sfroot :
+.PP
+.nf
+.RI option \e0 argv0 \e0 argv1 \e0 ...
+.fi
+.PP
+In
+.BR /.sfargs :
+.PP
+.nf
+.RI argv0 \e0 argv1 \e0 ...
+.fi
+.PP
+Empty strings are allowed between words.
+The kernel reads at most 4096 bytes of
+.BR /.sfroot ,
+64 arguments of up to 512 bytes each.
+.SH OPTIONS
+The kernel recognises exactly one option, as the first string of
+.BR /.sfroot .
+It compares the whole string, so options cannot be combined and the order
+of words matters.
+.TP
+.B sf.strace=1
+Log every exec attempt and every system call that returns
+.BR ENOSYS ,
+and print a summary of the missing system call numbers when the init process
+exits.
+.TP
+.B sf.quiet=1
+Suppress the
+.B [exec]
+and
+.B [elf]
+messages printed for each started program.
+.TP
+.B sf.exe
+Start a Windows program with host-style standard streams.
+The kernel marks stdout and stderr as separate serial streams, implies
+.BR sf.quiet=1 ,
+and refuses to execute non-PE programs.
+.TP
+.B sf.exe.stdin
+Like
+.BR sf.exe ,
+and also redirect standard input from the
+.B /.sfstdin
+archive entry.
+.TP
+.B Anything else
+Ignored. The remaining words are still used as the command line.
+.SH INIT COMMAND LINE
+If at least one argument follows the option, the kernel executes
+.IR argv0
+with those arguments.
+If there are none, it tries
+.BR /.sfinit ,
+.BR /bin/bash ,
+.BR /bin/sh ,
+.B /bin/busybox
+(adding the
+.B sh
+argument),
+.B /sbin/init
+and
+.BR /init ,
+in that order, and runs the first one that exists.
+.PP
+The kernel sets these variables for the init process:
+.BR PATH ,
+.BR HOME=/root ,
+.BR TERM=linux ,
+.B LC_ALL=C
+and
+.BR USER=root .
+.SH EXAMPLES
+The disk and image targets in the Makefile write
+.B "/.sfroot"
+with the option
+.B sf.quiet=1
+and the command
+.BR "/.sfinit sfos" .
+.PP
+To run a Windows program from the host launcher, the packer writes
+.B sf.exe
+or
+.BR sf.exe.stdin
+followed by
+.BI /Windows/Apps/ program.exe
+and its arguments.
+.PP
+To trace a shell session, repack the boot archive with
+.B sf.strace=1
+as the option, for example through
+.BR "make boot-disk OPTIONS=sf.strace=1" .
+.SH RELATED BOOT FILES
+.TP
+.B /.sfpolicy
+Process policy, embedded when
+.B SF_POLICY
+is set at build time.
+.TP
+.B /.sfdns
+Resolver address and UDP port, embedded from
+.BR SF_DNS .
+.TP
+.B /.sfca
+Public CA bundle, embedded from
+.BR SF_CA_BUNDLE .
+.TP
+.B /.sfstdin
+Bytes copied from the host standard input for
+.BR sf.exe.stdin .
+.TP
+.B /.sfinit
+The session manager used as init on SFOS images.
+.PP
+The kernel exposes the first string of
+.B /.sfroot
+as
+.BR /proc/cmdline .
+.SH SEE ALSO
+.BR sfos (1),
+.BR sfrun (1)
+.PP
+.B docs/network.md
+and
+.B docs/policy.md
+in the source tree describe the related boot files.

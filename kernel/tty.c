@@ -381,7 +381,7 @@ int tty_ioctl(int fd,unsigned request,u64 ptr) {
     u16 size[]={30,80,640,480};
     size_t len=request>0xffff?sizeof(Termios):offsetof(Termios,ispeed);
     switch (request) {
-    case 0x802c542a: case 0x5401: t->video=true; return copyout(ptr,&t->term,len)?0:-E_FAULT;
+    case 0x5401: case 0x802c542a: t->video=true; return copyout(ptr,&t->term,len)?0:-E_FAULT;
     case 0x402c542b: case 0x402c542c: case 0x402c542d:
     case 0x5402: case 0x5403: case 0x5404:
         if (!copyin(&t->term,ptr,len)) return -E_FAULT;
@@ -403,7 +403,7 @@ int tty_ioctl(int fd,unsigned request,u64 ptr) {
         if (session_pty(current->sid)) return -E_PERM;
         current->tty=o->tty; current->detached_console=false;
         t->foreground=current->pgid; t->video=true; return 0;
-    case 0x540f:
+    case 0x540f: case 0x40087468: /* TIOCGPGRP */
         if (p && !master && p->session!=current->sid) return -E_NOTTY;
         return copyout(ptr,&t->foreground,4)?0:-E_FAULT;
     case 0x5410: { /* TIOCSPGRP */

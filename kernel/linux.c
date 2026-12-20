@@ -506,8 +506,8 @@ static i64 dispatch(Syscall *f) {
     case 14: return sigmask(a,b,c,d);
     case 16: {
         /* FIONBIO is generic: Rust and glibc set it on pipes as well as sockets. */
-        if (b==SF_FIONBIO && a<MAX_FD && current->files->slot[a]) {
-            Object *o=current->files->slot[a];
+        if (b==SF_FIONBIO && (unsigned)a<MAX_FD && current->files->slot[(unsigned)a]) {
+            Object *o=current->files->slot[(unsigned)a];
             int enabled;
             if (!copyin(&enabled,c,sizeof(enabled))) return -E_FAULT;
             o->flags=(o->flags&~2048u)|(enabled?2048:0);
@@ -519,7 +519,13 @@ static i64 dispatch(Syscall *f) {
         if (file && file->node->kind==FRAMEBUFFER) return framebuffer_ioctl(b,c);
 #endif
         Object *sock=object(a,SOCK_OBJ);
-        return sock?socket_ioctl(sock,b,c):tty_ioctl(a,b,c);
+        if (!sock && ((unsigned)a>=MAX_FD || !current->files->slot[(unsigned)a])) return -E_BADF;
+        i64 rc = sock?socket_ioctl(sock,b,c):tty_ioctl(a,b,c);
+        if (strace_enabled && rc==-E_NOTTY) {
+            logstr("[ioctl] notty pid="); number(current->pid); logstr(" fd="); number((int)a);
+            logstr(" req="); hex(b); putc('\n');
+        }
+        return rc;
     }
     case 17: return file_read(a,b,c,&d);
     case 18: return file_write(a,b,c,&d);
@@ -915,6 +921,16 @@ void linux_call(Syscall *f) {
     case 43: case 288: poll_consumed(f->rdi); break;
     }
     if (current->state!=IO_WAIT) current->io_deadline=0;
+    /* TEMP: trace the glycin loader's startup. */
+    static const char gl[]="glycin-svg";
+    bool is_gly=strace_enabled;
+    for (unsigned i=0; is_gly && i<sizeof(gl)-1; i++) is_gly=current->comm[i]==gl[i];
+    if (is_gly) {
+        logstr("[gly] pid="); number(current->pid); logstr(" nr="); number(nr);
+        logstr(" rc="); number((int)f->rax); logstr(" a="); number((int)f->rdi);
+        logstr(" b="); number((int)f->rsi); logstr(" c="); number((int)f->rdx);
+        logstr(" d="); number((int)f->r10); putc('\n');
+    }
     if (strace_enabled && (i64)f->rax==-E_NOSYS) {
         if (nr<COUNT(missing)) missing[nr]++;
         logstr("[strace] pid="); number(current->pid); logstr(" nr="); number(nr); logstr(" ENOSYS\n");

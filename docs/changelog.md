@@ -1,0 +1,38 @@
+# Changelog / Nơi đã sửa
+
+Mỗi mục là một thay đổi đã kiểm tra (build sạch + test/boot khi có thể).
+Định dạng: ngày, phạm vi, mô tả, chứng cứ.
+
+## 2026-12-20
+
+### kernel: vfork / CLONE_VFORK
+- `include/kernel.h`, `kernel/task.c`, `kernel/exec.c`
+- Rust `Command::spawn` dùng `posix_spawn` = `clone(CLONE_VM|CLONE_VFORK)`. Thêm ngữ nghĩa vfork: parent ngủ `WAIT_CHILD`, child exec xong thì đánh thức parent với tid, exec lỗi thì đánh thức với lỗi.
+- Chứng cứ: `spawntest`, `forktest`, `pairtest` trong guest đều chạy đúng; `glycin-svg` cuối cùng đã được exec.
+
+### kernel: tty ioctl
+- `kernel/tty.c`
+- `TIOCGPGRP` (0x540f và 0x40087468) trả foreground process group thay vì `-ENOTTY`.
+- Chứng cứ: build sạch.
+
+### kernel: ioctl fd validation
+- `kernel/linux.c`
+- ioctl trên fd không tồn tại trả `-EBADF` thay vì `-ENOTTY` (giống Linux).
+- Sửa out-of-bounds: kiểm tra biên `(unsigned)a<MAX_FD` nhưng index `slot[a]` bằng fd 64-bit; giờ index bằng `(unsigned)a`. Tìm thấy bằng syscall fuzzing (`a=0x2000000000` gây panic).
+- Chứng cứ: fuzzer 5653 lệnh / 333 syscall không còn panic sau khi sửa.
+
+### runtime: advapi32 registry exports
+- `runtime/advapi32.c`
+- Thêm `RegQueryValueW/A` và `RegSetValueW/A` (legacy API đọc/ghi default value). winefile import `RegQueryValueW` nên trước đây PE loader dừng với "Exec format error".
+- Chứng cứ: build sạch.
+
+### docs
+- `README.md`, `README.vi.md`, `docs/desktop.md`, `docs/network.md`, `docs/policy.md`: cập nhật theo `run.sh`/Makefile hiện tại, số DLL x64 (34).
+- `docs/man/`: `sfos.1`, `sfos.conf.5`, `sfrun.1`, `xstart.1` (sửa roff bug làm mất ví dụ, `--backend`, `sf.exe`, `.sfbdl cmdline`, `/.sfbin` PATH).
+- `docs/architecture.md`, `docs/architecture.vi.md`: đối chiếu code, sửa sơ đồ boot, đường dẫn DOS, entry `trap`, `sfscreen`...
+- `docs/phone.md`, `docs/phone.vi.md`: năm thành phần của OS điện thoại, mức hoàn thiện thực tế (chưa có modem/touch/UI cảm ứng).
+- `docs/sfkg.md`: định dạng `.sfkg`/`.sfbdl` (container có index, header 64 byte, member 48 byte, CRC-32).
+
+### tools: sfpkg
+- `tools/sfpkg.py`: pack/list/unpack/verify/selftest cho `.sfkg`/`.sfbdl`; `build()` từ chối tên member trùng; selftest roundtrip byte-for-byte và phát hiện hỏng CRC.
+- Chứng cứ: `python3 tools/sfpkg.py selftest` OK, roundtrip test OK.

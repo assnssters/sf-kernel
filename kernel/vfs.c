@@ -1,4 +1,5 @@
 #include "kernel.h"
+#include "sfpkg.h"
 #define TMP_MAX (32ull*1024*1024)
 static Node *nodes;
 #define NODE_COUNT 2048
@@ -262,7 +263,7 @@ void vfs_init(void) {
     volume_init();
     void *archive;
     size_t length;
-    CHECK(ext2_read_file("boot/initramfs.cpio", &archive, &length, false));
+    CHECK(sfpkg_boot(&archive,&length) || ext2_read_file("boot/initramfs.cpio", &archive, &length, false));
 #endif
     external_root=length>=110 && parse_hex((const u8 *)archive+94)==8 && !memcmp((u8 *)archive+110,".sfroot",8);
     if (external_root) {

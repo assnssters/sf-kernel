@@ -427,7 +427,7 @@ typedef struct task_struct {
     enum Abi abi;
     int tid, pid, ppid, status;
     unsigned suspended;
-    bool nt_child;
+    bool nt_child, vfork;
     u64 fs, gs, clear_tid, wake_at, wait_key, wait_out, thread_stack;
     u64 pending, sigmask;
     int sender[64];

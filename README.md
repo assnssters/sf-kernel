@@ -2,11 +2,11 @@
 
 **English** · [Tiếng Việt](README.vi.md) · [SFOS](https://github.com/assnssters/sfos) · [SF Desktop](https://github.com/assnssters/sf-desktop)
 
-SF is a freestanding kernel that runs Linux ELF programs and a subset of Windows PE programs on x86-64. Start with Bash and BusyBox, boot a writable Ubuntu-based SFOS volume, or build a single raw disk with KDE Plasma. The [ARM64 port](docs/arm64.md) runs Linux programs on QEMU `virt`.
+SF is a freestanding kernel that runs Linux ELF programs and a subset of Windows PE programs on x86-64. Start with Bash and BusyBox, boot a writable Ubuntu-based SFOS volume, or build a single raw disk with an XFCE or KDE Plasma desktop. The [ARM64 port](docs/arm64.md) runs Linux programs on QEMU `virt`.
 
 ## Build and boot
 
-On an x86-64 Debian or Ubuntu host, install the tools for the default build. Use Ubuntu 26.04 for the additional Plasma packages.
+On an x86-64 Debian or Ubuntu host, install the tools for the default build. Use Ubuntu 26.04 for the XFCE and Plasma desktop packages.
 
 ```sh
 sudo apt-get update
@@ -23,7 +23,15 @@ make -j4
 make gui
 ```
 
-At `sf#`, enter `xstart` to open the native desktop. **Alt+Esc** returns to Bash. Enter `exit` on tty1 to shut down. For a serial console, use `make run`. The small `build/sf.img` boots offline and keeps changes in RAM. `./run.sh shell` and `./run.sh gui` start the prebuilt shell disk.
+At `sf#`, enter `xstart` to open the desktop. **Alt+Esc** returns to Bash. Enter `exit` on tty1 to shut down. For a serial console, use `make run`. The small `build/sf.img` boots offline and keeps changes in RAM.
+
+The desktop packages are listed in `user/sf-desktop/xfce/ubuntu-26.04.txt` and `user/sf-desktop/plasma/ubuntu-26.04.txt`:
+
+```sh
+xargs sudo apt-get install -y --no-install-recommends < user/sf-desktop/xfce/ubuntu-26.04.txt
+```
+
+`build.sh` builds the default XFCE image, and `run.sh [gui|console]` launches it. Both accept `SFOS_FS` and `WINDOWS` in the environment.
 
 | Build option | What the image includes |
 | --- | --- |
@@ -32,12 +40,12 @@ At `sf#`, enter `xstart` to open the native desktop. **Alt+Esc** returns to Bash
 | `DESKTOP=native` | Lightweight X11 and Wayland session with Clock, Files, Memory and Terminal. |
 | `DESKTOP=plasma` | KDE Plasma 6.6.7, KWin X11, Qt/KDE controls for Win32 and the native session. Requires SFOS. |
 | `WINDOWS=off` | Omits the Windows DLLs. Skips both MinGW compilers. |
-| `WINDOWS=win64` | 32 x64 DLLs for supported PE32+ programs. Requires x86-64 MinGW. |
+| `WINDOWS=win64` | The 34 x64 DLLs in the runtime manifest for supported PE32+ programs. Requires x86-64 MinGW. |
 | `WINDOWS=wow64` (default) | Adds 32-bit `ntdll`, `kernel32` and `msvcrt` for i386 console programs. Requires both MinGW compilers. |
 
-Combine the options on each `make` invocation, for instance `make -j4 run DESKTOP=none WINDOWS=off`. The packer selects modules from the [runtime manifest](runtime/modules.txt). Plasma images also build the selected Wine applications from source when Windows support is enabled. `make clean` removes kernel build outputs and `sfrun`. Persistent volumes and default raw images live under `state/`.
+Combine the options on each `make` invocation, for instance `make -j4 run DESKTOP=none WINDOWS=off`. The packer selects modules from the [runtime manifest](runtime/modules.txt). Desktop images also build the selected Wine applications from source when Windows support is enabled. `make clean` removes kernel build outputs and `sfrun`. Persistent volumes and default raw images live under `state/`.
 
-## SFOS and KDE Plasma
+## SFOS, XFCE and KDE Plasma
 
 Build [SFOS](https://github.com/assnssters/sfos#build-and-boot) in `../sfos` for the default `SFOS_FS=../sfos/build/sfos.ext4`, or download the 1 GiB filesystem below. Keep the `.ext4.gz` suffix on the compressed file.
 
@@ -50,6 +58,8 @@ make -j4 sfos-gui
 
 `make sfos` opens a serial console. The first boot copies the seed to `state/sfos/rootfs.ext4`. Later boots reuse that volume, including installed packages and files. Set `SFOS_DIR` to choose a separate machine. At `sfos#`, use `apt update`, `apt install -y file` and `dpkg --audit` to manage packages. `/tmp` is in RAM.
 
+For XFCE, `DESKTOP=xfce` is the default. `make xfce-image` builds the boot disk and `make xfce-gui` or `make xfce-console` starts it. The first build copies the seed to `state/xfce/rootfs.ext4`, adds the staged XFCE runtime under `/opt/xfce`, and reuses that volume afterwards. `make sfos-gui` is the same as `make xfce-gui` for this desktop.
+
 For Plasma, install the [additional packages](https://github.com/assnssters/sf-desktop/blob/main/docs/plasma.md) on the host and build the desktop from pinned KDE sources.
 
 ```sh
@@ -60,38 +70,37 @@ make plasma-gui DESKTOP=plasma
 
 Enter `xstart` at `sfos#`. Open **Terminal** from the panel or use **Kickoff** to find applications. Plasma defaults to 1280×800 at 96 DPI with 2304 MiB of guest RAM. Startup can take several minutes under QEMU TCG. For another resolution, use `xstart --resolution 1600x900`. After leaving Plasma, `/.sfgui/xstart` starts the native desktop.
 
-The first Plasma build estimates the extra space from staged KDE files and leaves ext4 working room under `/opt/plasma`. Subsequent launches reuse `state/plasma/rootfs.ext4`. To install an updated desktop alongside the current one, choose a new `PLASMA_DIR` for both commands. See the [desktop guide](docs/desktop.md) for window controls and session details.
+The first desktop build estimates the extra space from the staged files and leaves ext4 working room. Subsequent launches reuse `state/xfce/rootfs.ext4` or `state/plasma/rootfs.ext4`. To install an updated desktop alongside the current one, choose a new `XFCE_DIR` or `PLASMA_DIR` for both commands. See the [desktop guide](docs/desktop.md) for window controls and session details.
 
 ## Raw disk and USB
 
-With the SFOS seed and Plasma packages above, build one writable disk and boot it as USB. After `exit` on tty1, boot the same disk as IDE.
+With the SFOS seed and desktop packages above, build one writable disk and boot it as USB. After `exit` on tty1, boot the same disk as IDE.
 
 ```sh
-make -j4 raw DESKTOP=plasma WINDOWS=wow64
-make raw-usb DESKTOP=plasma SF_GUI=1
-make raw-run DESKTOP=plasma SF_GUI=1
+make -j4 raw DESKTOP=xfce WINDOWS=wow64
+make raw-usb DESKTOP=xfce SF_GUI=1
+make raw-run DESKTOP=xfce SF_GUI=1
 ```
 
 - The default output is `state/raw/sfos-$(DESKTOP).img`. Use `RAW_IMAGE=/path/to/sfos.img` on all three commands to choose a different file. `make raw` refuses to overwrite an existing image. The two launch targets use the existing disk directly. Omit `SF_GUI=1` for serial use.
 - `RAW_ROOT` defaults to `SFOS_FS`. Each build reads a fresh seed. You can use a stopped ext4 volume for a customized image. The [disk builder](tools/disk.py) writes an MBR, the kernel, an ext2 boot archive, a FAT32 partition and a writable third partition for `/`.
-- For a console-only disk, use `make -j4 raw DESKTOP=none WINDOWS=off` and `make raw-usb DESKTOP=none`. The standard Plasma disk with a 1 GiB seed is about 1.81 GiB.
+- For a console-only disk, use `make -j4 raw DESKTOP=none WINDOWS=off` and `make raw-usb DESKTOP=none`. A desktop disk with a 1 GiB seed is about 1.81 GiB.
 - For physical media, use a raw image writer in whole-disk mode. This replaces the destination partition table and contents. Boot requires an x86-64 legacy BIOS with EDD and 512-byte sectors. The [firmware I/O path](arch/x86_64/media.c) uses the drive selected at boot. USB storage and IDE were verified in QEMU. Physical hardware remains unverified, UEFI-only boot is unsupported and graphical output requires a compatible Bochs VBE display.
 
 ## Run Windows programs
 
-Supply your own program and any application-specific DLLs. To run a console program from the host, build the launcher's boot files first.
+Supply your own program and any application-specific DLLs. To run a console program, build the Windows runtime first.
 
 ```sh
-make -j4 build/sfos/boot.img winapi
+make -j4 winapi
 python3 tools/winapi.py --check /path/to/program.exe
 python3 tools/winapi.py --delay --check /path/to/program.exe
-./run.sh exe /path/to/program.exe --version
-WIN_APPS='/path/to/plugin.dll' ./run.sh exe /path/to/program.exe
+./sfrun -r /path/to/rootfs.tar.gz --wine build/wine/bundle -- program.exe --version
 ```
 
-`./run.sh exe` passes arguments through to the guest, keeps stdout and stderr separate and returns the low eight bits of the exit code. Redirected input is read to EOF before boot. The archive, programs and input share a 64 MiB limit. The launcher uses the SFOS volume when available. Without a seed or existing volume, it creates `state/sfos/exe.ext4` for data. For i386 imports, use `python3 tools/winapi.py build/root/Windows/SysWOW64 --check /path/to/program.exe`.
+`sfrun` passes the arguments to the guest, keeps stdout and stderr separate and returns the program's exit status. The Windows runtime is built into the boot archive and loaded from `/Windows/System32`. For i386 imports, use `python3 tools/winapi.py build/root/Windows/SysWOW64 --check /path/to/program.exe`.
 
-For a graphical x64 program, use `make plasma-gui WIN_APPS='/path/to/program.exe /path/to/plugin.dll'` or pass the same `WIN_APPS` to `make raw DESKTOP=plasma`. Start Plasma and run `/Windows/Apps/program.exe` in Terminal. `C:\Apps` maps to `/Windows/Apps`, `C:\Windows\System32` to `/Windows/System32`, `C:\Users\root` to `/root` and `Z:\` to `/`.
+For a graphical x64 program, use `make xfce-gui WIN_APPS='/path/to/program.exe /path/to/plugin.dll'`, `make plasma-gui WIN_APPS=...`, or pass the same `WIN_APPS` to `make raw DESKTOP=plasma`. Start the desktop and run `/Windows/Apps/program.exe` in Terminal. `C:\Apps` maps to `/Windows/Apps`, `C:\Windows\System32` to `/Windows/System32`, `C:\Users\root` to `/root` and `Z:\` to `/`.
 
 SF compiles [selected Wine 11.0 sources](third_party/wine/README.md) into its DLLs for command-line parsing, paths, text conversion, formatting, bitmaps, rectangles and message boxes. SF handles PE loading, NT calls and process management. On Plasma, `BUTTON`, single-line `EDIT`, `STATIC` and supported `MessageBox` layouts use real Qt and KDE widgets. Wine's `inetcpl.cpl` opens its General, Security, Content and Connections pages; a WPAD change survives reopening, while Cancel discards an unapplied change. Wine's `systeminfo.exe` runs against a local, read-only `ROOT\CIMV2` provider and reports the guest OS ABI, CPU model and clock, memory, boot time, DHCP state and adapter IP from SF Kernel. Hotfix and page-file enumerations are empty; unsupported hardware fields are omitted. `tools/winapi.py --delay --check` checks static imports and Wine's delay-loaded symbols; import matching checks availability, not behavior. An application can still depend on unsupported behavior.
 
@@ -125,6 +134,21 @@ make app APP=/path/to/static-elf
 ## Networking and process policy
 
 SFOS uses [DHCP and IPv4](docs/network.md) with `SF_NIC=virtio`, `e1000` or `rtl8139`. `SF_DNS` selects a resolver. `SF_CA_BUNDLE` supplies a PEM bundle for guests missing public roots. `SF_POLICY=policy.json` embeds [audit or enforcement rules](docs/policy.md) for Linux and Windows processes. The permissions cover storage, networking, executable memory, mounts, registry writes, service control and screen capture.
+
+## Configuration and documentation
+
+The kernel boot options and init command line live in `/.sfroot` and `/.sfargs`. They cover `sf.strace=1`, `sf.quiet=1`, `sf.exe` and `sf.exe.stdin`. See [sfos.conf(5)](docs/man/sfos.conf.5).
+
+Man pages live in [docs/man](docs/man):
+
+```sh
+man -l docs/man/sfos.1
+man -l docs/man/xstart.1
+man -l docs/man/sfrun.1
+man -l docs/man/sfos.conf.5
+```
+
+The guides under `docs/` cover the [architecture](docs/architecture.md), [desktop](docs/desktop.md), [networking](docs/network.md), [process policy](docs/policy.md), [Windows runtime](docs/windows.md) and [ARM64 port](docs/arm64.md).
 
 ## Implementation and limits
 

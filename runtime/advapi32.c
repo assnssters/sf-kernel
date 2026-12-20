@@ -257,3 +257,52 @@ EXPORT LONG WINAPI RegQueryValueExA(HKEY key,LPCSTR name,LPDWORD reserved,LPDWOR
     WCHAR w[192];
     return !reserved && wide(name,w)?query(key,w,type,data,size,TRUE):ERROR_INVALID_PARAMETER;
 }
+/* Legacy RegQueryValue*: read the default (unnamed) value of `name`, or of
+   `key` itself when `name` is NULL or empty. On success *size is the number of
+   bytes stored; when the buffer is too small the needed size is written and
+   ERROR_MORE_DATA is returned. */
+EXPORT LONG WINAPI RegQueryValueW(HKEY key,LPCWSTR name,LPWSTR data,LPLONG size) {
+    if (!size || *size<0) return ERROR_INVALID_PARAMETER;
+    HKEY sub=key;
+    DWORD n=(DWORD)*size,kind=0;
+    LONG rc=0;
+    if (name && *name) {
+        if ((rc=RegOpenKeyExW(key,name,0,KEY_QUERY_VALUE,&sub))) return rc;
+    }
+    rc=RegQueryValueExW(sub,NULL,NULL,&kind,(LPBYTE)data,&n);
+    if (sub!=key) RegCloseKey(sub);
+    if (rc && rc!=ERROR_MORE_DATA) return rc;
+    *size=(LONG)n;
+    return rc;
+}
+EXPORT LONG WINAPI RegQueryValueA(HKEY key,LPCSTR name,LPSTR data,LPLONG size) {
+    WCHAR w[192],buf[256];
+    if (!size || *size<0) return ERROR_INVALID_PARAMETER;
+    DWORD cap=(DWORD)*size;
+    LONG rc=0;
+    if (name && *name && !wide(name,w)) return ERROR_INVALID_PARAMETER;
+    if (!name || !*name) w[0]=0;
+    LONG need=(LONG)sizeof(buf);
+    rc=RegQueryValueW(key,w[0]?w:NULL,buf,&need);
+    if (rc && rc!=ERROR_MORE_DATA) return rc;
+    int len=need?WideCharToMultiByte(CP_UTF8,0,buf,need/2,NULL,0,NULL,NULL):0;
+    if (data && cap<(DWORD)len) { *size=len; return ERROR_MORE_DATA; }
+    if (data && len) WideCharToMultiByte(CP_UTF8,0,buf,need/2,data,cap,NULL,NULL);
+    *size=len;
+    return rc==ERROR_MORE_DATA?ERROR_MORE_DATA:ERROR_SUCCESS;
+}
+EXPORT LONG WINAPI RegSetValueW(HKEY key,LPCWSTR name,DWORD type,LPCWSTR data,DWORD len) {
+    HKEY sub=key;
+    LONG rc=0;
+    if (name && *name) {
+        if ((rc=RegCreateKeyExW(key,name,0,NULL,0,KEY_SET_VALUE,NULL,&sub,NULL))) return rc;
+    }
+    rc=RegSetValueExW(sub,NULL,0,type,(const BYTE *)data,len);
+    if (sub!=key) RegCloseKey(sub);
+    return rc;
+}
+EXPORT LONG WINAPI RegSetValueA(HKEY key,LPCSTR name,DWORD type,LPCSTR data,DWORD len) {
+    WCHAR w[192];
+    if (name && *name && !wide(name,w)) return ERROR_INVALID_PARAMETER;
+    return RegSetValueExA(key,name&&*name?name:NULL,0,type,(const BYTE *)data,len);
+}

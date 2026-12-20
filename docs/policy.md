@@ -14,8 +14,8 @@ Set `SF_POLICY` to the path of a JSON file on the host when building an external
 ```
 
 ```sh
-SF_POLICY=policy.json ./run.sh sfos
-SF_POLICY=policy.json ./run.sh exe ./example.exe
+SF_POLICY=policy.json make sfos
+SF_POLICY=policy.json make raw DESKTOP=xfce
 ```
 
 Use `audit` for serial log entries without blocking operations. Use `enforce` for denials with the process ID and image path. Labels match the resolved, case-sensitive guest VFS path at exec. The wildcard applies to all processes. Children inherit the accumulated denials across fork, threads, script interpreters, `CreateProcess` and further execs. Failed execs restore the previous set.

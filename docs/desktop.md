@@ -41,7 +41,7 @@ For a [single raw disk](../README.md#raw-disk-and-usb), use `make raw DESKTOP=pl
 
 ## Native desktop
 
-Run `make -j8 shell-gui` or `make -j8 sfos-gui` on an x86-64 Linux host with a graphical session. In the QEMU window, type `xstart` at the Bash prompt. `./run.sh gui` and `SF_GUI=1 ./run.sh sfos` open prebuilt images. To develop against another copy, set `DESKTOP_SRC=/path/to/sf-desktop/native`.
+Run `make -j8 shell-gui` or `make -j8 sfos-gui` on an x86-64 Linux host with a graphical session. In the QEMU window, type `xstart` at the Bash prompt. `./run.sh gui` opens the default XFCE image and `./run.sh console` runs it without a window. To develop against another copy, set `DESKTOP_SRC=/path/to/sf-desktop/native`.
 
 The default session starts three independent processes. Clock uses libxcb to send images to X11. Click it to change the hour format. Memory reads `/proc/meminfo` and sends a graph through Wayland. Files uses X11 to browse directories and show file sizes and permissions.
 

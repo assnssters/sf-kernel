@@ -1,0 +1,140 @@
+.\" SFOS overview
+.TH SFOS 1 "20 December 2026" "SFOS 1.1" "General Commands Manual"
+.SH NAME
+sfos \- SF operating system shell and session
+.SH SYNOPSIS
+.B sfos
+.SH DESCRIPTION
+SFOS is the userland for the SF kernel.
+The kernel boots the BIOS loader, unpacks the boot archive and runs
+.B /init
+as the first process.
+.B /init
+opens four virtual consoles,
+.BR tty1 " through " tty4 ,
+and starts an interactive Bash on each one.
+.PP
+The prompt is
+.B sfos#
+when the kernel booted a writable SFOS filesystem and
+.B sf#
+on the small self-contained shell image.
+Switch consoles with
+.B Ctrl+Alt+F1
+through
+.BR Ctrl+Alt+F4 .
+Ending the shell on
+.B tty1
+flushes the filesystem and powers off the machine, so use
+.B exit
+there to shut down.
+The other consoles start a new shell after it exits successfully.
+.PP
+The SFOS root filesystem is an amd64 Ubuntu Base 24.04 image.
+Use
+.B apt
+to install packages and
+.B dpkg --audit
+to check its state.
+See the SFOS README for build and packaging details.
+.SS Desktops
+Run
+.B xstart
+to open a graphical session: XFCE4 on the default x86-64 image,
+KDE Plasma on a Plasma image, or the native SF session from
+.BR /.sfgui/xstart .
+.B Alt+Esc
+returns to Bash.
+See
+.BR xstart (1)
+for the session-specific options.
+.SS Windows programs
+With Windows support enabled, PE programs run from Bash or from a
+desktop terminal.
+.B /Windows/Apps
+and
+.B /Windows/System32
+are on the default
+.BR PATH .
+The drive letters map
+.B C:\eApps
+to
+.BR /Windows/Apps ,
+.B C:\eWindows\eSystem32
+to
+.BR /Windows/System32 ,
+.B C:\eUsers\eroot
+to
+.B /root
+and
+.B Z:\e
+to
+.BR / .
+.SH ENVIRONMENT
+The init process sets these variables for the shells and their children:
+.TP
+.B HOME
+.B /root
+when that directory exists, otherwise
+.BR /tmp .
+.TP
+.B USER
+Always
+.BR root .
+The kernel runs a single-user system.
+.TP
+.B TERM
+.B linux
+on the virtual consoles.
+.TP
+.B PATH
+The distribution paths, plus
+.BR /Windows/Apps ,
+.B /Windows/System32
+and
+.B /.sfgui
+when they are present, and
+.B /.sfbin
+on SFOS.
+.TP
+.B DISPLAY , WAYLAND_DISPLAY , XDG_RUNTIME_DIR
+.BR :0 ,
+.B wayland-0
+and
+.B /tmp
+on the consoles that can start the native desktop.
+.SH FILES
+.TP
+.B /.sfroot
+Boot options and init command line for an external root.
+See
+.BR sfos.conf (5).
+.TP
+.B /.sfinit
+Session manager and init program installed on SFOS images.
+.TP
+.B /.sfgui
+Native desktop programs and their private loader.
+.TP
+.B /.sfbin
+BusyBox applets used when a distribution command is missing. The directory is
+last in
+.BR PATH ,
+so installed commands take priority.
+.TP
+.B /Windows
+Windows runtime directories and the
+.B C:
+backing store.
+.TP
+.B /tmp
+A tmpfs mounted at boot. Its contents do not survive a reboot.
+.SH SEE ALSO
+.BR xstart (1),
+.BR sfos.conf (5),
+.BR sfrun (1)
+.PP
+The project documentation under
+.B docs/
+in the source tree covers networking, process policy, the desktop and the
+Windows runtime.
