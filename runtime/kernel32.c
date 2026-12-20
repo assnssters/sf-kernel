@@ -199,3 +199,26 @@ EXPORT int TlsSetValue(Dword index,Handle ptr) {
 EXPORT uint16_t *GetCommandLineW(void) {
     return *(uint16_t **)(parameters()+0x78);
 }
+EXPORT int MulDiv(int number,int numerator,int denominator) {
+    if (denominator==0) { SetLastError(87); return 0; }
+    return (int)((int64_t)number * numerator / denominator);
+}
+EXPORT Dword GetPriorityClass(Handle h) {
+    (void)h;
+    return 0x00000020; /* NORMAL_PRIORITY_CLASS */
+}
+typedef struct { Dword size,major,minor,build,platform; uint16_t csd[128]; } SfVersionInfo;
+EXPORT int GetVersionExW(SfVersionInfo *lpVersionInformation) {
+    if (!lpVersionInformation || lpVersionInformation->size < sizeof(*lpVersionInformation)) {
+        SetLastError(87); return 0;
+    }
+    lpVersionInformation->major = 10;
+    lpVersionInformation->minor = 0;
+    lpVersionInformation->build = 19041;
+    lpVersionInformation->platform = 2; /* VER_PLATFORM_WIN32_NT */
+    return 1;
+}
+EXPORT int WriteProcessMemory(Handle hProcess,const void *lpBaseAddress,void *lpBuffer,Size nSize,Size *lpNumberOfBytesWritten) {
+    (void)hProcess; (void)lpBaseAddress; (void)lpBuffer; (void)nSize; (void)lpNumberOfBytesWritten;
+    SetLastError(50); return 0;
+}

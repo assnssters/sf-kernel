@@ -6,6 +6,31 @@
 #include <string.h>
 
 #define EXPORT __declspec(dllexport)
+static LPWSTR format_size(ULONGLONG value,LPWSTR out,UINT cap,BOOL kilobytes) {
+    static const WCHAR *units[]={L"B",L"KB",L"MB",L"GB",L"TB",L"PB"};
+    if (!out || !cap) return NULL;
+    if (kilobytes) value*=1024;
+    unsigned unit=0;
+    while (value>=1024 && unit<5) { value/=1024; unit++; }
+    WCHAR digits[24];
+    unsigned n=0;
+    do { digits[n++]=(WCHAR)('0'+value%10); value/=10; } while (value && n<23);
+    unsigned suffix=0;
+    while (units[unit][suffix]) suffix++;
+    if (n+suffix+2>cap) { SetLastError(ERROR_INSUFFICIENT_BUFFER); return NULL; }
+    unsigned at=0;
+    while (n) out[at++]=digits[--n];
+    out[at++]=' ';
+    for (unsigned i=0;i<suffix;i++) out[at++]=units[unit][i];
+    out[at]=0;
+    return out;
+}
+EXPORT LPWSTR WINAPI StrFormatByteSizeW(LONGLONG bytes,LPWSTR out,UINT cap) {
+    return format_size(bytes<0?0:(ULONGLONG)bytes,out,cap,FALSE);
+}
+EXPORT LPWSTR WINAPI StrFormatKBSizeW(LONGLONG kilobytes,LPWSTR out,UINT cap) {
+    return format_size(kilobytes<0?0:(ULONGLONG)kilobytes,out,cap,TRUE);
+}
 EXPORT LPWSTR WINAPI StrChrW(LPCWSTR s,WCHAR c) {
     if (s) while (*s && *s!=c) s++;
     return s && *s==c?(LPWSTR)s:NULL;

@@ -97,6 +97,12 @@ EXPORT BOOL WINAPI OpenProcessToken(HANDLE process,DWORD access,PHANDLE token) {
 EXPORT BOOL WINAPI GetTokenInformation(HANDLE h,TOKEN_INFORMATION_CLASS cls,LPVOID data,DWORD n,PDWORD need) {
     return token_result(NtQueryInformationToken(h,cls,data,n,need));
 }
+EXPORT BOOL WINAPI ImpersonateLoggedOnUser(HANDLE token) {
+    TOKEN_TYPE type;
+    DWORD needed;
+    return GetTokenInformation(token,TokenType,&type,sizeof(type),&needed);
+}
+EXPORT BOOL WINAPI RevertToSelf(void) { return TRUE; }
 EXPORT BOOL WINAPI LookupAccountSidW(LPCWSTR system,PSID sid,LPWSTR user,LPDWORD nu,LPWSTR domain,LPDWORD nd,PSID_NAME_USE use) {
     if (system || !nu || !nd || !use || !IsValidSid(sid) || ((SID *)sid)->SubAuthorityCount!=1 || ((SID *)sid)->SubAuthority[0]!=1000) {
         SetLastError(ERROR_NONE_MAPPED); return FALSE;

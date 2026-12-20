@@ -213,7 +213,7 @@ typedef struct Packet {
 } Packet;
 typedef struct Socket {
     int type,error;
-    bool connected,pending,eof,listen,shutdown,recverr,local_dgram;
+    bool connected,pending,eof,listen,shutdown,recverr,local_dgram,passcred;
     struct tcp_pcb *tcp;
     struct udp_pcb *udp;
     struct raw_pcb *raw;
@@ -222,6 +222,7 @@ typedef struct Socket {
     size_t buffered;
     Addr dst;
     int pid,peer_pid;
+    u32 uid,gid,peer_uid,peer_gid;
     unsigned backlog,queued;
     u32 portid;
     struct Socket *bound;
@@ -342,8 +343,10 @@ static int store(Socket *s,int flags) {
 }
 static int create_socket(int type,int flags,unsigned protocol) {
     Socket *s=kmalloc(sizeof(*s)); if (!s) return -E_NOMEM;
+    memset(s,0,sizeof(*s));
     s->type=type;
     s->pid=current->pid;
+    s->uid=current->cred.uid[0]; s->gid=current->cred.gid[0];
     if (type==LOCAL && (flags&15)==DGRAM) {
         s->local_dgram=true; s->next=datagrams; datagrams=s;
     }
@@ -454,6 +457,18 @@ static int local_connect(Socket *s,bool bind,u64 ptr,u64 size) {
     if (bind) {
         if (s->local.len) return -E_INVAL;
         if (listener) return -98;
+        if (name.len && name.bytes[0]) {
+            char src[110],path[PATH_MAX];
+            size_t len=MIN(name.len,sizeof(src)-1);
+            memcpy(src,name.bytes,len); src[len]=0;
+            int error=resolve_path(current->cwd,src,path,true);
+            if (error) return error;
+            if (lookup(path,false)) return -98;
+            error=vfs_change(CREATE_FILE,path,NULL,0777&~current->umask);
+            if (error) return error;
+            Node *node=lookup(path,false);
+            if (node) node->mode=0140000|(0777&~current->umask);
+        }
         s->local=name;
         s->bound=local_bindings; local_bindings=s; return 0;
     }
@@ -469,16 +484,30 @@ static int local_connect(Socket *s,bool bind,u64 ptr,u64 size) {
     while (*tail) { tail=&(*tail)->next; n++; }
     if (n>=listener->backlog) return -E_AGAIN;
     Socket *other=kmalloc(sizeof(*other)); if (!other) return -E_NOMEM;
+    memset(other,0,sizeof(*other));
     other->type=LOCAL; other->peer=s; s->peer=other;
     other->pid=s->peer_pid=listener->pid; other->peer_pid=current->pid;
+    other->uid=listener->uid; other->gid=listener->gid;
+    other->peer_uid=current->cred.uid[0]; other->peer_gid=current->cred.gid[0];
+    s->peer_uid=listener->uid; s->peer_gid=listener->gid;
     *tail=other; return 0;
 }
 typedef struct { u64 length; int level,type,fd[8]; } Control;
 static int send_rights(SfSocketMessage *msg,Rights **out) {
     Control cm;
-    if (msg->clen<20 || msg->clen>sizeof(cm)) return -E_INVAL;
-    if (!copyin(&cm,msg->control,msg->clen)) return -E_FAULT;
-    if (cm.level!=1 || cm.type!=1 || cm.length<20 || cm.length>msg->clen || cm.length%4) return -E_INVAL;
+    *out=NULL;
+    if (msg->clen<16 || msg->clen>sizeof(cm)) return -E_INVAL;
+    if (!copyin(&cm,msg->control,MIN(msg->clen,sizeof(cm)))) return -E_FAULT;
+    if (cm.level!=1 || cm.length>msg->clen || cm.length<16) return -E_INVAL;
+    if (cm.type==2) { /* SCM_CREDENTIALS */
+        struct { int pid; u32 uid,gid; } cred;
+        if (cm.length!=16+sizeof(cred) || msg->clen<cm.length ||
+            !copyin(&cred,msg->control+16,sizeof(cred))) return -E_INVAL;
+        if (cred.pid!=current->pid || cred.uid!=current->cred.uid[0] || cred.gid!=current->cred.gid[0])
+            return -E_PERM;
+        return 0;
+    }
+    if (cm.type!=1 || cm.length<20 || cm.length%4) return -E_INVAL;
     Rights *r=kmalloc(sizeof(*r)); if (!r) return -E_NOMEM;
     for (unsigned i=0;i<(cm.length-16)/4;i++) {
         /* Do not allow cycles of queued socket references. */
@@ -674,6 +703,8 @@ i64 socket_call(Syscall *f) {
         pair[1]=create_socket(LOCAL,b,0); if (pair[1]<0) { close_fd(pair[0]); return pair[1]; }
         Socket *left=object(pair[0],SOCK_OBJ)->private,*right=object(pair[1],SOCK_OBJ)->private;
         left->peer=right; right->peer=left; left->peer_pid=right->peer_pid=current->pid;
+        left->peer_uid=right->uid; left->peer_gid=right->gid;
+        right->peer_uid=left->uid; right->peer_gid=left->gid;
         copyout(d,pair,8); return 0;
     }
     Object *o=object(a,SOCK_OBJ); if (!o) return -E_BADF;
@@ -707,7 +738,7 @@ i64 socket_call(Syscall *f) {
         if (nr==52 && !s->peer) return -107;
         if (nr==51 || nr==52) return local_address(nr==51?&s->local:&s->peer->local,b,c);
         if (nr==55 && b==1 && c==17) {
-            int cred[]={s->peer_pid,0,0}; u32 len;
+            int cred[]={s->peer_pid,s->peer_uid,s->peer_gid}; u32 len;
             if (!copyin(&len,e,4)) return -E_FAULT;
             len=MIN(len,sizeof(cred));
             return copyout(d,cred,len) && copyout(e,&len,4)?0:-E_FAULT;

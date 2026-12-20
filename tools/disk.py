@@ -13,9 +13,10 @@ for name in ('boot', 'kernel', 'archive', 'image'):
     parser.add_argument(name, type=Path)
 parser.add_argument('--root', type=Path, help='ext filesystem, compressed ext4, directory or tar')
 parser.add_argument('--plasma', type=Path, nargs=2, metavar=('DIST', 'STAGE'))
+parser.add_argument('--xfce', type=Path, nargs=2, metavar=('DIST', 'STAGE'))
 args = parser.parse_args()
-if args.plasma and not args.root:
-    parser.error('--plasma requires --root')
+if (args.plasma or args.xfce) and not args.root:
+    parser.error('--plasma/--xfce requires --root')
 boot, kernel, archive, image = args.boot, args.kernel, args.archive, args.image
 if image.exists() and (not image.is_file() or any(image.samefile(p) for p in
                        (boot, kernel, archive, args.root) if p and p.exists())):
@@ -47,6 +48,10 @@ with TemporaryDirectory(dir=image.parent) as stage:
             volume = Path(stage) / 'plasma.ext4'
             subprocess.run([sys.executable, Path(__file__).with_name('plasma_image.py'),
                             args.root, volume, *args.plasma], check=True)
+        elif args.xfce:
+            volume = Path(stage) / 'xfce.ext4'
+            subprocess.run([sys.executable, Path(__file__).with_name('xfce_image.py'),
+                            args.root, volume, *args.xfce], check=True)
         elif not rootfs.raw(volume):
             volume = Path(stage) / 'root.ext4'
             rootfs.create(args.root, volume)

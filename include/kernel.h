@@ -254,7 +254,7 @@ bool display_widgets(unsigned tty);
 typedef struct { unsigned ends, head, used; u8 data[8192]; } Pipe;
 enum ObjectKind { FILE_OBJ, THREAD_OBJ, KEY_OBJ, MUTEX_OBJ, WINDOW_OBJ, PIPE_OBJ, SOCK_OBJ, EPOLL_OBJ,
                   EVENT_OBJ, SEMAPHORE_OBJ, SECTION_OBJ, PORT_OBJ, PROCESS_OBJ, AFD_OBJ, MEMFD_OBJ, COUNTER_OBJ,
-                  SCM_OBJ, SERVICE_OBJ, SNAPSHOT_OBJ, TOKEN_OBJ, TIMER_OBJ };
+                  SCM_OBJ, SERVICE_OBJ, SNAPSHOT_OBJ, TOKEN_OBJ, TIMER_OBJ, NOTIFY_OBJ };
 typedef struct { size_t size; u64 *pages; } Memfd;
 typedef struct Object {
     enum ObjectKind type;
@@ -310,6 +310,11 @@ int share_object(Object *);
 void object_put(Object *);
 int memfd_create(u64,unsigned);
 int memfd_resize(Object *,size_t);
+int inotify_call(unsigned,u64,u64,u64);
+i64 inotify_read(Object *,u64,size_t);
+unsigned inotify_events(Object *);
+void inotify_release(Object *);
+void inotify_event(const char *,u32,bool);
 i64 memfd_io(Object *,u64,size_t,u64 *,bool);
 #define SECTION_LIMIT (128ull*1024*1024)
 typedef struct SharedSection {

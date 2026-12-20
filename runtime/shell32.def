@@ -10,3 +10,4 @@ EXPORTS
     FindExecutableW
     SHFileOperationW
     SHGetFileInfoW
+    Shell_NotifyIconW

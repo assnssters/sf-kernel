@@ -3,6 +3,7 @@
 #include <commctrl.h>
 #include "display.h"
 #include "controls.h"
+#include "winicons.h"
 #include "nt_files.h"
 
 #define EXPORT __declspec(dllexport)
@@ -36,6 +37,17 @@ EXPORT BOOL WINAPI EnumWindows(WNDENUMPROC callback,LPARAM param) {
         HWND hwnd=(HWND)(id.handle?id.handle:REMOTE_HWND+id.serial);
         if (!callback(hwnd,param)) return FALSE;
     }
+    return TRUE;
+}
+EXPORT BOOL WINAPI EnumThreadWindows(DWORD thread,WNDENUMPROC callback,LPARAM param) {
+    if (thread==GetCurrentThreadId()) return EnumWindows(callback,param);
+    if (!callback) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    SetLastError(ERROR_NOT_SUPPORTED);
+    return FALSE;
+}
+EXPORT BOOL WINAPI EnumChildWindows(HWND parent,WNDENUMPROC callback,LPARAM param) {
+    if (!callback) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    (void)parent; (void)param;
     return TRUE;
 }
 EXPORT DWORD WINAPI GetWindowThreadProcessId(HWND h,DWORD *pid) {
@@ -121,9 +133,118 @@ typedef struct {
     DWORD style; LONG_PTR user,extra[8]; int bytes;
 } Window;
 static Window windows[8];
+static HWND foreground;
 static Window *find_window(HWND handle) {
     if (handle) for (int i=0; i<8; ++i) if (windows[i].handle == handle) return &windows[i];
     return NULL;
+}
+EXPORT BOOL WINAPI SetForegroundWindow(HWND handle) {
+    if (!find_window(handle) && !is_control(handle)) return FALSE;
+    foreground=handle;
+    return TRUE;
+}
+EXPORT HWND WINAPI GetForegroundWindow(void) { return foreground; }
+EXPORT BOOL WINAPI BringWindowToTop(HWND handle) { return SetForegroundWindow(handle); }
+EXPORT BOOL WINAPI AdjustWindowRect(LPRECT rect,DWORD style,BOOL menu) {
+    (void)menu;
+    if (!rect) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    if (style&WS_CAPTION) rect->top-=SF_TITLE_HEIGHT;
+    if (style&WS_THICKFRAME) {
+        rect->left-=4; rect->right+=4; rect->top-=4; rect->bottom+=4;
+    }
+    return TRUE;
+}
+EXPORT LRESULT WINAPI CallWindowProcW(WNDPROC proc,HWND handle,UINT message,WPARAM w,LPARAM l) {
+    return proc?proc(handle,message,w,l):DefWindowProcW(handle,message,w,l);
+}
+EXPORT LONG WINAPI ChangeDisplaySettingsExW(LPCWSTR device,LPDEVMODEW mode,HWND owner,DWORD flags,LPVOID param) {
+    (void)device; (void)owner; (void)param;
+    if (mode && mode->dmSize<offsetof(DEVMODEW,dmFields)+sizeof(mode->dmFields)) return DISP_CHANGE_BADMODE;
+    if (flags&~(CDS_UPDATEREGISTRY|CDS_TEST|CDS_FULLSCREEN|CDS_GLOBAL|CDS_SET_PRIMARY|CDS_RESET|CDS_NORESET))
+        return DISP_CHANGE_BADPARAM;
+    return DISP_CHANGE_SUCCESSFUL;
+}
+EXPORT BOOL WINAPI ClientToScreen(HWND handle,LPPOINT point) {
+    if (!point || (!find_window(handle) && !is_control(handle) && !is_page(handle))) {
+        SetLastError(ERROR_INVALID_WINDOW_HANDLE);
+        return FALSE;
+    }
+    if (find_window(handle)) point->y+=SF_TITLE_HEIGHT;
+    return TRUE;
+}
+EXPORT WORD WINAPI CascadeWindows(HWND parent,UINT flags,LPCRECT rect,UINT count,const HWND *windows_to_cascade) {
+    (void)parent; (void)flags; (void)rect; (void)count; (void)windows_to_cascade;
+    return 0;
+}
+EXPORT HWND WINAPI GetAncestor(HWND handle,UINT flags) {
+    (void)flags;
+    if (find_window(handle)) return handle;
+    return is_control(handle)?GetParent(handle):NULL;
+}
+EXPORT HDESK WINAPI CreateDesktopW(LPCWSTR name,LPCWSTR device,LPDEVMODEW mode,DWORD flags,
+                                   ACCESS_MASK access,LPSECURITY_ATTRIBUTES attributes) {
+    (void)device; (void)mode; (void)flags; (void)access; (void)attributes;
+    if (!name || !*name) { SetLastError(ERROR_INVALID_PARAMETER); return NULL; }
+    return (HDESK)(ULONG_PTR)2; /* SF exposes its single compositor desktop. */
+}
+EXPORT HDESK WINAPI GetThreadDesktop(DWORD thread) {
+    return thread==GetCurrentThreadId()?(HDESK)(ULONG_PTR)2:NULL;
+}
+EXPORT BOOL WINAPI SetThreadDesktop(HDESK desktop) {
+    if (desktop==(HDESK)(ULONG_PTR)2) return TRUE;
+    SetLastError(ERROR_INVALID_HANDLE);
+    return FALSE;
+}
+EXPORT HWINSTA WINAPI GetProcessWindowStation(void) { return (HWINSTA)(ULONG_PTR)1; }
+EXPORT BOOL WINAPI GetUserObjectInformationW(HANDLE object,int index,LPVOID info,DWORD length,LPDWORD needed) {
+    static const WCHAR desktop_name[]=L"SF Desktop";
+    static const WCHAR station_name[]=L"SF Window Station";
+    const WCHAR *name=object==(HANDLE)(ULONG_PTR)2?desktop_name:
+        object==(HANDLE)(ULONG_PTR)1?station_name:NULL;
+    if (!name || index!=UOI_NAME || !needed) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    DWORD bytes=(lstrlenW(name)+1)*sizeof(WCHAR);
+    *needed=bytes;
+    if (!info || length<bytes) { SetLastError(ERROR_INSUFFICIENT_BUFFER); return FALSE; }
+    memcpy(info,name,bytes);
+    return TRUE;
+}
+EXPORT int WINAPI FillRect(HDC dc,const RECT *rect,HBRUSH brush) {
+    if (!dc || !rect || !brush || rect->right<rect->left || rect->bottom<rect->top) {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return 0;
+    }
+    return 1;
+}
+EXPORT BOOL WINAPI DrawCaptionTempW(HWND window,HDC dc,LPRECT rect,HICON icon,HICON small,
+                                    LPCWSTR text,UINT flags) {
+    (void)window; (void)icon; (void)small; (void)flags;
+    if (!rect) return FALSE;
+    if (text) DrawTextW(dc,text,-1,rect,DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS);
+    return TRUE;
+}
+EXPORT HBITMAP WINAPI LoadBitmapW(HINSTANCE module,LPCWSTR name) {
+    (void)module; (void)name;
+    SetLastError(ERROR_NOT_SUPPORTED);
+    return NULL;
+}
+EXPORT BOOL WINAPI DrawFrameControl(HDC dc,LPRECT rect,UINT type,UINT state) {
+    if (!dc || !rect || rect->right<rect->left || rect->bottom<rect->top ||
+        (type!=DFC_BUTTON && type!=DFC_CAPTION && type!=DFC_MENU && type!=DFC_SCROLL && type!=DFC_POPUPMENU)) {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    (void)state;
+    return TRUE;
+}
+EXPORT BOOL WINAPI DrawIconEx(HDC dc,int x,int y,HICON icon,int width,int height,UINT step,
+                              HBRUSH brush,UINT flags) {
+    (void)x; (void)y; (void)step; (void)brush; (void)flags;
+    if (!dc || !icon || (width<0) || (height<0) ||
+        (!IS_INTRESOURCE(icon) && GlobalSize(icon)<sizeof(Icon))) {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    return TRUE;
 }
 static WNDPROC lookup_class(const char *name) {
     if (!name) return NULL;
@@ -229,6 +350,29 @@ EXPORT BOOL WINAPI DestroyWindow(HWND handle) {
 }
 static MSG posted[32];
 static unsigned count;
+typedef struct { HWND window; UINT_PTR id; UINT interval,next; TIMERPROC callback; BOOL used; } SfTimer;
+static SfTimer timers[16];
+static UINT_PTR next_timer=1;
+EXPORT UINT_PTR WINAPI SetTimer(HWND window,UINT_PTR id,UINT interval,TIMERPROC callback) {
+    if (!window || !IsWindow(window)) { SetLastError(ERROR_INVALID_WINDOW_HANDLE); return 0; }
+    SfTimer *slot=NULL;
+    for (unsigned i=0;i<sizeof(timers)/sizeof(timers[0]);i++) {
+        if (timers[i].used && timers[i].window==window && timers[i].id==id && id) { slot=timers+i; break; }
+        if (!timers[i].used && !slot) slot=timers+i;
+    }
+    if (!slot) { SetLastError(ERROR_NOT_ENOUGH_MEMORY); return 0; }
+    if (!id) id=next_timer++;
+    *slot=(SfTimer){window,id,max(interval,10u),GetTickCount()+max(interval,10u),callback,TRUE};
+    return id;
+}
+EXPORT BOOL WINAPI KillTimer(HWND window,UINT_PTR id) {
+    for (unsigned i=0;i<sizeof(timers)/sizeof(timers[0]);i++)
+        if (timers[i].used && timers[i].window==window && timers[i].id==id) {
+            timers[i].used=FALSE;
+            return TRUE;
+        }
+    return FALSE;
+}
 EXPORT BOOL WINAPI PostMessageA(HWND h,UINT msg,WPARAM w,LPARAM l) {
     if ((UINT_PTR)h>>32==2 && msg==WM_CLOSE && !w && !l)
         return SfWindowMessage((HWND)(UINT_PTR)(DWORD)(UINT_PTR)h,NULL,SF_WINDOW_CLOSE);
@@ -256,6 +400,14 @@ EXPORT BOOL WINAPI PeekMessageA(MSG *out,HWND h,UINT low,UINT high,UINT flags) {
     /* A WM_CHAR posted by TranslateMessage must precede the next input
      * event, even when several keystrokes are already waiting in SF. */
     if (peek_posted(out,h,low,high,flags)) return TRUE;
+    DWORD now=GetTickCount();
+    for (unsigned i=0;i<sizeof(timers)/sizeof(timers[0]);i++) {
+        SfTimer *timer=timers+i;
+        if (!timer->used || (int)(now-timer->next)<0 || (h && h!=timer->window)) continue;
+        timer->next=now+timer->interval;
+        PostMessageA(timer->window,WM_TIMER,timer->id,(LPARAM)timer->callback);
+        if (peek_posted(out,h,low,high,flags)) return TRUE;
+    }
     enum { slots=sizeof(windows)/sizeof(windows[0]) };
     static unsigned next;
     for (int i=0;i<slots && count<32;i++) {
@@ -290,8 +442,20 @@ EXPORT LRESULT WINAPI SendMessageA(HWND h,UINT msg,WPARAM w,LPARAM l) {
 EXPORT LRESULT WINAPI SendMessageW(HWND h,UINT msg,WPARAM w,LPARAM l) {
     return is_control(h)?control_message(h,msg,w,l,TRUE):SendMessageA(h,msg,w,l);
 }
+EXPORT LRESULT WINAPI SendMessageTimeoutW(HWND h,UINT msg,WPARAM w,LPARAM l,UINT flags,
+                                          UINT timeout,PDWORD_PTR result) {
+    (void)flags; (void)timeout;
+    if (!IsWindow(h) && h) return 0;
+    LRESULT value=SendMessageW(h,msg,w,l);
+    if (result) *result=value;
+    return 1;
+}
 EXPORT LRESULT WINAPI DispatchMessageA(const MSG *m) {
     if (!m) return 0;
+    if (m->message==WM_TIMER && m->lParam) {
+        ((TIMERPROC)m->lParam)(m->hwnd,WM_TIMER,m->wParam,m->time);
+        return 0;
+    }
     if ((m->message==WM_COMMAND || m->message==WM_VSCROLL || m->message==WM_HSCROLL) && m->lParam) {
         HWND parent=GetParent((HWND)m->lParam);
         if (parent && parent!=m->hwnd && page_window(parent)==m->hwnd)
@@ -339,6 +503,16 @@ EXPORT int WINAPI DrawTextW(HDC dc,LPCWSTR text,int n,LPRECT rect,UINT format) {
     char utf8[256];
     int size=WideCharToMultiByte(CP_UTF8,0,text,n,utf8,sizeof(utf8),NULL,NULL);
     return size?DrawTextA(dc,utf8,n<0?size-1:size,rect,format):0;
+}
+EXPORT int WINAPI LoadStringA(HINSTANCE module,UINT id,LPSTR out,int capacity) {
+    if (!out || capacity<=0) { SetLastError(ERROR_INVALID_PARAMETER); return 0; }
+    WCHAR wide[512];
+    int length=LoadStringW(module,id,wide,min((unsigned)capacity,512u));
+    if (!length) return 0;
+    int bytes=WideCharToMultiByte(CP_ACP,0,wide,length,out,capacity-1,NULL,NULL);
+    if (!bytes) return 0;
+    out[bytes]=0;
+    return bytes;
 }
 EXPORT LRESULT WINAPI DefWindowProcA(HWND handle, UINT msg, WPARAM w, LPARAM l) {
     (void)w; (void)l;
@@ -390,7 +564,141 @@ EXPORT HWND WINAPI CreateWindowExW(DWORD ex,LPCWSTR cls,LPCWSTR title,DWORD styl
 }
 EXPORT LRESULT WINAPI DefWindowProcW(HWND h,UINT msg,WPARAM w,LPARAM l) { return DefWindowProcA(h,msg,w,l); }
 EXPORT BOOL WINAPI SetProcessDPIAware(void) { return TRUE; }
+EXPORT BOOL WINAPI IsWindow(HWND handle) {
+    return !!(find_window(handle) || is_control(handle) || is_page(handle));
+}
+EXPORT BOOL WINAPI IsWindowVisible(HWND handle) {
+    Window *win=find_window(handle);
+    if (win) return win->visible;
+    SfControl control;
+    return get_control(handle,&control) && !!(control.style&WS_VISIBLE);
+}
+EXPORT BOOL WINAPI IsWindowEnabled(HWND handle) {
+    Window *win=find_window(handle);
+    if (win) return TRUE;
+    SfControl control;
+    return get_control(handle,&control) && !(control.style&WS_DISABLED);
+}
+EXPORT BOOL WINAPI GetWindowPlacement(HWND handle,WINDOWPLACEMENT *placement) {
+    if (!placement || placement->length!=sizeof(*placement) || !IsWindow(handle)) {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    RECT rect;
+    if (!GetWindowRect(handle,&rect)) return FALSE;
+    placement->flags=0;
+    placement->showCmd=IsWindowVisible(handle)?SW_SHOWNORMAL:SW_HIDE;
+    placement->ptMinPosition=(POINT){-1,-1};
+    placement->ptMaxPosition=(POINT){-1,-1};
+    placement->rcNormalPosition=rect;
+    return TRUE;
+}
+EXPORT BOOL WINAPI IsIconic(HWND handle) { return IsWindow(handle)?FALSE:FALSE; }
+EXPORT BOOL WINAPI IsZoomed(HWND handle) { return IsWindow(handle)?FALSE:FALSE; }
+EXPORT BOOL WINAPI IsHungAppWindow(HWND handle) { return IsWindow(handle)?FALSE:FALSE; }
+EXPORT BOOL WINAPI GetWindowRect(HWND handle,LPRECT rect) {
+    if (!rect) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    Window *win=find_window(handle);
+    if (win) { *rect=(RECT){0,0,win->client.right,win->client.bottom+SF_TITLE_HEIGHT}; return TRUE; }
+    SfControl control;
+    if (get_control(handle,&control)) {
+        *rect=(RECT){control.x,control.y+SF_TITLE_HEIGHT,control.x+control.w,control.y+control.h+SF_TITLE_HEIGHT};
+        return TRUE;
+    }
+    SetLastError(ERROR_INVALID_WINDOW_HANDLE);
+    return FALSE;
+}
+EXPORT HWND WINAPI GetWindow(HWND handle,UINT command) {
+    (void)handle;
+    if (command==GW_OWNER || command==GW_CHILD || command==GW_HWNDNEXT || command==GW_HWNDPREV)
+        return NULL;
+    return NULL;
+}
+EXPORT ULONG_PTR WINAPI GetClassLongPtrW(HWND handle,int index) {
+    if (!IsWindow(handle)) SetLastError(ERROR_INVALID_WINDOW_HANDLE);
+    (void)index;
+    return 0;
+}
+EXPORT DWORD WINAPI GetGuiResources(HANDLE process,DWORD flags) {
+    if (!process || flags>1) { SetLastError(ERROR_INVALID_PARAMETER); return 0; }
+    DWORD count=0;
+    for (unsigned i=0;i<sizeof(windows)/sizeof(windows[0]);i++) count+=!!windows[i].handle;
+    return count;
+}
 EXPORT HDC WINAPI GetDC(HWND h) { return !h?SCREEN_DC:find_window(h)?(HDC)h:NULL; }
+EXPORT BOOL WINAPI GetCursorPos(LPPOINT point) {
+    if (!point) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    *point=(POINT){0,0};
+    return TRUE;
+}
+EXPORT int WINAPI MapWindowPoints(HWND from,HWND to,LPPOINT points,UINT count) {
+    if ((!points && count) || (from && !IsWindow(from)) || (to && !IsWindow(to))) {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return 0;
+    }
+    POINT a={0,0},b={0,0};
+    if (from) ClientToScreen(from,&a);
+    if (to) ClientToScreen(to,&b);
+    int dx=a.x-b.x,dy=a.y-b.y;
+    for (UINT i=0;i<count;i++) { points[i].x+=dx; points[i].y+=dy; }
+    return MAKELONG((SHORT)dx,(SHORT)dy);
+}
+EXPORT BOOL WINAPI OpenIcon(HWND handle) {
+    if (!IsWindow(handle)) return FALSE;
+    ShowWindow(handle,SW_RESTORE);
+    return TRUE;
+}
+EXPORT BOOL WINAPI SetWindowPos(HWND handle,HWND after,int x,int y,int width,int height,UINT flags) {
+    (void)after;
+    if (!IsWindow(handle)) { SetLastError(ERROR_INVALID_WINDOW_HANDLE); return FALSE; }
+    if (!(flags&(SWP_NOMOVE|SWP_NOOWNERZORDER)) && (x || y)) {
+        SetLastError(ERROR_NOT_SUPPORTED); return FALSE;
+    }
+    if (!(flags&SWP_NOSIZE) && (width<1 || height<1)) {
+        SetLastError(ERROR_INVALID_PARAMETER); return FALSE;
+    }
+    if (flags&SWP_HIDEWINDOW) ShowWindow(handle,SW_HIDE);
+    else if (flags&SWP_SHOWWINDOW) ShowWindow(handle,SW_SHOW);
+    return TRUE;
+}
+EXPORT VOID WINAPI SwitchToThisWindow(HWND handle,BOOL alt_tab) {
+    (void)alt_tab;
+    BringWindowToTop(handle);
+}
+EXPORT WORD WINAPI TileWindows(HWND parent,UINT flags,LPCRECT rect,UINT count,const HWND *windows_to_tile) {
+    (void)parent; (void)flags; (void)rect; (void)count; (void)windows_to_tile;
+    return 0;
+}
+EXPORT BOOL WINAPI TrackPopupMenu(HMENU menu,UINT flags,int x,int y,int reserved,HWND owner,const RECT *rect) {
+    (void)flags; (void)x; (void)y; (void)reserved; (void)owner; (void)rect;
+    return GetMenuItemCount(menu)>=0;
+}
+EXPORT BOOL WINAPI TrackPopupMenuEx(HMENU menu,UINT flags,int x,int y,HWND owner,LPTPMPARAMS params) {
+    return TrackPopupMenu(menu,flags,x,y,0,owner,params?&params->rcExclude:NULL);
+}
+EXPORT BOOL WINAPI WinHelpW(HWND window,LPCWSTR help,UINT command,ULONG_PTR data) {
+    (void)window; (void)help; (void)command; (void)data;
+    SetLastError(ERROR_NOT_SUPPORTED);
+    return FALSE;
+}
+EXPORT BOOL WINAPI ClipCursor(const RECT *rect) {
+    (void)rect;
+    return TRUE;
+}
+EXPORT HWND WINAPI SetFocus(HWND handle) {
+    HWND old=foreground;
+    if (!handle || IsWindow(handle)) foreground=handle;
+    return old;
+}
+EXPORT COLORREF WINAPI GetSysColor(int index) {
+    static const COLORREF colors[]={0x00c8c8c8,0x00404040,0x00ffffff,0x00c0c0c0,
+        0x00808080,0x00000000,0x00f0f0f0,0x00000000,0x00000000,0x00d77800,
+        0x00ffffff,0x00000000,0x00f0f0f0,0x00000000,0x00f0f0f0,0x00000000};
+    if (index<0 || (unsigned)index>=sizeof(colors)/sizeof(colors[0])) {
+        SetLastError(ERROR_INVALID_PARAMETER); return 0;
+    }
+    return colors[index];
+}
 EXPORT int WINAPI ReleaseDC(HWND h,HDC dc) { return dc && dc==GetDC(h); }
 EXPORT int WINAPI GetSystemMetrics(int index) {
     SfDisplayInfo info;
@@ -439,6 +747,92 @@ static BOOL monitor_info(HMONITOR h,LPMONITORINFO info,BOOL wide) {
         for (unsigned i=0;i<sizeof(device);i++) ((MONITORINFOEXA *)info)->szDevice[i]=device[i];
     }
     return TRUE;
+}
+EXPORT BOOL WINAPI EnumDisplayDevicesW(LPCWSTR device,DWORD index,PDISPLAY_DEVICEW out,DWORD flags) {
+    (void)flags;
+    if (!out || out->cb!=sizeof(*out) || index || (device && *device)) return FALSE;
+    ZeroMemory(out,sizeof(*out));
+    out->cb=sizeof(*out);
+    lstrcpyW(out->DeviceName,L"\\\\.\\DISPLAY1");
+    lstrcpyW(out->DeviceString,L"SF virtual display");
+    lstrcpyW(out->DeviceID,L"SF\\DISPLAY\\0001");
+    out->StateFlags=DISPLAY_DEVICE_ATTACHED_TO_DESKTOP|DISPLAY_DEVICE_PRIMARY_DEVICE;
+    return TRUE;
+}
+EXPORT BOOL WINAPI EnumDisplaySettingsExW(LPCWSTR device,DWORD mode,DEVMODEW *settings,DWORD flags) {
+    (void)device; (void)flags;
+    SfDisplayInfo info;
+    if (!settings || settings->dmSize<sizeof(*settings) ||
+        (mode!=ENUM_CURRENT_SETTINGS && mode!=ENUM_REGISTRY_SETTINGS) ||
+        !display_call(SF_DISPLAY_INFO,&info)) return FALSE;
+    settings->dmPelsWidth=info.width;
+    settings->dmPelsHeight=info.height;
+    settings->dmBitsPerPel=32;
+    settings->dmDisplayFrequency=60;
+    settings->dmFields=DM_PELSWIDTH|DM_PELSHEIGHT|DM_BITSPERPEL|DM_DISPLAYFREQUENCY;
+    return TRUE;
+}
+EXPORT BOOL WINAPI ExitWindowsEx(UINT flags,DWORD reason) {
+    (void)flags; (void)reason;
+    SetLastError(ERROR_NOT_SUPPORTED);
+    return FALSE;
+}
+EXPORT BOOL WINAPI PaintDesktop(HDC dc) { (void)dc; return TRUE; }
+EXPORT BOOL WINAPI SendNotifyMessageW(HWND window,UINT message,WPARAM w,LPARAM l) {
+    return PostMessageW(window,message,w,l);
+}
+EXPORT HCURSOR WINAPI SetCursor(HCURSOR cursor) {
+    static HCURSOR current;
+    HCURSOR previous=current;
+    current=cursor;
+    return previous;
+}
+EXPORT HWND WINAPI SetParent(HWND child,HWND parent) {
+    if (!IsWindow(child) || (parent && !IsWindow(parent))) {
+        SetLastError(ERROR_INVALID_WINDOW_HANDLE);
+        return NULL;
+    }
+    if (parent) { SetLastError(ERROR_NOT_SUPPORTED); return NULL; }
+    return NULL;
+}
+static HWND shell_window;
+EXPORT BOOL WINAPI SetShellWindow(HWND window) {
+    if (!IsWindow(window)) return FALSE;
+    shell_window=window;
+    return TRUE;
+}
+EXPORT BOOL WINAPI UnregisterClassW(LPCWSTR name,HINSTANCE instance) {
+    (void)instance;
+    if (!name || IS_INTRESOURCE(name)) return FALSE;
+    for (unsigned i=0;i<sizeof(classes)/sizeof(classes[0]);i++) {
+        if (!classes[i].proc || lstrcmpW((LPCWSTR)name,L"")) continue;
+        char narrow[64];
+        if (!WideCharToMultiByte(CP_UTF8,0,name,-1,narrow,sizeof(narrow),NULL,NULL)) return FALSE;
+        unsigned j=0;
+        while (narrow[j] && narrow[j]==classes[i].name[j]) j++;
+        if (narrow[j] || classes[i].name[j]) continue;
+        for (unsigned k=0;k<sizeof(windows)/sizeof(windows[0]);k++)
+            if (windows[k].proc==classes[i].proc) return FALSE;
+        ZeroMemory(&classes[i],sizeof(classes[i]));
+        return TRUE;
+    }
+    SetLastError(ERROR_CLASS_DOES_NOT_EXIST);
+    return FALSE;
+}
+EXPORT BOOL WINAPI UpdateLayeredWindow(HWND window,HDC destination,POINT *destination_point,
+        SIZE *size,HDC source,POINT *source_point,COLORREF key,BLENDFUNCTION *blend,DWORD flags) {
+    (void)destination; (void)destination_point; (void)size; (void)source;
+    (void)source_point; (void)key; (void)blend; (void)flags;
+    if (!IsWindow(window)) SetLastError(ERROR_INVALID_WINDOW_HANDLE);
+    else SetLastError(ERROR_NOT_SUPPORTED);
+    return FALSE;
+}
+EXPORT BOOL WINAPI SystemParametersInfoW(UINT action,UINT parameter,PVOID data,UINT flags) {
+    (void)parameter; (void)flags;
+    if (action==SPI_GETWORKAREA && data) return display_bounds(data);
+    if (action==SPI_SETICONTITLEWRAP) return TRUE;
+    SetLastError(ERROR_NOT_SUPPORTED);
+    return FALSE;
 }
 EXPORT BOOL WINAPI GetMonitorInfoW(HMONITOR h,LPMONITORINFO info) { return monitor_info(h,info,TRUE); }
 EXPORT BOOL WINAPI GetMonitorInfoA(HMONITOR h,LPMONITORINFO info) { return monitor_info(h,info,FALSE); }

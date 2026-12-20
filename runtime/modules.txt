@@ -17,6 +17,7 @@ oleaut32.dll
 pdh.dll
 powrprof.dll
 psapi.dll
+rpcrt4.dll
 secur32.dll
 shcore.dll
 shell32.dll
@@ -28,5 +29,6 @@ userenv.dll
 vcruntime140.dll
 wininet.dll
 winmm.dll
+win32u.dll
 ws2_32.dll
 wtsapi32.dll

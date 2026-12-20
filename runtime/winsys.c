@@ -50,6 +50,18 @@ EXPORT BOOL WINAPI IsBadStringPtrW(LPCWSTR s,UINT_PTR count) {
     }
     return FALSE;
 }
+EXPORT BOOL WINAPI IsBadStringPtrA(LPCSTR s,UINT_PTR count) {
+    while (count) {
+        MEMORY_BASIC_INFORMATION m;
+        if (!VirtualQuery(s,&m,sizeof(m)) || m.State!=MEM_COMMIT ||
+            m.Protect&(PAGE_NOACCESS|PAGE_GUARD|PAGE_EXECUTE)) return TRUE;
+        SIZE_T n=((ULONG_PTR)m.BaseAddress+m.RegionSize-(ULONG_PTR)s);
+        if (!n) return TRUE;
+        n=min(n,count); count-=n;
+        while (n--) if (!*s++) return FALSE;
+    }
+    return FALSE;
+}
 EXPORT BOOL WINAPI IsThreadAFiber(void) { return FALSE; }
 EXPORT void WINAPI DebugBreak(void) { RaiseException(EXCEPTION_BREAKPOINT,0,0,NULL); }
 static UINT error_mode;

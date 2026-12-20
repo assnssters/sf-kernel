@@ -47,13 +47,66 @@ EXPORT HANDLE WINAPI LoadImageW(HINSTANCE h,LPCWSTR name,UINT kind,int w,int hei
     if (!h) return IS_INTRESOURCE(name)?(HANDLE)name:NULL;
     return resource_icon(h,name,w?w:SF_ICON_SIZE,flags&LR_SHARED);
 }
+EXPORT HANDLE WINAPI LoadImageA(HINSTANCE module,LPCSTR name,UINT kind,int width,int height,UINT flags) {
+    if (IS_INTRESOURCE(name)) return LoadImageW(module,(LPCWSTR)name,kind,width,height,flags);
+    WCHAR wide[MAX_PATH];
+    if (!name || !MultiByteToWideChar(CP_ACP,0,name,-1,wide,MAX_PATH)) return NULL;
+    return LoadImageW(module,wide,kind,width,height,flags);
+}
 EXPORT HICON WINAPI LoadIconW(HINSTANCE h,LPCWSTR name) { return LoadImageW(h,name,IMAGE_ICON,0,0,LR_SHARED); }
 EXPORT HCURSOR WINAPI LoadCursorW(HINSTANCE h,LPCWSTR name) { return LoadImageW(h,name,IMAGE_CURSOR,0,0,LR_SHARED); }
+EXPORT HCURSOR WINAPI LoadCursorA(HINSTANCE h,LPCSTR name) {
+    if (!h && IS_INTRESOURCE(name)) return (HCURSOR)(ULONG_PTR)name;
+    if (IS_INTRESOURCE(name)) return LoadCursorW(h,(LPCWSTR)name);
+    WCHAR wide[64];
+    if (!name || !MultiByteToWideChar(CP_ACP,0,name,-1,wide,64)) return NULL;
+    return LoadCursorW(h,wide);
+}
 EXPORT BOOL WINAPI DestroyIcon(HICON h) {
     Icon *icon=(void *)h;
     if (IS_INTRESOURCE(h)) return h!=NULL;
     if (GlobalSize(h)!=sizeof(*icon)) return FALSE;
     return icon->shared || !LocalFree(h);
+}
+EXPORT HICON WINAPI CopyIcon(HICON h) {
+    if (IS_INTRESOURCE(h)) return h;
+    Icon *source=(void *)h;
+    if (GlobalSize(h)!=sizeof(*source)) return NULL;
+    Icon *copy=LocalAlloc(LPTR,sizeof(*copy));
+    if (!copy) return NULL;
+    *copy=*source;
+    copy->shared=FALSE;
+    return (HICON)copy;
+}
+EXPORT HICON WINAPI CreateIconIndirect(PICONINFO info) {
+    if (!info) { SetLastError(ERROR_INVALID_PARAMETER); return NULL; }
+    Icon *icon=LocalAlloc(LPTR,sizeof(*icon));
+    if (!icon) return NULL;
+    icon->shared=FALSE;
+    return (HICON)icon;
+}
+EXPORT HICON WINAPI CreateIcon(HINSTANCE instance,int width,int height,BYTE planes,BYTE bits_pixel,
+                               const BYTE *and_bits,const BYTE *xor_bits) {
+    (void)instance;
+    if (width<1 || width>256 || height<1 || height>256 || planes!=1 || bits_pixel!=1 ||
+        !and_bits || !xor_bits) {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return NULL;
+    }
+    unsigned stride=((unsigned)width+15)&~15u;
+    stride/=8;
+    Icon *icon=LocalAlloc(LPTR,sizeof(*icon));
+    if (!icon) return NULL;
+    icon->shared=FALSE;
+    for (unsigned y=0;y<SF_ICON_SIZE;y++) for (unsigned x=0;x<SF_ICON_SIZE;x++) {
+        unsigned sx=x*(unsigned)width/SF_ICON_SIZE,sy=y*(unsigned)height/SF_ICON_SIZE;
+        unsigned row=(unsigned)height-1-sy;
+        BYTE bit=(BYTE)(0x80u>>(sx&7));
+        BOOL mask=!!(and_bits[row*stride+sx/8]&bit);
+        BOOL color=!!(xor_bits[row*stride+sx/8]&bit);
+        icon->pixels.argb[y*SF_ICON_SIZE+x]=mask?(color?0xffffffff:0):(color?0xffffffff:0xff000000);
+    }
+    return (HICON)icon;
 }
 
 typedef struct {

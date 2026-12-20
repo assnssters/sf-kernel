@@ -194,6 +194,16 @@ EXPORT size_t wcslen(const wchar_t *s) {
     while (s[n]) ++n;
     return n;
 }
+EXPORT wchar_t *_ui64tow(unsigned long long value,wchar_t *out,int radix) {
+    static const wchar_t digits[]=L"0123456789abcdefghijklmnopqrstuvwxyz";
+    if (!out || radix<2 || radix>36) return NULL;
+    wchar_t reversed[64];
+    unsigned count=0;
+    do { reversed[count++]=digits[value%(unsigned)radix]; value/=(unsigned)radix; } while (value);
+    for (unsigned i=0;i<count;i++) out[i]=reversed[count-i-1];
+    out[count]=0;
+    return out;
+}
 EXPORT char *strcpy(char *dest, const char *src) { return memcpy(dest,src,strlen(src)+1); }
 EXPORT int strncmp(const char *a, const char *b, size_t n) {
     for (size_t i = 0; i < n; ++i) {

@@ -20,12 +20,12 @@ IPFLAGS := -I$(IP)/include -U_FORTIFY_SOURCE
 KERNEL += $(patsubst %.c,build/%.o,$(wildcard $(IP)/core/*.c $(IP)/core/ipv4/*.c $(IP)/netif/*.c))
 SYS := build/root/Windows/System32
 export WINDOWS ?= wow64
-DESKTOP ?= native
+DESKTOP ?= xfce
 ifneq ($(filter off win64 wow64,$(WINDOWS)),$(WINDOWS))
 $(error Expected WINDOWS=off, win64 or wow64)
 endif
-ifneq ($(filter none native plasma,$(DESKTOP)),$(DESKTOP))
-$(error Expected DESKTOP=none, native or plasma)
+ifneq ($(filter none native plasma xfce,$(DESKTOP)),$(DESKTOP))
+$(error Expected DESKTOP=none, native, plasma or xfce)
 endif
 ifneq ($(words $(WINDOWS))/$(words $(DESKTOP)),1/1)
 $(error Choose one WINDOWS and one DESKTOP mode)
@@ -72,6 +72,10 @@ ifeq ($(DESKTOP),plasma)
 all: plasma-image
 gui: plasma-gui
 run: plasma-console
+else ifeq ($(DESKTOP),xfce)
+all: xfce-image
+gui: xfce-gui
+run: xfce-console
 else
 all: build/sf.img
 run: all
@@ -164,7 +168,7 @@ boot-image: boot-disk
 	tools/mkrootfs.sh "$$ROOTFS" "$(BOOT_DIR)/rootfs.ext4"
 boot-disk build/sfos/boot.img: $(DISK_INPUTS) $(WINLIBS) build/sfinit build/busybox FORCE
 	@mkdir -p "$(BOOT_DIR)"
-	python3 tools/pack.py build/root "$(BOOT_DIR)/boot.cpio" --external --cmd "$$CMD" --options "$$OPTIONS" $(PLASMA_WIN_ARGS)
+	python3 tools/pack.py build/root "$(BOOT_DIR)/boot.cpio" --external --cmd "$$CMD" --options "$$OPTIONS" $(GUI_WIN_ARGS)
 	python3 tools/disk.py build/boot.bin build/kernel.bin "$(BOOT_DIR)/boot.cpio" "$(BOOT_DIR)/boot.img"
 	@printf '%s %s\n' '$(WINDOWS)' '$(DESKTOP)' > "$(BOOT_DIR)/profile"
 
@@ -180,6 +184,10 @@ ifeq ($(DESKTOP),plasma)
 sfos-image: plasma-image
 sfos: plasma-console
 sfos-gui: plasma-gui
+else ifeq ($(DESKTOP),xfce)
+sfos-image: xfce-image
+sfos: xfce-console
+sfos-gui: xfce-gui
 else
 sfos sfos-image: override BOOT_DIR = $(SFOS_DIR)
 sfos-image: export CMD = /.sfinit sfos
@@ -199,8 +207,8 @@ RAW_ROOT ?= $(SFOS_FS)
 RAW_DIR := build/raw/$(DESKTOP)-$(WINDOWS)
 raw: $(DISK_INPUTS) $(WINLIBS) build/sfinit build/busybox
 	@mkdir -p $(RAW_DIR)
-	python3 tools/pack.py build/root $(RAW_DIR)/boot.cpio --external --cmd '/.sfinit sfos' --options sf.quiet=1 $(PLASMA_WIN_ARGS)
-	python3 tools/disk.py build/boot.bin build/kernel.bin $(RAW_DIR)/boot.cpio "$(RAW_IMAGE)" --root "$(RAW_ROOT)" $(RAW_PLASMA)
+	python3 tools/pack.py build/root $(RAW_DIR)/boot.cpio --external --cmd '/.sfinit sfos' --options sf.quiet=1 $(GUI_WIN_ARGS)
+	python3 tools/disk.py build/boot.bin build/kernel.bin $(RAW_DIR)/boot.cpio "$(RAW_IMAGE)" --root "$(RAW_ROOT)" $(RAW_PLASMA) $(RAW_XFCE)
 raw-run raw-usb: MEM = 2304M
 raw-run raw-usb: NIC = $(USER_NET)
 raw-run: DRIVE = -drive "format=raw,file=$(RAW_IMAGE),if=ide,index=0" -boot c
@@ -235,15 +243,13 @@ wine-apps:
 wine-runtime: wine-apps sfrun
 	python3 tools/wine_runtime.py "$(WINE_HOME)" "$(WINE_BUILD)"
 
-# Pack the selected Wine EXEs and CPLs after wine-apps has built them.
+# Pack selected Wine applications for every desktop that can run the Windows runtime.
 # Explicit targets exclude unrelated PEs left in the build directory.
-ifeq ($(DESKTOP),plasma)
 ifneq ($(WINDOWS),off)
-PLASMA_WIN_APPS := $(shell python3 tools/wine_apps.py "$(WINE_BUILD)" --list)
-PLASMA_WIN_ARGS = $(foreach app,$(filter-out $(WIN_APPS),$(PLASMA_WIN_APPS)),--win-app "$(app)")
+GUI_WIN_APPS := $(shell python3 tools/wine_apps.py "$(WINE_BUILD)" --list)
+GUI_WIN_ARGS = $(foreach app,$(filter-out $(WIN_APPS),$(GUI_WIN_APPS)),--win-app "$(app)")
 build/sfos/boot.img: wine-apps
 raw: wine-apps
-endif
 endif
 
 WOWFLAGS := $(WINFLAGS) -shared -Wl,-e,0,--kill-at
@@ -268,7 +274,7 @@ WINE_USER := $(addprefix build/win/wine/,msgbox.o uitools.o wsprintf.o lstr.o re
 build/win/wine/%.o: third_party/wine/%.c third_party/wine/port.h
 	@mkdir -p $(@D)
 	$(WINCC) $(WINFLAGS) -Wno-sign-compare -Wno-unused-parameter -c $< -o $@
-$(SYS)/ntdll.dll build/libntdll.a &: runtime/ntdll.S runtime/ntdll.def runtime/loader.c runtime/unwind.c runtime/wdm.c runtime/rtl.c include/nt_services.h include/pe_start.h build/win/wine/rtlbitmap.o
+$(SYS)/ntdll.dll build/libntdll.a &: runtime/ntdll.S runtime/ntdll.def runtime/loader.c runtime/unwind.c runtime/wdm.c runtime/rtl.c runtime/systeminfo.c include/nt_services.h include/pe_start.h build/win/wine/rtlbitmap.o
 	@mkdir -p $(SYS)
 	$(WINCC) $(WINFLAGS) -shared -Wl,-e,0,--export-all-symbols,--image-base,0x180000000,--out-implib,build/libntdll.a $(filter %.S %.def %.c %.o,$^) -lgcc -o $(SYS)/ntdll.dll
 WIN_TIME := $(addprefix build/win/math/,__secs_to_tm.o __tm_to_secs.o __year_to_secs.o __month_to_secs.o)

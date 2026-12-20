@@ -449,7 +449,7 @@ static int futex(u64 addr, int op, int val, u64 time,u64 addr2,u32 encoded) {
 static int duplicate(int src, int dst, int minimum) {
     Files *f = current->files;
     if (!object(src, FILE_OBJ) && !object(src,PIPE_OBJ) && !object(src,SOCK_OBJ) && !object(src,EPOLL_OBJ) &&
-        !object(src,MEMFD_OBJ) && !object(src,COUNTER_OBJ) && !object(src,TIMER_OBJ)) return -E_BADF;
+        !object(src,MEMFD_OBJ) && !object(src,COUNTER_OBJ) && !object(src,TIMER_OBJ) && !object(src,NOTIFY_OBJ)) return -E_BADF;
     if (dst == -1) {
         if (minimum < 0) return -E_INVAL;
         for (dst = minimum; dst < MAX_FD && f->slot[dst]; ++dst) {}
@@ -469,6 +469,7 @@ static i64 dispatch(Syscall *f) {
     case 7: case 23: case 232: case 233: case 270: case 271: case 281: case 291: case 213: return poll_call(f);
     case 41 ... 55: case 288: return socket_call(f);
     case 319: return memfd_create(a,b);
+    case 253: case 254: case 255: case 294: return inotify_call(f->rax,a,b,c);
     case 283: case 286: return timer_fd(f->rax,a,b,c,d);
     case 287: return timer_fd(f->rax,a,0,0,b);
     case 284: case 290: {
@@ -597,6 +598,7 @@ static i64 dispatch(Syscall *f) {
         if (!o) o=object(a,COUNTER_OBJ);
         if (!o) o=object(a,TIMER_OBJ);
         if (!o) o=object(a,EPOLL_OBJ);
+        if (!o) o=object(a,NOTIFY_OBJ);
         if (!o) return -E_BADF;
         u64 bit = 1ull << (unsigned)a;
         if (b == 0 || b==1030) {

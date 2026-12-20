@@ -33,6 +33,23 @@ EXPORT int WINAPI ImageList_ReplaceIcon(HIMAGELIST h,int index,HICON icon) {
 EXPORT int WINAPI ImageList_GetImageCount(HIMAGELIST h) {
     return GlobalSize(h)==sizeof(ImageList)?((ImageList *)h)->count:0;
 }
+EXPORT BOOL WINAPI ImageList_Remove(HIMAGELIST h,int index) {
+    ImageList *list=(void *)h;
+    if (GlobalSize(h)!=sizeof(*list)) return FALSE;
+    if (index==-1) {
+        while (list->count) {
+            --list->count;
+            LocalFree(list->image[list->count]);
+            list->image[list->count]=NULL;
+        }
+        return TRUE;
+    }
+    if (index<0 || index>=list->count) return FALSE;
+    LocalFree(list->image[index]);
+    for (int i=index+1;i<list->count;i++) list->image[i-1]=list->image[i];
+    list->image[--list->count]=NULL;
+    return TRUE;
+}
 EXPORT BOOL WINAPI ImageList_Destroy(HIMAGELIST h) {
     ImageList *list=(void *)h;
     if (GlobalSize(h)!=sizeof(*list)) return FALSE;

@@ -39,6 +39,13 @@ EXPORT BOOL WINAPI GetOverlappedResult(HANDLE h,LPOVERLAPPED ov,LPDWORD bytes,BO
     if (ov->Internal==0xc0000011) { SetLastError(ERROR_HANDLE_EOF); return FALSE; }
     return success(ov->Internal);
 }
+EXPORT BOOL WINAPI ReadDirectoryChangesW(HANDLE directory,LPVOID buffer,DWORD length,BOOL subtree,
+        DWORD filter,LPDWORD returned,LPOVERLAPPED overlapped,LPOVERLAPPED_COMPLETION_ROUTINE completion) {
+    (void)directory; (void)buffer; (void)length; (void)subtree;
+    (void)filter; (void)returned; (void)overlapped; (void)completion;
+    SetLastError(ERROR_NOT_SUPPORTED);
+    return FALSE;
+}
 static BOOL lock_range(HANDLE h,DWORD reserved,DWORD low,DWORD high,OVERLAPPED *ov,unsigned mode,BOOL nowait) {
     if (reserved || !ov) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
     ULONGLONG offset=((ULONGLONG)ov->OffsetHigh<<32)|ov->Offset;

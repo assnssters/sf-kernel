@@ -6,7 +6,8 @@
 #define EXPORT __declspec(dllexport)
 typedef struct Menu Menu;
 typedef struct { UINT id,type,state; ULONG_PTR data; Menu *popup; WCHAR name[128]; } Item;
-struct Menu { unsigned count; HWND bar; Menu *root; Item item[SF_ROWS]; };
+struct Menu { unsigned count; HWND bar; Menu *root; DWORD style,help; ULONG_PTR data; int max_height; Item item[SF_ROWS]; };
+static BOOL refresh(Menu *m);
 static Menu *menu(HMENU h) { return GlobalSize(h)==sizeof(Menu)?(Menu *)h:NULL; }
 static Menu *create(Menu *root) {
     Menu *m=LocalAlloc(LPTR,sizeof(*m));
@@ -87,6 +88,36 @@ EXPORT BOOL WINAPI GetMenuItemInfoW(HMENU h,UINT id,BOOL pos,MENUITEMINFOW *info
     }
     return TRUE;
 }
+EXPORT BOOL WINAPI SetMenuItemInfoW(HMENU h,UINT id,BOOL pos,const MENUITEMINFOW *info) {
+    Item *item=lookup(menu(h),id,pos);
+    if (!item || !info || info->cbSize!=sizeof(*info)) return FALSE;
+    if (info->fMask&MIIM_DATA) item->data=info->dwItemData;
+    if (info->fMask&MIIM_ID) item->id=info->wID;
+    if (info->fMask&MIIM_STATE) item->state=info->fState;
+    if (info->fMask&MIIM_FTYPE) item->type=info->fType;
+    if (info->fMask&MIIM_SUBMENU) item->popup=menu(info->hSubMenu);
+    if ((info->fMask&MIIM_STRING) && info->dwTypeData) lstrcpynW(item->name,info->dwTypeData,128);
+    return refresh(menu(h)->root);
+}
+EXPORT BOOL WINAPI GetMenuInfo(HMENU h,LPMENUINFO info) {
+    Menu *m=menu(h);
+    if (!m || !info || info->cbSize!=sizeof(*info)) return FALSE;
+    if (info->fMask&MIM_MAXHEIGHT) info->cyMax=m->max_height;
+    if (info->fMask&MIM_MENUDATA) info->dwMenuData=m->data;
+    if (info->fMask&MIM_STYLE) info->dwStyle=m->style;
+    if (info->fMask&MIM_HELPID) info->dwContextHelpID=m->help;
+    if ((info->fMask&MIM_BACKGROUND) && info->hbrBack) info->hbrBack=NULL;
+    return TRUE;
+}
+EXPORT BOOL WINAPI SetMenuInfo(HMENU h,LPCMENUINFO info) {
+    Menu *m=menu(h);
+    if (!m || !info || info->cbSize!=sizeof(*info)) return FALSE;
+    if (info->fMask&MIM_MAXHEIGHT) m->max_height=info->cyMax;
+    if (info->fMask&MIM_MENUDATA) m->data=info->dwMenuData;
+    if (info->fMask&MIM_STYLE) m->style=info->dwStyle;
+    if (info->fMask&MIM_HELPID) m->help=info->dwContextHelpID;
+    return refresh(m->root);
+}
 static BOOL flatten(Menu *m,SfItems *out,unsigned depth) {
     for (unsigned i=0;i<m->count;i++) {
         if (out->count==SF_ROWS) return FALSE;
@@ -109,7 +140,7 @@ static BOOL refresh(Menu *m) {
 }
 EXPORT BOOL WINAPI InsertMenuItemW(HMENU h,UINT id,BOOL pos,const MENUITEMINFOW *info) {
     Menu *m=menu(h);
-    if (!m || !info || info->cbSize!=sizeof(*info) || m->count==SF_ROWS || (info->fMask&MIIM_SUBMENU)) return FALSE;
+    if (!m || !info || info->cbSize!=sizeof(*info) || m->count==SF_ROWS) return FALSE;
     unsigned i=0;
     while (i<m->count && (pos?i:m->item[i].id)!=id) i++;
     Item *item=m->item+i;
@@ -119,9 +150,74 @@ EXPORT BOOL WINAPI InsertMenuItemW(HMENU h,UINT id,BOOL pos,const MENUITEMINFOW 
     if (info->fMask&MIIM_ID) item->id=info->wID;
     if (info->fMask&MIIM_STATE) item->state=info->fState;
     if (info->fMask&MIIM_FTYPE) item->type=info->fType;
+    if (info->fMask&MIIM_SUBMENU) item->popup=menu(info->hSubMenu);
     if ((info->fMask&MIIM_STRING) && info->dwTypeData) lstrcpynW(item->name,info->dwTypeData,128);
     if (refresh(m->root)) return TRUE;
     memmove(item,item+1,(--m->count-i)*sizeof(*item)); return FALSE;
+}
+EXPORT HMENU WINAPI CreatePopupMenu(void) { return CreateMenu(); }
+EXPORT int WINAPI GetMenuItemCount(HMENU h) {
+    Menu *m=menu(h);
+    return m?(int)m->count:-1;
+}
+EXPORT UINT WINAPI GetMenuState(HMENU h,UINT id,UINT flags) {
+    Item *item=lookup(menu(h),id,!!(flags&MF_BYPOSITION));
+    return item?item->state|item->type:(UINT)-1;
+}
+EXPORT BOOL WINAPI InsertMenuW(HMENU h,UINT id,UINT flags,UINT_PTR value,LPCWSTR text) {
+    Menu *m=menu(h);
+    if (!m) return FALSE;
+    MENUITEMINFOW info={.cbSize=sizeof(info),.fMask=MIIM_ID|MIIM_FTYPE|MIIM_STATE|MIIM_STRING,
+        .wID=value,.fType=(flags&MF_SEPARATOR)?MFT_SEPARATOR:MFT_STRING,
+        .fState=flags&(MF_CHECKED|MF_GRAYED|MF_DISABLED),.dwTypeData=(LPWSTR)text};
+    if (flags&MF_POPUP) {
+        info.fMask|=MIIM_SUBMENU;
+        info.hSubMenu=(HMENU)value;
+    }
+    return InsertMenuItemW(h,id,!!(flags&MF_BYPOSITION),&info);
+}
+EXPORT BOOL WINAPI AppendMenuW(HMENU h,UINT flags,UINT_PTR value,LPCWSTR text) {
+    int count=GetMenuItemCount(h);
+    return count<0?FALSE:InsertMenuW(h,count,flags|MF_BYPOSITION,value,text);
+}
+static BOOL remove_item(HMENU h,UINT id,UINT flags,BOOL destroy) {
+    Menu *m=menu(h);
+    if (!m) return FALSE;
+    unsigned i=0;
+    while (i<m->count && ((flags&MF_BYPOSITION)?i:m->item[i].id)!=id) i++;
+    if (i==m->count) return FALSE;
+    Item *item=m->item+i;
+    if (destroy && item->popup) DestroyMenu((HMENU)item->popup);
+    memmove(item,item+1,(m->count-i-1)*sizeof(*item));
+    m->count--;
+    return refresh(m->root);
+}
+EXPORT BOOL WINAPI DeleteMenu(HMENU h,UINT id,UINT flags) { return remove_item(h,id,flags,TRUE); }
+EXPORT BOOL WINAPI RemoveMenu(HMENU h,UINT id,UINT flags) { return remove_item(h,id,flags,FALSE); }
+EXPORT DWORD WINAPI CheckMenuItem(HMENU h,UINT id,UINT flags) {
+    Item *item=lookup(menu(h),id,!!(flags&MF_BYPOSITION));
+    if (!item) return (DWORD)-1;
+    UINT old=item->state;
+    item->state=(item->state&~MF_CHECKED)|(flags&MF_CHECKED);
+    refresh(menu(h)->root);
+    return old;
+}
+EXPORT BOOL WINAPI EnableMenuItem(HMENU h,UINT id,UINT flags) {
+    Item *item=lookup(menu(h),id,!!(flags&MF_BYPOSITION));
+    if (!item) return FALSE;
+    UINT old=item->state;
+    item->state=(item->state&~(MF_DISABLED|MF_GRAYED))|(flags&(MF_DISABLED|MF_GRAYED));
+    refresh(menu(h)->root);
+    return old;
+}
+EXPORT BOOL WINAPI SetMenuDefaultItem(HMENU h,UINT id,UINT by_position) {
+    Menu *m=menu(h);
+    if (!m) return FALSE;
+    Item *item=lookup(m,id,by_position);
+    if (!item) return FALSE;
+    for (unsigned i=0;i<m->count;i++) m->item[i].state&=~MFS_DEFAULT;
+    item->state|=MFS_DEFAULT;
+    return refresh(m->root);
 }
 EXPORT BOOL WINAPI CheckMenuRadioItem(HMENU h,UINT first,UINT last,UINT checked,UINT flags) {
     Menu *m=menu(h);

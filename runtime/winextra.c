@@ -46,6 +46,10 @@ EXPORT BOOL WINAPI SetThreadStackGuarantee(PULONG bytes) {
     if (*bytes>old) __asm__ volatile("movl %0,%%gs:0x308"::"r"((*bytes+4095)&~4095ul):"memory");
     *bytes=old; return TRUE;
 }
+EXPORT HRESULT WINAPI SetThreadDescription(HANDLE thread,PCWSTR description) {
+    if (!thread || !description) return E_INVALIDARG;
+    return S_OK;
+}
 EXPORT BOOL WINAPI SwitchToThread(void) { Sleep(0); return TRUE; }
 EXPORT DWORD WINAPI SleepEx(DWORD ms,BOOL alertable) { (void)alertable; Sleep(ms); return 0; }
 EXPORT SIZE_T WINAPI VirtualQueryEx(HANDLE process,LPCVOID ptr,PMEMORY_BASIC_INFORMATION out,SIZE_T n) {

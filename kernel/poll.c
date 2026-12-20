@@ -42,6 +42,7 @@ static unsigned events(Object *o,unsigned depth) {
         return 0;
     }
     if (o->type==SOCK_OBJ) return socket_events(o);
+    if (o->type==NOTIFY_OBJ) return inotify_events(o);
     if (o->type==TIMER_OBJ) return timer_expirations(o)?1:0;
     if (o->type==COUNTER_OBJ) return (o->pos?1:0)|(o->pos<UINT64_MAX-1?4:0);
     if (o->type==PIPE_OBJ) {

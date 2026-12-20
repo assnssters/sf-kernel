@@ -74,7 +74,7 @@ void video_init(void) {
     pixels = phys(base);
     logstr("[video] VBE "); number(width); putc('x'); number(height); logstr("x32\n");
     for (unsigned y = 0; y < height; y++)
-        for (unsigned x = 0; x < width; x++) pixels[y*stride+x] = 0x16253b;
+        for (unsigned x = 0; x < width; x++) pixels[y*stride+x] = 0;
 }
 static void rect(unsigned x, unsigned y, unsigned w, unsigned h, u32 color) {
     for (unsigned j = 0; j < h; ++j)
@@ -122,7 +122,7 @@ int display_read(unsigned op,u64 arg) {
 }
 static void cell(Console *s,unsigned x,unsigned y) {
     if (s!=shown || display_active(s-screens)) return;
-    rect(x*8,y*16,8,16,0x16253b);
+    rect(x*8,y*16,8,16,0);
     text(x*8,y*16,&s->cells[y][x],1,0xf1f5f9);
 }
 void video_switch(unsigned index) {
@@ -133,7 +133,7 @@ void video_switch(unsigned index) {
         display_input(index,(SfInput){.type=SF_REPAINT}); return;
     }
     if (width!=640 || height!=480) mode(640,480);
-    rect(0,0,width,height,0x16253b);
+    rect(0,0,width,height,0);
     for (unsigned y=0;y<ROWS;y++) for (unsigned x=0;x<COLS;x++)
         if (shown->cells[y][x]) cell(shown,x,y);
     rect(shown->x*8,shown->y*16+14,8,2,0xffffff);

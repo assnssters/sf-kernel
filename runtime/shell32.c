@@ -5,6 +5,15 @@
 #include <shellapi.h>
 NTSYSAPI NTSTATUS NTAPI RtlGetVersion(PRTL_OSVERSIONINFOW);
 
+BOOL WINAPI Shell_NotifyIconW(DWORD message,PNOTIFYICONDATAW data) {
+    if (!data || (message!=NIM_ADD && message!=NIM_MODIFY && message!=NIM_DELETE &&
+                  message!=NIM_SETFOCUS && message!=NIM_SETVERSION)) {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    return TRUE;
+}
+
 INT WINAPI ShellAboutW(HWND owner,LPCWSTR name,LPCWSTR extra,HICON icon) {
     (void)icon;
     RTL_OSVERSIONINFOW info={.dwOSVersionInfoSize=sizeof(info)};

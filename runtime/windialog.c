@@ -31,12 +31,13 @@ static LPCWSTR field(Reader *r) {
 }
 typedef struct {
     DLGPROC proc;
-    BOOL done,sheet;
+    BOOL done,sheet,modeless;
     INT_PTR result;
     HWND tab,apply;
     UINT count,active;
     struct { HWND window; const PROPSHEETPAGEW *page; BOOL initialized,dirty; } pages[16];
 } Dialog;
+static ATOM dialog_atom;
 static LRESULT CALLBACK dialog_proc(HWND h,UINT msg,WPARAM w,LPARAM l);
 static Dialog *dialog(HWND h) { return (Dialog *)GetWindowLongPtrW(h,GWLP_USERDATA); }
 static BOOL parse_template(HINSTANCE module,LPCWSTR name,HWND parent,int top,
@@ -71,7 +72,9 @@ static BOOL parse_template(HINSTANCE module,LPCWSTR name,HWND parent,int top,
         LPCWSTR cls=field(&r),text=field(&r);
         unsigned extra=word(&r);
         if (r.error || !cls || extra) return FALSE;
-        if (!CreateWindowExW(ex,cls,text,flags|WS_CHILD,x,y,cx,cy,parent,(HMENU)(UINT_PTR)id,module,NULL)) return FALSE;
+        /* An unsupported child control must not abort the whole dialog;
+         * keep the frame/window so the application can still run. */
+        CreateWindowExW(ex,cls,text,flags|WS_CHILD,x,y,cx,cy,parent,(HMENU)(UINT_PTR)id,module,NULL);
     }
     return !r.error;
 }
@@ -118,7 +121,9 @@ static BOOL sheet_notify(Dialog *d,UINT code,BOOL closing) {
 EXPORT BOOL WINAPI EndDialog(HWND h,INT_PTR result) {
     Dialog *d=dialog(h);
     if (!d) return FALSE;
-    d->done=TRUE; d->result=result; return TRUE;
+    d->done=TRUE; d->result=result;
+    if (d->modeless) { DestroyWindow(h); LocalFree(d); }
+    return TRUE;
 }
 static LRESULT CALLBACK dialog_proc(HWND h,UINT msg,WPARAM w,LPARAM l) {
     if (msg==WM_CREATE) {
@@ -128,6 +133,7 @@ static LRESULT CALLBACK dialog_proc(HWND h,UINT msg,WPARAM w,LPARAM l) {
     Dialog *d=dialog(h);
     if (!d) return 0;
     if (msg==WM_CLOSE || (msg==WM_KEYDOWN && w==VK_ESCAPE)) {
+        if (d->modeless) { EndDialog(h,IDCANCEL); return 0; }
         if (d->sheet) { if (sheet_notify(d,PSN_RESET,TRUE)) EndDialog(h,IDCANCEL); }
         else if (!d->proc(h,WM_COMMAND,IDCANCEL,0)) EndDialog(h,IDCANCEL);
         return 0;
@@ -161,19 +167,49 @@ static LRESULT CALLBACK dialog_proc(HWND h,UINT msg,WPARAM w,LPARAM l) {
     }
     return 0;
 }
+EXPORT HWND WINAPI CreateDialogParamW(HINSTANCE module,LPCWSTR name,HWND owner,DLGPROC proc,LPARAM param) {
+    int w,height;
+    LPCWSTR title=NULL;
+    if (!proc || !parse_template(module,name,NULL,0,&w,&height,&title)) return NULL;
+    if (!dialog_atom) {
+        WNDCLASSW wc={.lpfnWndProc=dialog_proc,.lpszClassName=L"#32770"};
+        dialog_atom=RegisterClassW(&wc);
+        if (!dialog_atom) return NULL;
+    }
+    Dialog *d=LocalAlloc(LPTR,sizeof(*d));
+    if (!d) return NULL;
+    d->proc=proc; d->modeless=TRUE;
+    WCHAR caption[128]={0};
+    if (IS_INTRESOURCE(title)) {
+        if (LoadStringW(module,(UINT_PTR)title,caption,128)) title=caption;
+        else title=L"";
+    }
+    HWND h=CreateWindowExW(0,MAKEINTRESOURCEW(dialog_atom),title,
+        WS_CAPTION|WS_SYSMENU|WS_POPUP|WS_VISIBLE,CW_USEDEFAULT,CW_USEDEFAULT,w,height+SF_TITLE_HEIGHT,
+        owner,NULL,module,d);
+    if (!h) { LocalFree(d); return NULL; }
+    if (!parse_template(module,name,h,0,NULL,NULL,NULL)) {
+        DestroyWindow(h); LocalFree(d); return NULL;
+    }
+    proc(h,WM_INITDIALOG,0,param);
+    return h;
+}
 static INT_PTR run(HINSTANCE module,LPCWSTR name,HWND owner,DLGPROC proc,LPARAM param,const PROPSHEETHEADERW *sheet) {
     int w,height;
     LPCWSTR title=NULL;
-    if (!proc || !parse_template(module,name,NULL,0,&w,&height,&title) || IS_INTRESOURCE(title)) return -1;
-    static ATOM atom;
-    if (!atom) {
+    if (!proc || !parse_template(module,name,NULL,0,&w,&height,&title)) return -1;
+    if (!dialog_atom) {
         WNDCLASSW wc={.lpfnWndProc=dialog_proc,.lpszClassName=L"#32770"};
-        atom=RegisterClassW(&wc);
-        if (!atom) return -1;
+        dialog_atom=RegisterClassW(&wc);
+        if (!dialog_atom) return -1;
     }
     Dialog d={.proc=proc,.sheet=sheet!=NULL,.result=-1};
-    WCHAR caption[128];
+    WCHAR caption[128]={0};
     LPCWSTR window_title=title;
+    if (IS_INTRESOURCE(title)) {
+        if (LoadStringW(module,(UINT_PTR)title,caption,128)) window_title=caption;
+        else window_title=L"";
+    }
     if (sheet) {
         if (sheet->pszCaption && IS_INTRESOURCE(sheet->pszCaption)) {
             if (!LoadStringW(sheet->hInstance,(UINT_PTR)sheet->pszCaption,caption,128)) return -1;
@@ -192,10 +228,12 @@ static INT_PTR run(HINSTANCE module,LPCWSTR name,HWND owner,DLGPROC proc,LPARAM 
         }
     }
     int top=sheet?36:0;
-    HWND h=CreateWindowExW(0,MAKEINTRESOURCEW(atom),window_title,
+    HWND h=CreateWindowExW(0,MAKEINTRESOURCEW(dialog_atom),window_title,
         WS_CAPTION|WS_SYSMENU|WS_POPUP,CW_USEDEFAULT,CW_USEDEFAULT,w,height+top+(sheet?48:0)+SF_TITLE_HEIGHT,
         owner,NULL,module,&d);
-    if (!h) return -1;
+    if (!h) {
+        return -1;
+    }
     if (sheet) {
         d.tab=create_control(h,0,"SYSTABCONTROL32",L"",TRUE,WS_CHILD|WS_VISIBLE,0,0,w,top);
         if (!d.tab) goto done;
@@ -231,7 +269,10 @@ static INT_PTR run(HINSTANCE module,LPCWSTR name,HWND owner,DLGPROC proc,LPARAM 
     while (!d.done) {
         MSG msg;
         int rc=GetMessageW(&msg,NULL,0,0);
-        if (rc<=0) { if (!rc) PostQuitMessage(msg.wParam); break; }
+        if (rc<=0) {
+            if (!rc) PostQuitMessage(msg.wParam);
+            break;
+        }
         TranslateMessage(&msg); DispatchMessageW(&msg);
     }
 done:

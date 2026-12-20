@@ -43,6 +43,11 @@ static void session(unsigned number,int sfos) {
     if (number) printf("SF tty%u  |  Ctrl+Alt+F1..F4\n",number);
     else if (getenv("DISPLAY")) puts("Start KDE Plasma with xstart | Alt+Esc returns to Bash");
     fflush(stdout);
+    if (number==1 && sfos && !access("/usr/local/bin/sf-login",X_OK)) {
+        pid_t pid=fork();
+        if (!pid) { execl("/usr/local/bin/sf-login","sf-login",NULL); _exit(127); }
+        if (pid>0) waitpid(pid,NULL,0);
+    }
     if (!number && getenv("SF_START_PLASMA")) {
         unsetenv("SF_START_PLASMA");
         pid_t pid=fork();

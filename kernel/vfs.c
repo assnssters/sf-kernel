@@ -513,6 +513,7 @@ int vfs_setattr(Node *n,enum Attribute attr,u64 a,u64 b) {
     }
     }
     if (attr==TRUNCATE && a>old) section_update(n,old,NULL,a-old);
+    inotify_event(n->path,attr==TRUNCATE?2:4,n->kind==DIRECTORY);
     return 0;
 }
 static bool can_modify(const char *path) {
@@ -803,6 +804,7 @@ void object_put(Object *o) {
     if (o->type==FILE_OBJ) for (unsigned i=0;i<COUNT(ranges);i++) if (ranges[i].file==o) ranges[i].file=NULL;
     release_lock(o);
     if (o->type==SOCK_OBJ) socket_free(o->private);
+    if (o->type==NOTIFY_OBJ && o->private) inotify_release(o);
     if (o->type==MEMFD_OBJ && o->private) {
         Memfd *file=o->private;
         memfd_resize(o,0); kfree(file->pages); kfree(file);
@@ -958,6 +960,8 @@ i64 random_bytes(u64 dst,size_t n) {
 }
 #endif
 i64 file_read(int fd, u64 dst, size_t n, u64 *offset) {
+    Object *notify=object(fd,NOTIFY_OBJ);
+    if (notify) return offset?-E_SPIPE:inotify_read(notify,dst,n);
     Object *timer=object(fd,TIMER_OBJ);
     if (timer) {
         if (offset) return -E_SPIPE;
@@ -1053,6 +1057,7 @@ i64 write_regular(const Task *owner,Node *node,u64 pos,const void *src,size_t n)
     if (done>0) {
         if (pos>old) section_update(node,old,NULL,pos-old);
         section_update(node,pos,node->disk?src:node->data+pos,done);
+        inotify_event(node->path,2,false);
     }
     return done;
 }

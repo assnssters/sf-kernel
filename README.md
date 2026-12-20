@@ -28,7 +28,8 @@ At `sf#`, enter `xstart` to open the native desktop. **Alt+Esc** returns to Bash
 | Build option | What the image includes |
 | --- | --- |
 | `DESKTOP=none` | Console only. Skips SF Desktop and its build dependencies. |
-| `DESKTOP=native` (default) | Lightweight X11 and Wayland session with Clock, Files, Memory and Terminal. |
+| `DESKTOP=xfce` (default) | XFCE4 panel, Xfwm4, Thunar, XFCE terminal and the native SF session. |
+| `DESKTOP=native` | Lightweight X11 and Wayland session with Clock, Files, Memory and Terminal. |
 | `DESKTOP=plasma` | KDE Plasma 6.6.7, KWin X11, Qt/KDE controls for Win32 and the native session. Requires SFOS. |
 | `WINDOWS=off` | Omits the Windows DLLs. Skips both MinGW compilers. |
 | `WINDOWS=win64` | 32 x64 DLLs for supported PE32+ programs. Requires x86-64 MinGW. |

@@ -33,7 +33,17 @@ typedef struct {
     Bitmap *image,*initial;
     DWORD *scratch;
     SIZE_T capacity;
+    HFONT font;
+    HPEN pen;
+    HBRUSH brush;
 } Context;
+typedef struct { DWORD kind; LOGFONTW logfont; BOOL stock; } SfFont;
+typedef struct { DWORD kind,color; } SfObject;
+static SfFont gui_font={OBJ_FONT,{.lfHeight=-16,.lfWeight=FW_NORMAL,.lfCharSet=DEFAULT_CHARSET},TRUE};
+static BOOL is_font(HGDIOBJ object) {
+    return object==(HGDIOBJ)&gui_font ||
+        (GlobalSize(object)>=sizeof(SfFont) && ((SfFont *)object)->kind==OBJ_FONT);
+}
 
 static Context *context(HDC h) {
     Context *dc=(void *)h;
@@ -51,6 +61,7 @@ EXPORT HGDIOBJ WINAPI GetStockObject(int index) {
         {OBJ_BRUSH,0x404040},{OBJ_BRUSH,0},{OBJ_BRUSH,CLR_INVALID}
     };
     if (index>=WHITE_BRUSH && index<=NULL_BRUSH) return brushes+index;
+    if (index==DEFAULT_GUI_FONT || index==SYSTEM_FONT) return &gui_font;
     SetLastError(ERROR_NOT_SUPPORTED); return NULL;
 }
 static Bitmap *new_bitmap(LONG w,LONG h) {
@@ -86,7 +97,19 @@ EXPORT HBITMAP WINAPI CreateDIBSection(HDC dc,const BITMAPINFO *info,UINT use,vo
     if (!b) return NULL;
     *out=b->pixels; return (HBITMAP)b;
 }
+EXPORT HBITMAP WINAPI CreateCompatibleBitmap(HDC dc,int w,int h) {
+    (void)dc;
+    return (HBITMAP)new_bitmap(w,h);
+}
 EXPORT BOOL WINAPI DeleteObject(HGDIOBJ h) {
+    if (is_font(h)) {
+        SfFont *font=(SfFont *)h;
+        if (font->stock) return TRUE;
+        return !LocalFree(font);
+    }
+    SfObject *object=h;
+    if (GlobalSize(h)>=sizeof(*object) &&
+        (object->kind==OBJ_PEN || object->kind==OBJ_BRUSH)) return !LocalFree(object);
     Bitmap *b=bitmap(h);
     if (!b) return FALSE;
     if (b->owner) { SetLastError(ERROR_BUSY); return FALSE; }
@@ -101,13 +124,46 @@ EXPORT BOOL WINAPI DeleteDC(HDC h) {
 }
 EXPORT HGDIOBJ WINAPI SelectObject(HDC h,HGDIOBJ item) {
     Context *dc=context(h);
+    if (!dc) return NULL;
+    if (is_font(item)) {
+        HFONT prev=dc->font;
+        dc->font=(HFONT)item;
+        return prev?prev:GetStockObject(DEFAULT_GUI_FONT);
+    }
+    SfObject *object=item;
+    if (GlobalSize(item)>=sizeof(*object) && object->kind==OBJ_PEN) {
+        HPEN prev=dc->pen;
+        dc->pen=(HPEN)item;
+        return prev?prev:(HPEN)GetStockObject(BLACK_PEN);
+    }
+    if (GlobalSize(item)>=sizeof(*object) && object->kind==OBJ_BRUSH) {
+        HBRUSH prev=dc->brush;
+        dc->brush=(HBRUSH)item;
+        return prev?prev:(HBRUSH)GetStockObject(WHITE_BRUSH);
+    }
     Bitmap *b=bitmap(item);
-    if (!dc || !b) return NULL;
+    if (!b) return NULL;
     if (b->owner && b->owner!=h) { SetLastError(ERROR_BUSY); return NULL; }
     Bitmap *prev=dc->image;
     if (!prev->stock) prev->owner=NULL;
     b->owner=h; dc->image=b;
     return prev;
+}
+EXPORT HFONT WINAPI CreateFontIndirectW(const LOGFONTW *logfont) {
+    if (!logfont) { SetLastError(ERROR_INVALID_PARAMETER); return NULL; }
+    SfFont *font=LocalAlloc(LPTR,sizeof(*font));
+    if (!font) return NULL;
+    font->kind=OBJ_FONT;
+    font->logfont=*logfont;
+    return (HFONT)font;
+}
+EXPORT HFONT WINAPI CreateFontW(int h,int w,int esc,int orient,int weight,DWORD italic,DWORD underline,
+    DWORD strike,DWORD charset,DWORD out,DWORD clip,DWORD quality,DWORD pitch,LPCWSTR face) {
+    LOGFONTW lf={.lfHeight=h,.lfWidth=w,.lfEscapement=esc,.lfOrientation=orient,.lfWeight=weight,
+        .lfItalic=italic,.lfUnderline=underline,.lfStrikeOut=strike,.lfCharSet=charset,
+        .lfOutPrecision=out,.lfClipPrecision=clip,.lfQuality=quality,.lfPitchAndFamily=pitch};
+    if (face) lstrcpynW(lf.lfFaceName,face,LF_FACESIZE);
+    return CreateFontIndirectW(&lf);
 }
 EXPORT HGDIOBJ WINAPI GetCurrentObject(HDC h,UINT type) {
     Context *dc=context(h);
@@ -134,6 +190,86 @@ EXPORT int WINAPI SetStretchBltMode(HDC h,int mode) {
     int prev=dc->mode; dc->mode=mode; return prev;
 }
 EXPORT BOOL WINAPI GdiFlush(void) { return TRUE; }
+static int text_width(HDC dc,int count) {
+    int height=16;
+    if (dc && dc!=SCREEN_DC) {
+        Context *ctx=context(dc);
+        if (!ctx) return 0;
+        SfFont *font=(SfFont *)ctx->font;
+        if (font && is_font((HGDIOBJ)font) && font->logfont.lfHeight)
+            height=font->logfont.lfHeight<0?-font->logfont.lfHeight:font->logfont.lfHeight;
+    }
+    return count*(height*5+4)/8;
+}
+EXPORT BOOL WINAPI GetTextExtentPointA(HDC dc,LPCSTR text,int count,LPSIZE size) {
+    if (!text || count<0 || !size) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    size->cx=text_width(dc,count); size->cy=16; return TRUE;
+}
+EXPORT BOOL WINAPI GetTextExtentPointW(HDC dc,LPCWSTR text,int count,LPSIZE size) {
+    if (!text || count<0 || !size) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    size->cx=text_width(dc,count); size->cy=16; return TRUE;
+}
+EXPORT BOOL WINAPI GetTextMetricsW(HDC dc,LPTEXTMETRICW metrics) {
+    if (!metrics || (dc && dc!=SCREEN_DC && !context(dc))) {
+        SetLastError(ERROR_INVALID_PARAMETER); return FALSE;
+    }
+    *metrics=(TEXTMETRICW){.tmHeight=16,.tmAscent=12,.tmDescent=4,.tmAveCharWidth=10,
+        .tmMaxCharWidth=16,.tmWeight=FW_NORMAL,.tmFirstChar=32,.tmLastChar=255,
+        .tmDefaultChar='?',.tmBreakChar=' ',.tmPitchAndFamily=TMPF_TRUETYPE,.tmCharSet=DEFAULT_CHARSET};
+    return TRUE;
+}
+EXPORT int WINAPI SetBkMode(HDC dc,int mode) {
+    if (!dc || (mode!=TRANSPARENT && mode!=OPAQUE)) { SetLastError(ERROR_INVALID_PARAMETER); return 0; }
+    return OPAQUE;
+}
+EXPORT COLORREF WINAPI SetTextColor(HDC dc,COLORREF color) {
+    (void)color;
+    if (!dc) { SetLastError(ERROR_INVALID_HANDLE); return CLR_INVALID; }
+    return RGB(0,0,0);
+}
+EXPORT HPEN WINAPI CreatePen(int style,int width,COLORREF color) {
+    (void)style; (void)width;
+    SfObject *pen=LocalAlloc(LPTR,sizeof(*pen));
+    if (pen) { pen->kind=OBJ_PEN; pen->color=color; }
+    return (HPEN)pen;
+}
+EXPORT HBRUSH WINAPI CreateSolidBrush(COLORREF color) {
+    SfObject *brush=LocalAlloc(LPTR,sizeof(*brush));
+    if (brush) { brush->kind=OBJ_BRUSH; brush->color=color; }
+    return (HBRUSH)brush;
+}
+EXPORT int WINAPI ExcludeClipRect(HDC dc,int left,int top,int right,int bottom) {
+    (void)dc; (void)left; (void)top; (void)right; (void)bottom;
+    return SIMPLEREGION;
+}
+EXPORT BOOL WINAPI ExtTextOutW(HDC dc,int x,int y,UINT opts,const RECT *rect,LPCWSTR text,UINT count,const INT *dx) {
+    (void)dc; (void)x; (void)y; (void)opts; (void)rect; (void)text; (void)count; (void)dx;
+    return TRUE;
+}
+EXPORT BOOL WINAPI LineTo(HDC dc,int x,int y) {
+    (void)dc; (void)x; (void)y;
+    return TRUE;
+}
+EXPORT BOOL WINAPI MoveToEx(HDC dc,int x,int y,LPPOINT pt) {
+    (void)dc; (void)x; (void)y; (void)pt;
+    return TRUE;
+}
+EXPORT int WINAPI SaveDC(HDC dc) {
+    (void)dc;
+    return 1;
+}
+EXPORT BOOL WINAPI RestoreDC(HDC dc,int saved) {
+    (void)dc; (void)saved;
+    return TRUE;
+}
+EXPORT COLORREF WINAPI SetBkColor(HDC dc,COLORREF color) {
+    (void)dc; (void)color;
+    return RGB(0,0,0);
+}
+EXPORT COLORREF WINAPI SetPixel(HDC dc,int x,int y,COLORREF color) {
+    (void)dc; (void)x; (void)y; (void)color;
+    return CLR_INVALID;
+}
 static DWORD *pixel(Bitmap *b,int x,int y) { return b->pixels+(b->bottom_up?b->h-y-1:y)*b->w+x; }
 static BOOL capture(DWORD *out,int x,int y,int w,int h) {
     SfCapture r={x,y,w,h,(ULONG_PTR)out};

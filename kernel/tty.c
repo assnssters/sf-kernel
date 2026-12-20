@@ -363,7 +363,18 @@ int tty_ioctl(int fd,unsigned request,u64 ptr) {
     if (!p && (request==SF_DISPLAY_INFO || request==SF_DISPLAY_CAPTURE))
         return current->tty==o->tty?display_read(request,ptr):-E_ACCES;
     if (!p && request>=SF_DISPLAY_OPEN && request<=SF_DISPLAY_ITEMS) {
-        if (current->tty!=o->tty || (request==SF_DISPLAY_OPEN && t->foreground!=current->pgid)) return -E_ACCES;
+        if (current->tty!=o->tty) return -E_ACCES;
+        if (request==SF_DISPLAY_OPEN) {
+            if (t->foreground!=current->pgid) return -E_ACCES;
+        } else if (display_active(o->tty)) {
+            if (!current->files) return -E_ACCES;
+            bool owns_display=false;
+            for (unsigned i=0;i<MAX_FD;i++) {
+                Object *fd=current->files->slot[i];
+                if (fd==o) { owns_display=true; break; }
+            }
+            if (!owns_display) return -E_ACCES;
+        } else if (request!=SF_DISPLAY_CLOSE) return -E_ACCES;
         return display_ioctl(o->tty,request,ptr);
     }
 #endif
