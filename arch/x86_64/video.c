@@ -132,7 +132,10 @@ void video_switch(unsigned index) {
         if (width!=display.mode.width || height!=display.mode.height) mode(display.mode.width,display.mode.height);
         display_input(index,(SfInput){.type=SF_REPAINT}); return;
     }
-    if (width!=640 || height!=480) mode(640,480);
+    /* Keep a running graphical display's mode: resizing here would make its
+       next flip fail and tear the session down when another tty is shown.
+       The text console still draws at the current resolution. */
+    if (!display.pid && (width!=640 || height!=480)) mode(640,480);
     rect(0,0,width,height,0);
     for (unsigned y=0;y<ROWS;y++) for (unsigned x=0;x<COLS;x++)
         if (shown->cells[y][x]) cell(shown,x,y);

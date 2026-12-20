@@ -213,7 +213,7 @@ typedef struct Packet {
 } Packet;
 typedef struct Socket {
     int type,error;
-    bool connected,pending,eof,listen,shutdown,recverr,local_dgram,passcred;
+    bool connected,pending,eof,listen,shutdown,recverr,local_dgram,passcred,local_seqpacket;
     struct tcp_pcb *tcp;
     struct udp_pcb *udp;
     struct raw_pcb *raw;
@@ -233,7 +233,7 @@ typedef struct { u16 family,pad; u32 pid,groups; } NetlinkAddress;
 static bool allowed(const Socket *s) {
     return s->type==LOCAL || (permitted(NETWORK) && (!s->raw || permitted(RAW_SOCKET)));
 }
-static bool message_socket(const Socket *s) { return s->udp || s->raw || s->local_dgram || s->type==ROUTE; }
+static bool message_socket(const Socket *s) { return s->udp || s->raw || s->local_dgram || s->local_seqpacket || s->type==ROUTE; }
 int socket_ioctl(Object *o,unsigned request,u64 ptr) {
     Socket *s=o->private;
     if (!allowed(s)) return -E_ACCES;
@@ -697,11 +697,13 @@ i64 socket_call(Syscall *f) {
         return create_socket(type,b,c);
     }
     if (nr==53) {
-        if (a!=1 || ((b&15)!=STREAM && (b&15)!=DGRAM) || c) return -97;
+        int stype=b&15;
+        if (a!=1 || (stype!=STREAM && stype!=DGRAM && stype!=5) || c) return -97;
         if (!vm_check(current->vm,d,8,RW)) return -E_FAULT;
         int pair[2]; pair[0]=create_socket(LOCAL,b,0); if (pair[0]<0) return pair[0];
         pair[1]=create_socket(LOCAL,b,0); if (pair[1]<0) { close_fd(pair[0]); return pair[1]; }
         Socket *left=object(pair[0],SOCK_OBJ)->private,*right=object(pair[1],SOCK_OBJ)->private;
+        if (stype==5) left->local_seqpacket=right->local_seqpacket=true;
         left->peer=right; right->peer=left; left->peer_pid=right->peer_pid=current->pid;
         left->peer_uid=right->uid; left->peer_gid=right->gid;
         right->peer_uid=left->uid; right->peer_gid=left->gid;
@@ -767,13 +769,23 @@ i64 socket_call(Syscall *f) {
     }
     if (nr==54 || nr==55) {
         int val=0; u32 size=4;
+        if (b==1 && (c==20 || c==21)) {
+            /* SO_RCVTIMEO/SO_SNDTIMEO carry a timeval, not an int. The
+             * runtime does not implement timeouts, so they read as zero and
+             * any requested value is accepted without effect. */
+            struct { i64 sec, usec; } tv = {0, 0};
+            if (!copyin(&size,e,4)) return -E_FAULT;
+            if (nr==55) return copyout(d,&tv,sizeof(tv)) && copyout(e,&(u32){sizeof(tv)},4) ? 0 : -E_FAULT;
+            if (size<8) return -E_INVAL;
+            return 0;
+        }
         if (nr==55) {
             if (b==0 && c==11 && s->udp) val=s->recverr;
             else if (b==0 && c==2 && s->raw) val=s->raw->ttl;
             else if (b==1 && c==2 && s->tcp) val=!!ip_get_option(s->tcp,SOF_REUSEADDR);
             else if (b==1 && c==2 && s->udp) val=!!ip_get_option(s->udp,SOF_REUSEADDR);
             else if (b==1 && c==4) { val=s->error; s->error=0; }
-            else if (b==1 && c==3) val=s->type==LOCAL?(s->local_dgram?DGRAM:STREAM):s->type;
+            else if (b==1 && c==3) val=s->type==LOCAL?(s->local_seqpacket?5:s->local_dgram?DGRAM:STREAM):s->type;
             else if (b==1 && (c==7 || c==8)) val=32768;
             else if (b==1 && c==9 && s->tcp) val=!!ip_get_option(s->tcp,SOF_KEEPALIVE);
             else return -92;

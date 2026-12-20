@@ -1,4 +1,5 @@
 #include "kernel.h"
+#include "nt_files.h"
 
 /* x86-64 Linux syscall register order: rdi, rsi, rdx, r10, r8, r9. */
 struct Timespec { i64 sec, nsec; };
@@ -504,6 +505,14 @@ static i64 dispatch(Syscall *f) {
     case 13: return sigaction(a,b,c,d);
     case 14: return sigmask(a,b,c,d);
     case 16: {
+        /* FIONBIO is generic: Rust and glibc set it on pipes as well as sockets. */
+        if (b==SF_FIONBIO && a<MAX_FD && current->files->slot[a]) {
+            Object *o=current->files->slot[a];
+            int enabled;
+            if (!copyin(&enabled,c,sizeof(enabled))) return -E_FAULT;
+            o->flags=(o->flags&~2048u)|(enabled?2048:0);
+            return 0;
+        }
         Object *file=object(a,FILE_OBJ);
         if (file && file->node->kind==BLOCKDEV) return block_ioctl(file->node,b,c);
 #ifndef __aarch64__

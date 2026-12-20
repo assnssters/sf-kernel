@@ -68,7 +68,10 @@ static int control(Object *o,int op,int fd,u64 ptr) {
     if ((unsigned)fd>=MAX_FD || !current->files->slot[fd]) return -E_BADF;
     Object *target=current->files->slot[fd];
     if (o==target || op<1 || op>3) return -E_INVAL;
-    if ((target->type==FILE_OBJ && !is_tty(target->node)) || target->type==MEMFD_OBJ) return -E_PERM;
+    /* Linux polls pipes, sockets, ttys and character devices; only regular
+     * files and directories are rejected with EPERM. */
+    if (target->type==MEMFD_OBJ || (target->type==FILE_OBJ && target->node &&
+        (target->node->kind==REGULAR || target->node->kind==DIRECTORY))) return -E_PERM;
     Epoll *ep=o->private;
     Watch *slot=NULL,*found=NULL;
     for (int i=0;i<MAX_FD;i++) {

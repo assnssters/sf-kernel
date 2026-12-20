@@ -179,7 +179,12 @@ _Noreturn void run_init(void) {
     char path[PATH_MAX]="/init";
     if (external_root) {
         Node *cfg=lookup("/.sfroot",false);
-        const char *p=(const char *)cfg->data,*end=p+cfg->size;
+        /* The config file is not NUL-terminated: copy it so the option and
+         * argument strings below can be read as C strings safely. */
+        static char config[4096];
+        unsigned size=cfg->size<sizeof(config)-1?cfg->size:sizeof(config)-1;
+        memcpy(config,cfg->data,size); config[size]=0;
+        const char *p=config,*end=p+size;
         strace_enabled=equal(p,"sf.strace=1");
         host_stdio=equal(p,"sf.exe") || equal(p,"sf.exe.stdin");
         quiet_exec=host_stdio || equal(p,"sf.quiet=1");
