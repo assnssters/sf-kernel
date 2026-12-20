@@ -167,7 +167,7 @@ enum { E_PERM=1, E_NOENT=2, E_SRCH=3, E_INTR=4, E_IO=5, E_NXIO=6, E_2BIG=7, E_NO
 
 #define PATH_MAX 192
 #define MAX_FD 64
-#define MAX_TASK 64
+#define MAX_TASK 256
 enum Permission { DISK_WRITE, NETWORK, RAW_SOCKET, WRITE_EXEC, MOUNT_FS, REGISTRY_WRITE, SERVICE_CONTROL,
                   SCREEN_CAPTURE, PERMISSION_COUNT };
 void policy_init(void);

@@ -5,6 +5,12 @@ Mỗi mục là một thay đổi đã kiểm tra (build sạch + test/boot khi 
 
 ## 2026-12-20
 
+### kernel: raise MAX_TASK and keep file_read scratch off the stack
+- `include/kernel.h` (`MAX_TASK 64→256`), `kernel/vfs.c` (`file_read`)
+- Một phiên XFCE bình thường đã dùng ~50 task; thread của mỗi GTK app cộng loader glycin làm tràn 64 slot nên `clone` trả `EAGAIN` và glycin panic ("cannot spawn async-io thread").
+- Buffer sinh văn bản `/proc`/`/sys` (kích thước `MAX_TASK*(PATH_MAX+16)`, lớn hơn nữa khi tăng MAX_TASK) được cấp phát bằng `kmalloc` thay vì để trên kernel stack 128 KiB.
+- Chứng cứ: sau sửa, `folder.svg: 120x128 ok`, `application-x-generic.png: 16x16 ok`, panel/xfwm4/xfdesktop sống, 0 libwnck assertion; ảnh /tmp/opencode/icon-png/accept-desktop.png.
+
 ### kernel: prctl PDEATHSIG, statx on special fds, memfd seals, SCM_RIGHTS sockets
 - `kernel/linux.c`, `kernel/task.c`, `kernel/exec.c`, `kernel/net.c`, `kernel/memfd.c`, `include/kernel.h`
 - `PR_SET/GET_PDEATHSIG` (prctl 1/2) trước đây trả `-EINVAL`, làm `pre_exec` của Rust `Command::spawn` thất bại nên glycin loader không spawn. Thêm bảng phụ 64 slot `{tid, sig}`, gửi signal khi cha chết, xoá khi exec/reap.

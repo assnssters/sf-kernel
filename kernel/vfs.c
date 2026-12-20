@@ -1005,20 +1005,28 @@ i64 file_read(int fd, u64 dst, size_t n, u64 *offset) {
     if (node->disk && !node_load(node)) return -E_IO;
     const u8 *data = node->data;
     size_t size = node->size;
-    char generated[MAX_TASK*(PATH_MAX+16)];
+    /* Generated text can be as large as one entry per task; keep it off the
+     * small kernel stack. */
+    const size_t generated_size = MAX_TASK*(PATH_MAX+16);
+    char *generated = NULL;
+    if (node->kind==PROC || node->kind==SYSINFO || node->kind==MEMINFO ||
+        node->kind==NETDEV || node->kind==ROUTES || node->kind==PROCS || node->kind==MOUNTS) {
+        generated = kmalloc(generated_size);
+        if (!generated) return -E_NOMEM;
+    }
     if (node->kind==PROC || node->kind==SYSINFO) {
-        int rc=node->kind==PROC?proc_read(node,generated,sizeof(generated)):sysfs_read(node,generated,sizeof(generated));
-        if (rc<0) return rc;
+        int rc=node->kind==PROC?proc_read(node,generated,generated_size):sysfs_read(node,generated,generated_size);
+        if (rc<0) { kfree(generated); return rc; }
         size=rc; data=(u8 *)generated;
     }
     if (node->kind==MEMINFO) {
-        size=memory_info(generated,sizeof(generated),NULL); data=(u8 *)generated;
+        size=memory_info(generated,generated_size,NULL); data=(u8 *)generated;
     }
     if (node->kind==NETDEV || node->kind==ROUTES) {
-        size=net_proc(generated,sizeof(generated),node->kind==ROUTES); data=(u8 *)generated;
+        size=net_proc(generated,generated_size,node->kind==ROUTES); data=(u8 *)generated;
     }
     if (node->kind==PROCS || node->kind==MOUNTS) {
-        size=node->kind==PROCS ? process_list(generated,sizeof(generated)) : mount_list(generated,false);
+        size=node->kind==PROCS ? process_list(generated,generated_size) : mount_list(generated,false);
         data=(u8 *)generated;
     }
     u8 digits[24];
@@ -1031,12 +1039,13 @@ i64 file_read(int fd, u64 dst, size_t n, u64 *offset) {
         size = sizeof(digits)-p;
     }
     u64 *pos = offset ? offset : &o->pos;
-    if (*pos >= size) return 0;
+    if (*pos >= size) { kfree(generated); return 0; }
     n = MIN(n, size - *pos);
     if (node->kind==REGULAR || node->kind==TMPFILE) {
-        if (!vm_check(current->vm,dst,n,RW)) return -E_FAULT;
+        if (!vm_check(current->vm,dst,n,RW)) { kfree(generated); return -E_FAULT; }
         read_regular(node,*pos,(void *)dst,n);
-    } else if (!copyout(dst, data + *pos, n)) return -E_FAULT;
+    } else if (!copyout(dst, data + *pos, n)) { kfree(generated); return -E_FAULT; }
+    kfree(generated);
     *pos += n;
     return n;
 }
