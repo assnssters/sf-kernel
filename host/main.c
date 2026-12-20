@@ -48,7 +48,10 @@ static void usage(int status) {
         "  --boot FILE.cpio        supply SF init and desktop programs for a separate root\n"
         "  --wine DIR              use the wine-runtime bundle for EXE, MSI and Plasma\n"
         "  --snapshot              discard image changes at exit\n"
-        "  --backend ptrace|sigsys|native   -b HOST:GUEST   -w DIR   -0\n");
+        "  --backend sigsys|native trap with seccomp or use host calls (default ptrace)\n"
+        "  -b HOST:GUEST           mount HOST from the host at GUEST in the guest\n"
+        "  -w DIR                  set the guest working directory\n"
+        "  -0                      use HOME=/root and USER=root instead of the host identity\n");
     exit(status);
 }
 static int wait_child(pid_t pid) {

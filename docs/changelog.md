@@ -5,6 +5,11 @@ Mỗi mục là một thay đổi đã kiểm tra (build sạch + test/boot khi 
 
 ## 2026-12-20
 
+### host: sfrun --help matches the options
+- `host/main.c`
+- `-b`, `-w`, `-0` hoạt động nhưng chỉ nằm gộp một dòng với `--backend`; nay mỗi option có dòng mô tả. `--backend` ghi đúng `sigsys|native` (mặc định là ptrace khi không truyền flag; truyền `ptrace` bị từ chối).
+- Chứng cứ: `flock … make -j2 sfrun` sạch với `-Werror`; `./sfrun --help` exit 0, `--backend ptrace` exit 2.
+
 ### aarch64: build and boot the ARM64 kernel
 - `kernel/sfpkg.c`
 - `descriptor`/`descriptor_size` chỉ dùng trong `#ifndef __aarch64__`; đưa khai báo vào cùng điều kiện để `-Werror=unused-variable` không chặn build ARM.
