@@ -5,6 +5,11 @@ Mỗi mục là một thay đổi đã kiểm tra (build sạch + test/boot khi 
 
 ## 2026-12-20
 
+### runtime: Task Manager opens a populated window
+- `runtime/windialog.c`, `runtime/winlist.c`, `runtime/controls.c`, `runtime/controls.h`, `runtime/user32.c`
+- Cửa sổ taskmgr được tạo nhưng trông trống vì 4 lỗi: template dialog `MENU` bị bỏ qua; dialog `WS_CHILD|DS_CONTROL` không được nhúng làm trang; `TCM_SETCURFOCUS` không gửi `TCN_SELCHANGE`; `SetWindowPos`/`MoveWindow`/`GetWindowRect`/`ShowWindow` từ chối vị trí/handle của trang.
+- Chứng cứ: ảnh /tmp/opencode/tm5/taskmgr-window.png – menu bar, tab strip, bảng Task/Status và các nút hiển thị đúng. Danh sách task còn trống vì API liệt kê tiến trình mới được stub.
+
 ### runtime: complete the DLL imports of the shipped Windows apps
 - `runtime/*.c`, `*.def`, `runtime/modules.txt`, `Makefile`
 - Rà import của các exe trong `build/wine/apps` so với export runtime (`tools/winapi.py --check`) và thêm các hàm thiếu: gdi32 (Rectangle, Ellipse, TextOutW, StartDocW/EndDoc/StartPage/EndPage, EnumFontFamiliesExW, region/clip...), user32 (capture/focus, scroll, window placement, hooks, accelerator, MDI, dialog helpers...), shlwapi (StrCmpNW, PathRemoveExtensionW, StrRetTo...), comctl32 (ImageList, CreateToolbarEx, subclass, DSA), shell32 (DragQueryFileW, SHGetFolderPathW, IL* ordinals), kernel32 (atoms, GetPrivateProfileStringW), winlocale (FormatMessageA...), advapi32 (RegDeleteKeyExW, IsTextUnicode), ole32 (CoGetMalloc, CLSIDFromString), winextra, và các DLL mới `comdlg32.c`, `version.c`, `mpr.c`.

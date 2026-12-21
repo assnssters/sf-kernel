@@ -40,6 +40,16 @@ typedef struct {
 static ATOM dialog_atom;
 static LRESULT CALLBACK dialog_proc(HWND h,UINT msg,WPARAM w,LPARAM l);
 static Dialog *dialog(HWND h) { return (Dialog *)GetWindowLongPtrW(h,GWLP_USERDATA); }
+/* Read only the header style, for deciding how a dialog should be hosted. */
+static DWORD template_style(HINSTANCE module,LPCWSTR name) {
+    HRSRC res=FindResourceW(module,name,MAKEINTRESOURCEW(5));
+    const WORD *data=res?LockResource(LoadResource(module,res)):NULL;
+    if (!data) return 0;
+    Reader r={.p=data,.end=data+SizeofResource(module,res)/2};
+    DWORD style=dword(&r);
+    if (style==0xffff0001) { dword(&r); dword(&r); style=dword(&r); }
+    return r.error?0:style;
+}
 static BOOL parse_template(HINSTANCE module,LPCWSTR name,HWND parent,int top,
                            int *width,int *height,LPCWSTR *caption) {
     HRSRC res=FindResourceW(module,name,MAKEINTRESOURCEW(5));
@@ -53,7 +63,8 @@ static BOOL parse_template(HINSTANCE module,LPCWSTR name,HWND parent,int top,
     unsigned count=word(&r);
     word(&r); word(&r);
     int w=word(&r)*2,h=word(&r)*2;
-    field(&r); field(&r);
+    LPCWSTR menu=field(&r);
+    field(&r);
     LPCWSTR title=field(&r);
     if (style&DS_SETFONT) { word(&r); if (extended) dword(&r); field(&r); }
     if (r.error || count>SF_CONTROL_COUNT || w<1 || h<1) return FALSE;
@@ -75,6 +86,12 @@ static BOOL parse_template(HINSTANCE module,LPCWSTR name,HWND parent,int top,
         /* An unsupported child control must not abort the whole dialog;
          * keep the frame/window so the application can still run. */
         CreateWindowExW(ex,cls,text,flags|WS_CHILD,x,y,cx,cy,parent,(HMENU)(UINT_PTR)id,module,NULL);
+    }
+    /* Attach the template's menu after the children so its bar control is
+     * the last child and the client area is measured without it. */
+    if (!r.error && menu && (IS_INTRESOURCE(menu) || *menu)) {
+        HMENU bar=LoadMenuW(module,menu);
+        if (bar) SetMenu(parent,bar);
     }
     return !r.error;
 }
@@ -183,6 +200,22 @@ EXPORT HWND WINAPI CreateDialogParamW(HINSTANCE module,LPCWSTR name,HWND owner,D
     if (IS_INTRESOURCE(title)) {
         if (LoadStringW(module,(UINT_PTR)title,caption,128)) title=caption;
         else title=L"";
+    }
+    /* DS_CONTROL pages (taskmgr's tab pages, notepad's edit page) are child
+     * dialogs meant to be embedded in an owner, never shown as top-level
+     * windows. Keep them in the owner's control stack so their controls are
+     * clipped to it and hidden/shown with the tab. */
+    if (owner && IsWindow(owner) && (template_style(module,name)&(WS_CHILD|DS_CONTROL))) {
+        HWND page=create_page(owner,proc);
+        if (!page) { LocalFree(d); return NULL; }
+        if (!parse_template(module,name,page,0,NULL,NULL,NULL)) {
+            destroy_page(page); LocalFree(d); return NULL;
+        }
+        proc(page,WM_INITDIALOG,0,param);
+        /* A DS_CONTROL page starts hidden unless the template says otherwise;
+         * the tab's selection decides which page is visible. */
+        if (template_style(module,name)&WS_VISIBLE) show_page(page,TRUE);
+        return page;
     }
     HWND h=CreateWindowExW(0,MAKEINTRESOURCEW(dialog_atom),title,
         WS_CAPTION|WS_SYSMENU|WS_POPUP|WS_VISIBLE,CW_USEDEFAULT,CW_USEDEFAULT,w,height+SF_TITLE_HEIGHT,

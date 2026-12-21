@@ -10,7 +10,7 @@
 /* Use generation-tagged local handles. A queued notification for a destroyed
  * control must never be delivered to its replacement, even with the same ID. */
 typedef struct { HWND parent,window; uint32_t token,id; BOOL visible; } Child;
-typedef struct { HWND handle,window; DLGPROC proc; LONG_PTR user,result; BOOL visible; } Page;
+typedef struct { HWND handle,window; DLGPROC proc; LONG_PTR user,result; BOOL visible; int x,y; } Page;
 static Child children[SF_CONTROL_COUNT];
 static Page pages[16];
 static uint32_t page_serial;
@@ -52,7 +52,24 @@ BOOL show_page(HWND h,BOOL visible) {
     BOOL ok=TRUE;
     for (unsigned i=0;i<SF_CONTROL_COUNT;i++) if (children[i].parent==h) {
         SfControl c;
+        if (!get_control(handle(children[i].token),&c) || !set_control(handle(children[i].token),&c)) ok=FALSE;
+    }
+    return ok;
+}
+/* Controls of an embedded page live in the owner's coordinate space, so a
+ * page move shifts every control by the difference. Keeping the applied
+ * offset makes repeated moves with the same position a no-op. */
+BOOL move_page(HWND h,int x,int y) {
+    Page *page=find_page(h);
+    if (!page) return FALSE;
+    int dx=x-page->x,dy=y-page->y;
+    page->x=x; page->y=y;
+    if (!dx && !dy) return TRUE;
+    BOOL ok=TRUE;
+    for (unsigned i=0;i<SF_CONTROL_COUNT;i++) if (children[i].parent==h) {
+        SfControl c;
         if (!get_control(handle(children[i].token),&c)) { ok=FALSE; continue; }
+        c.x+=dx; c.y+=dy;
         if (!set_control(handle(children[i].token),&c)) ok=FALSE;
     }
     return ok;
@@ -189,6 +206,7 @@ EXPORT BOOL WINAPI EnableWindow(HWND h,BOOL enabled) {
 }
 EXPORT BOOL WINAPI MoveWindow(HWND h,int x,int y,int w,int height,BOOL repaint) {
     (void)repaint;
+    if (is_page(h) && w>=0 && height>=0) return move_page(h,x,y);
     SfControl c;
     if (w<0 || height<0 || !get_control(h,&c)) return FALSE;
     if (c.kind==SF_STATUS) {

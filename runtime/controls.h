@@ -7,6 +7,7 @@ BOOL is_page(HWND);
 HWND create_page(HWND,DLGPROC);
 void destroy_page(HWND);
 BOOL show_page(HWND,BOOL);
+BOOL move_page(HWND,int,int);
 HWND page_window(HWND);
 LRESULT page_message(HWND,UINT,WPARAM,LPARAM);
 LONG_PTR page_long(HWND,int,LONG_PTR,BOOL);

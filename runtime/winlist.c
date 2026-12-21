@@ -147,6 +147,16 @@ LRESULT list_message(HWND h,SfControl *c,UINT msg,WPARAM w,LPARAM l) {
         if (!set_control(h,c)) return -1;
         return old;
     }
+    /* Focus alone (TCM_SETCURFOCUS) does not change the selection, but a tab
+     * that gains focus reports it as a selection change, and taskmgr shows a
+     * page in response. Wine sends this notification synchronously. */
+    case TCM_SETCURFOCUS: {
+        if (c->kind!=SF_TAB || w>=view->count) return 0;
+        if (c->checked!=w) { c->checked=w; if (!set_control(h,c)) return 0; }
+        NMHDR notify={h,c->id,TCN_SELCHANGE};
+        SendMessageW(GetParent(h),WM_NOTIFY,c->id,(LPARAM)&notify);
+        return 0;
+    }
     case TCM_INSERTITEMW: {
         const TCITEMW *tab=(const void *)l;
         if (c->kind!=SF_TAB || !tab || !(tab->mask&TCIF_TEXT) || !tab->pszText || view->count==SF_ROWS || w>view->count) return -1;

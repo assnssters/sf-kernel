@@ -309,6 +309,7 @@ EXPORT HWND WINAPI CreateWindowExA(DWORD extra,LPCSTR cls,LPCSTR title,DWORD sty
     return create_window(extra,cls,title,style,x,y,w,h,parent,menu,instance,arg,NULL);
 }
 EXPORT BOOL WINAPI ShowWindow(HWND handle, int cmd) {
+    if (is_page(handle)) return show_page(handle,cmd!=SW_HIDE);
     if (is_control(handle)) return show_control(handle,cmd!=SW_HIDE);
     Window *win = find_window(handle);
     if (!win || !NtUserShowWindow(handle,cmd)) return FALSE;
@@ -605,6 +606,7 @@ EXPORT BOOL WINAPI GetWindowRect(HWND handle,LPRECT rect) {
         *rect=(RECT){control.x,control.y+SF_TITLE_HEIGHT,control.x+control.w,control.y+control.h+SF_TITLE_HEIGHT};
         return TRUE;
     }
+    if (is_page(handle)) { *rect=(RECT){0,SF_TITLE_HEIGHT,0,SF_TITLE_HEIGHT}; return TRUE; }
     SetLastError(ERROR_INVALID_WINDOW_HANDLE);
     return FALSE;
 }
@@ -651,7 +653,8 @@ EXPORT BOOL WINAPI OpenIcon(HWND handle) {
 EXPORT BOOL WINAPI SetWindowPos(HWND handle,HWND after,int x,int y,int width,int height,UINT flags) {
     (void)after;
     if (!IsWindow(handle)) { SetLastError(ERROR_INVALID_WINDOW_HANDLE); return FALSE; }
-    if (!(flags&(SWP_NOMOVE|SWP_NOOWNERZORDER)) && (x || y)) {
+    if (is_page(handle) && !(flags&SWP_NOMOVE)) move_page(handle,x,y);
+    else if (!(flags&(SWP_NOMOVE|SWP_NOOWNERZORDER)) && (x || y)) {
         SetLastError(ERROR_NOT_SUPPORTED); return FALSE;
     }
     if (!(flags&SWP_NOSIZE) && (width<1 || height<1)) {
