@@ -460,3 +460,48 @@ EXPORT DWORD WINAPI FormatMessageW(DWORD flags,LPCVOID src,DWORD id,DWORD lang,L
     if (allocated) *allocated=dst;
     return n;
 }
+EXPORT DWORD WINAPI FormatMessageA(DWORD flags,LPCVOID src,DWORD id,DWORD lang,LPSTR dst,DWORD size,va_list *args) {
+    WCHAR text[1024];
+    LPWSTR wide=dst&&(flags&FORMAT_MESSAGE_ALLOCATE_BUFFER)?NULL:text;
+    DWORD cap=wide?sizeof(text)/sizeof(*text):size;
+    DWORD n=FormatMessageW(flags,src,id,lang,wide,cap,args);
+    if (!n) return 0;
+    if (flags&FORMAT_MESSAGE_ALLOCATE_BUFFER) {
+        int bytes=WideCharToMultiByte(CP_ACP,0,wide,n,NULL,0,NULL,NULL);
+        char *out=bytes?LocalAlloc(LMEM_FIXED,bytes+1):NULL;
+        if (!out || !WideCharToMultiByte(CP_ACP,0,wide,n,out,bytes,NULL,NULL)) {
+            if (out) LocalFree(out);
+            LocalFree(wide);
+            SetLastError(ERROR_NOT_ENOUGH_MEMORY); return 0;
+        }
+        out[bytes]=0;
+        LocalFree(wide);
+        *(LPSTR *)dst=out;
+        return bytes;
+    }
+    int bytes=WideCharToMultiByte(CP_ACP,0,wide,n,dst,size-1,NULL,NULL);
+    if (!bytes) { SetLastError(ERROR_INSUFFICIENT_BUFFER); return 0; }
+    dst[bytes]=0;
+    return bytes;
+}
+EXPORT LANGID WINAPI GetUserDefaultLangID(void) { return 0x409; }
+EXPORT LANGID WINAPI GetSystemDefaultLangID(void) { return 0x409; }
+EXPORT BOOL WINAPI GetCPInfoExW(UINT cp,DWORD flags,LPCPINFOEXW info) {
+    (void)flags;
+    CPINFO starter;
+    if (!info || !GetCPInfo(cp,&starter)) {
+        if (!info) SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    if (cp==CP_OEMCP) cp=GetOEMCP();
+    if (cp==CP_ACP || cp==CP_THREAD_ACP) cp=GetACP();
+    *info=(CPINFOEXW){0};
+    info->CodePage=cp;
+    info->MaxCharSize=starter.MaxCharSize;
+    for (unsigned i=0;i<sizeof(info->DefaultChar);i++) info->DefaultChar[i]=starter.DefaultChar[i];
+    if (cp==CP_UTF8) lstrcpyW(info->CodePageName,L"UTF-8");
+    else if (cp==437) lstrcpyW(info->CodePageName,L"OEM United States");
+    else if (cp==1252) lstrcpyW(info->CodePageName,L"Western European (Windows)");
+    info->UnicodeDefaultChar='?';
+    return TRUE;
+}

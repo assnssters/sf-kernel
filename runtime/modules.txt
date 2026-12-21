@@ -7,6 +7,7 @@ crypt32.dll
 cryptui.dll
 gdi32.dll
 iphlpapi.dll
+mpr.dll
 kernel32.dll
 kernelbase.dll
 msvcrt.dll
@@ -26,6 +27,7 @@ ucrtbase.dll
 urlmon.dll
 user32.dll
 userenv.dll
+version.dll
 vcruntime140.dll
 wininet.dll
 winmm.dll

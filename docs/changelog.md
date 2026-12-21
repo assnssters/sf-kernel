@@ -5,6 +5,11 @@ Mỗi mục là một thay đổi đã kiểm tra (build sạch + test/boot khi 
 
 ## 2026-12-20
 
+### runtime: complete the DLL imports of the shipped Windows apps
+- `runtime/*.c`, `*.def`, `runtime/modules.txt`, `Makefile`
+- Rà import của các exe trong `build/wine/apps` so với export runtime (`tools/winapi.py --check`) và thêm các hàm thiếu: gdi32 (Rectangle, Ellipse, TextOutW, StartDocW/EndDoc/StartPage/EndPage, EnumFontFamiliesExW, region/clip...), user32 (capture/focus, scroll, window placement, hooks, accelerator, MDI, dialog helpers...), shlwapi (StrCmpNW, PathRemoveExtensionW, StrRetTo...), comctl32 (ImageList, CreateToolbarEx, subclass, DSA), shell32 (DragQueryFileW, SHGetFolderPathW, IL* ordinals), kernel32 (atoms, GetPrivateProfileStringW), winlocale (FormatMessageA...), advapi32 (RegDeleteKeyExW, IsTextUnicode), ole32 (CoGetMalloc, CLSIDFromString), winextra, và các DLL mới `comdlg32.c`, `version.c`, `mpr.c`.
+- Chứng cứ: build sạch; boot smoke chạy cả 5 app, không còn dòng `[pe] unresolved` nào cho taskmgr, winefile, explorer, regedit, notepad.
+
 ### host: sfrun --help matches the options
 - `host/main.c`
 - `-b`, `-w`, `-0` hoạt động nhưng chỉ nằm gộp một dòng với `--backend`; nay mỗi option có dòng mô tả. `--backend` ghi đúng `sigsys|native` (mặc định là ptrace khi không truyền flag; truyền `ptrace` bị từ chối).

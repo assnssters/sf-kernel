@@ -3,6 +3,8 @@
 #define _SHLWAPI_
 #include <shlwapi.h>
 #include <winreg.h>
+#include <shlobj.h>
+#include <stdarg.h>
 #include <string.h>
 
 #define EXPORT __declspec(dllexport)
@@ -150,5 +152,114 @@ EXPORT LONG WINAPI SHRegGetUSValueW(LPCWSTR key,LPCWSTR name,LPDWORD type,void *
         if (type) *type=REG_SZ;
         return ERROR_SUCCESS;
     }
+    return rc;
+}
+EXPORT int WINAPI StrCmpNW(LPCWSTR a,LPCWSTR b,int n) {
+    if (!a || !b || n<=0) return !n?0:!!a-!!b;
+    return CompareStringOrdinal(a,n,b,n,FALSE)-CSTR_EQUAL;
+}
+EXPORT int WINAPI StrCmpNIW(LPCWSTR a,LPCWSTR b,int n) {
+    if (!a || !b || n<=0) return !n?0:!!a-!!b;
+    return CompareStringOrdinal(a,n,b,n,TRUE)-CSTR_EQUAL;
+}
+EXPORT LPWSTR WINAPI StrStrW(LPCWSTR text,LPCWSTR find) {
+    if (!text || !find) return NULL;
+    if (!*find) return (LPWSTR)text;
+    for (;*text;text++) {
+        const WCHAR *a=text,*b=find;
+        while (*a && *b && *a==*b) { a++; b++; }
+        if (!*b) return (LPWSTR)text;
+    }
+    return NULL;
+}
+EXPORT LPWSTR WINAPI StrStrIW(LPCWSTR text,LPCWSTR find) {
+    if (!text || !find) return NULL;
+    int n=lstrlenW(find);
+    if (!n) return (LPWSTR)text;
+    for (;*text;text++)
+        if (CompareStringOrdinal(text,n,find,n,TRUE)==CSTR_EQUAL) return (LPWSTR)text;
+    return NULL;
+}
+EXPORT LPWSTR WINAPI StrRStrIW(LPCWSTR text,LPCWSTR find,LPCWSTR last) {
+    if (!text || !find) return NULL;
+    if (!last || last<text) last=text+lstrlenW(text);
+    int n=lstrlenW(find);
+    LPWSTR found=NULL;
+    if (!n) return (LPWSTR)last;
+    for (const WCHAR *p=text;p+n<=last;p++)
+        if (CompareStringOrdinal(p,n,find,n,TRUE)==CSTR_EQUAL) found=(LPWSTR)p;
+    return found;
+}
+EXPORT int WINAPI wnsprintfW(LPWSTR out,int cap,LPCWSTR format,...) {
+    va_list ap;
+    if (!out || cap<0 || !format) return -1;
+    va_start(ap,format);
+    int n=wvsprintfW(out,format,ap);
+    va_end(ap);
+    return n;
+}
+EXPORT LPWSTR WINAPI StrDupW(LPCWSTR text) {
+    if (!text) { SetLastError(ERROR_INVALID_PARAMETER); return NULL; }
+    int n=lstrlenW(text)+1;
+    LPWSTR copy=HeapAlloc(GetProcessHeap(),0,n*sizeof(WCHAR));
+    if (copy) memcpy(copy,text,n*sizeof(WCHAR));
+    return copy;
+}
+EXPORT void WINAPI PathRemoveExtensionW(LPWSTR path) {
+    LPWSTR ext=PathFindExtensionW(path);
+    if (path && ext && *ext=='.') *ext=0;
+}
+static HRESULT strret_text(STRRET *str,LPCITEMIDLIST pidl,LPWSTR buf,UINT cap,LPWSTR *allocated) {
+    *allocated=NULL;
+    switch (str->uType) {
+    case STRRET_WSTR: {
+        LPCWSTR text=str->pOleStr;
+        if (!text) return E_FAIL;
+        UINT n=lstrlenW(text);
+        if (buf && cap>n) { memcpy(buf,text,(n+1)*sizeof(WCHAR)); HeapFree(GetProcessHeap(),0,str->pOleStr); str->pOleStr=NULL; return S_OK; }
+        *allocated=StrDupW(text);
+        HeapFree(GetProcessHeap(),0,str->pOleStr); str->pOleStr=NULL;
+        return *allocated?S_OK:E_OUTOFMEMORY;
+    }
+    case STRRET_CSTR: {
+        UINT n=0;
+        while (n<sizeof(str->cStr) && str->cStr[n]) n++;
+        if (!MultiByteToWideChar(CP_ACP,0,str->cStr,n+1,buf?buf:NULL,buf?cap:0) && buf) return E_FAIL;
+        if (buf && cap>n) return S_OK;
+        WCHAR *text=HeapAlloc(GetProcessHeap(),0,(n+1)*sizeof(WCHAR));
+        if (!text) return E_OUTOFMEMORY;
+        if (!MultiByteToWideChar(CP_ACP,0,str->cStr,n+1,text,n+1)) { HeapFree(GetProcessHeap(),0,text); return E_FAIL; }
+        *allocated=text;
+        return S_OK;
+    }
+    case STRRET_OFFSET: {
+        LPCWSTR text=pidl?(LPCWSTR)((const BYTE *)pidl+str->uOffset):NULL;
+        if (!text) return E_INVALIDARG;
+        UINT n=lstrlenW(text);
+        if (buf && cap>n) { memcpy(buf,text,(n+1)*sizeof(WCHAR)); return S_OK; }
+        *allocated=StrDupW(text);
+        return *allocated?S_OK:E_OUTOFMEMORY;
+    }
+    default: return E_FAIL;
+    }
+}
+EXPORT HRESULT WINAPI StrRetToBufW(STRRET *str,LPCITEMIDLIST pidl,LPWSTR buf,UINT cap) {
+    LPWSTR allocated;
+    if (!str || !buf || !cap) return E_INVALIDARG;
+    HRESULT rc=strret_text(str,pidl,buf,cap,&allocated);
+    if (allocated) {
+        UINT n=lstrlenW(allocated);
+        if (rc!=S_OK || n>=cap) { HeapFree(GetProcessHeap(),0,allocated); return E_FAIL; }
+        memcpy(buf,allocated,(n+1)*sizeof(WCHAR));
+        HeapFree(GetProcessHeap(),0,allocated);
+    }
+    return rc;
+}
+EXPORT HRESULT WINAPI StrRetToStrW(STRRET *str,LPCITEMIDLIST pidl,LPWSTR *out) {
+    LPWSTR allocated;
+    if (!str || !out) return E_INVALIDARG;
+    *out=NULL;
+    HRESULT rc=strret_text(str,pidl,NULL,0,&allocated);
+    if (rc==S_OK) *out=allocated;
     return rc;
 }

@@ -222,3 +222,136 @@ EXPORT int WriteProcessMemory(Handle hProcess,const void *lpBaseAddress,void *lp
     (void)hProcess; (void)lpBaseAddress; (void)lpBuffer; (void)nSize; (void)lpNumberOfBytesWritten;
     SetLastError(50); return 0;
 }
+
+/* Process-wide atoms back the INI and clipboard helper APIs. */
+static int text_length(const char *s) { int n=0; while (s[n]) n++; return n; }
+/* Atom names are ASCII in practice; the wide conversion keeps bytes 1:1. */
+static int utf8(const uint16_t *in,char *out,int cap) {
+    int n=0;
+    while (in[n]) {
+        if (n+1>cap || in[n]>0x7f) return 0;
+        out[n]=(char)in[n];
+        n++;
+    }
+    out[n]=0;
+    return n;
+}
+typedef struct { char name[128]; } AtomEntry;
+static AtomEntry atoms[64];
+static uint32_t atom_bits;
+static int equal_ci(const char *a,const char *b) {
+    while (*a && *b && ((*a|32)==(*b|32) || *a==*b)) { a++; b++; }
+    return *a==*b;
+}
+static int add_atom(const char *text) {
+    if (!text || !*text || text_length(text)>=(int)sizeof(atoms[0].name)) { SetLastError(87); return 0; }
+    for (unsigned i=0;i<64;i++)
+        if ((atom_bits>>i&1) && equal_ci(atoms[i].name,text))
+            return 0xc000+i;
+    for (unsigned i=0;i<64;i++) {
+        if (atom_bits>>i&1) continue;
+        for (unsigned j=0;j<sizeof(atoms[i].name);j++) if (!(atoms[i].name[j]=text[j])) break;
+        atom_bits|=1u<<i;
+        return 0xc000+i;
+    }
+    SetLastError(87);
+    return 0;
+}
+EXPORT uint16_t GlobalAddAtomA(const char *text) { return add_atom(text); }
+EXPORT uint16_t GlobalAddAtomW(const uint16_t *text) {
+    char narrow[128];
+    int n = text ? utf8(text,narrow,sizeof(narrow)) : 0;
+    if (!n) { SetLastError(87); return 0; }
+    return add_atom(narrow);
+}
+EXPORT uint32_t GlobalDeleteAtom(uint16_t atom) {
+    unsigned i=atom-0xc000;
+    if (atom<0xc000 || i>=64 || !(atom_bits>>i&1)) { SetLastError(87); return atom; }
+    atom_bits&=~(1u<<i);
+    return 0;
+}
+EXPORT uint32_t GlobalGetAtomNameA(uint16_t atom,char *out,int cap) {
+    unsigned i=atom-0xc000;
+    if (atom<0xc000 || i>=64 || !(atom_bits>>i&1) || !out || cap<=0) { SetLastError(87); return 0; }
+    int n=text_length(atoms[i].name)+1;
+    if (cap<n) { SetLastError(122); return 0; }
+    for (int j=0;j<n;j++) out[j]=atoms[i].name[j];
+    return n-1;
+}
+EXPORT uint32_t GlobalGetAtomNameW(uint16_t atom,uint16_t *out,int cap) {
+    char narrow[128];
+    uint32_t n=GlobalGetAtomNameA(atom,narrow,sizeof(narrow));
+    if (!n || !out) return 0;
+    int used=0;
+    for (uint32_t i=0;i<=n;i++) {
+        if (used+1>cap) { SetLastError(122); return 0; }
+        out[used++]=(unsigned char)narrow[i];
+    }
+    return n;
+}
+
+/* INI files are read through the normal file APIs; section and key names
+ * compare case-insensitively. */
+static int text_len(const uint16_t *s) { int n=0; while (s[n]) n++; return n; }
+static int equal_ci_w(const uint16_t *a,const uint16_t *b,int n) {
+    for (int i=0;i<n;i++) {
+        uint16_t x=a[i],y=b[i];
+        if (x>='A'&&x<='Z') x+=32;
+        if (y>='A'&&y<='Z') y+=32;
+        if (x!=y) return 0;
+    }
+    return 1;
+}
+EXPORT Dword GetPrivateProfileStringW(const uint16_t *section,const uint16_t *key,const uint16_t *fallback,
+                                     uint16_t *out,Dword cap,const uint16_t *file) {
+    if (!out || !cap) { SetLastError(87); return 0; }
+    Dword used=0;
+    if (fallback) while (used+1<cap && fallback[used]) { out[used]=fallback[used]; used++; }
+    out[used]=0;
+    if (!section || !key || !file) return used;
+    Handle h=CreateFileW(file,0x80000000,7,NULL,3,0x80,NULL);
+    if (h==(Handle)-1) return used;
+    static char data[65536];
+    Dword read=0,total=0;
+    while (total+1<sizeof(data) && ReadFile(h,data+total,sizeof(data)-1-total,&read,NULL) && read) total+=read;
+    data[total]=0;
+    CloseHandle(h);
+    static uint16_t wide[65536];
+    int n=MultiByteToWideChar(65001,0,data,total+1,wide,65536);
+    if (n<=0) return used;
+    const uint16_t *line=wide;
+    int in_section=0, sec_len=text_len(section), key_len=text_len(key);
+    while (*line) {
+        const uint16_t *end=line;
+        while (*end && *end!='\n' && *end!='\r') end++;
+        const uint16_t *p=line;
+        while (p<end && (*p==' ' || *p=='\t')) p++;
+        if (p<end && *p=='[') {
+            const uint16_t *close=p+1;
+            while (close<end && *close!=']') close++;
+            in_section = close<=end && (int)(close-p-1)==sec_len && equal_ci_w(p+1,section,sec_len);
+        } else if (in_section && p<end) {
+            const uint16_t *eq=p;
+            while (eq<end && *eq!='=') eq++;
+            if (eq<end) {
+                const uint16_t *k=eq;
+                while (k>p && (k[-1]==' ' || k[-1]=='\t')) k--;
+                if ((int)(k-p)==key_len && equal_ci_w(p,key,key_len)) {
+                    const uint16_t *v=eq+1;
+                    while (v<end && (*v==' ' || *v=='\t')) v++;
+                    const uint16_t *ve=end;
+                    while (ve>v && (ve[-1]==' ' || ve[-1]=='\t')) ve--;
+                    Dword len=(Dword)(ve-v);
+                    if (len+1>cap) len=cap-1;
+                    for (Dword i=0;i<len;i++) out[i]=v[i];
+                    out[len]=0;
+                    return len;
+                }
+            }
+        }
+        line=end;
+        while (*line=='\r' || *line=='\n') line++;
+    }
+    return used;
+}
+

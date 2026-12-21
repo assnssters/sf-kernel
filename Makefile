@@ -289,9 +289,9 @@ $(SYS)/crypt32.dll: build/win/wine/base64.o
 $(SYS)/comctl32.dll: build/win/wine/commctrl.o runtime/comctl32.c runtime/comctl32.def runtime/winicons.h include/screen.h
 	@mkdir -p $(@D)
 	$(WINCC) $(WINFLAGS) -shared -Wl,-e,0,--enable-auto-image-base $(filter %.o %.c %.def,$^) -o $@ -luser32 -lkernel32 -lmsvcrt
-$(SYS)/comdlg32.dll: runtime/comdlg32.def runtime/forward.S
+$(SYS)/comdlg32.dll: runtime/comdlg32.c runtime/comdlg32.def runtime/forward.S
 	@mkdir -p $(@D)
-	$(WINCC) $(WINFLAGS) -shared -Wl,-e,0,--enable-auto-image-base $^ -o $@
+	$(WINCC) $(WINFLAGS) -shared -Wl,-e,0,--enable-auto-image-base $^ -o $@ -luser32 -lkernel32
 $(SYS)/advapi32.dll: runtime/advapi32.c runtime/services.c runtime/scm.c include/nt_scm.h include/nt_files.h build/libntdll.a
 	$(WINCC) $(WINFLAGS) -shared -Wl,-e,0,--image-base,0x1d0000000 $(filter %.c %.a,$^) -o $@ -lkernel32 -lgcc
 build/win/wine/control.o: third_party/wine/cpanel.h third_party/wine/control.h third_party/wine/wine/list.h
@@ -321,7 +321,7 @@ $(SYS)/shcore.dll: build/win/wine/shcore.o runtime/shcore.def
 	$(WINCC) $(WINFLAGS) -shared -Wl,-e,0,--enable-auto-image-base $^ -o $@ -ladvapi32 -lmsvcrt
 $(SYS)/shlwapi.dll: runtime/shlwapi.c
 	@mkdir -p $(@D)
-	$(WINCC) $(WINFLAGS) -shared -Wl,-e,0,--image-base,0x1b0000000 $< -o $@ -lkernel32 -ladvapi32 -lpathcch -lmsvcrt
+	$(WINCC) $(WINFLAGS) -shared -Wl,-e,0,--image-base,0x1b0000000 $< -o $@ -lkernel32 -ladvapi32 -lpathcch -luser32 -lmsvcrt
 build/win/ucrtbase.def: $(SYS)/msvcrt.dll tools/winapi.py
 	python3 tools/winapi.py --forward $< $@
 build/win/kernelbase.def: $(SYS)/kernel32.dll tools/winapi.py

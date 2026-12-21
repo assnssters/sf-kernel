@@ -306,3 +306,47 @@ EXPORT LONG WINAPI RegSetValueA(HKEY key,LPCSTR name,DWORD type,LPCSTR data,DWOR
     if (name && *name && !wide(name,w)) return ERROR_INVALID_PARAMETER;
     return RegSetValueExA(key,name&&*name?name:NULL,0,type,(const BYTE *)data,len);
 }
+EXPORT LONG WINAPI RegDeleteKeyExW(HKEY key,LPCWSTR path,REGSAM access,DWORD reserved) {
+    if (reserved || (access&~(KEY_WOW64_64KEY|KEY_WOW64_32KEY))) return ERROR_INVALID_PARAMETER;
+    return path?delete_key(key,path,SF_DELETE_KEY):ERROR_INVALID_PARAMETER;
+}
+/* IsTextUnicode votes over the bytes a caller is about to interpret. */
+EXPORT BOOL WINAPI IsTextUnicode(const void *data,int length,LPINT flags)
+{
+    const unsigned char *p=data;
+    int result=0;
+    if (!data || length<0) return FALSE;
+    if (flags) {
+        int requested=*flags;
+        if (requested&IS_TEXT_UNICODE_ODD_LENGTH) result|=length&1?IS_TEXT_UNICODE_ODD_LENGTH:0;
+        if (requested&IS_TEXT_UNICODE_STATISTICS) {
+            int ascii=0,zeros=0;
+            for (int i=0;i<length;i++) {
+                if (p[i]==0) zeros++;
+                else if (i&1) ascii++;
+            }
+            if (zeros*2>length/2 || ascii*2>length/2) result|=IS_TEXT_UNICODE_STATISTICS;
+        }
+        if (requested&IS_TEXT_UNICODE_CONTROLS) {
+            int wide=0;
+            for (int i=0;i+1<length;i+=2) {
+                unsigned c=p[i]|p[i+1]<<8;
+                if (c<32 && c!='\t' && c!='\r' && c!='\n') wide++;
+            }
+            if (wide) result|=IS_TEXT_UNICODE_CONTROLS;
+        }
+        if (requested&IS_TEXT_UNICODE_NULL_BYTES) {
+            for (int i=0;i<length;i++) if (!p[i]) { result|=IS_TEXT_UNICODE_NULL_BYTES; break; }
+        }
+        if (requested&IS_TEXT_UNICODE_ILLEGAL_CHARS) {
+            BOOL bad=FALSE;
+            for (int i=0;i+1<length;i+=2) {
+                unsigned c=p[i]|p[i+1]<<8;
+                if (c>=0xfffe || (c>=0xd800 && c<=0xdfff)) { bad=TRUE; break; }
+            }
+            if (bad) result|=IS_TEXT_UNICODE_ILLEGAL_CHARS;
+        }
+        *flags=result;
+    }
+    return result!=0 && !(result&IS_TEXT_UNICODE_ILLEGAL_CHARS);
+}

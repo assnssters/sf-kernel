@@ -1,2 +1,18 @@
 EXPORTS
     PropertySheetW=user32.SfPropertySheetW
+    CreateStatusWindowW
+    ImageList_Create
+    ImageList_ReplaceIcon
+    ImageList_GetImageCount
+    ImageList_Remove
+    ImageList_Destroy
+    ImageList_LoadImageW
+    ImageList_DrawEx
+    CreateToolbarEx
+    SetWindowSubclass @410
+    RemoveWindowSubclass @412
+    DefSubclassProc @413
+    DSA_Create @320
+    DSA_InsertItem @324
+    DSA_GetItemPtr @323
+    DSA_DestroyCallback @388

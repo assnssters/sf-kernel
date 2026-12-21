@@ -11,3 +11,19 @@ EXPORTS
     SHFileOperationW
     SHGetFileInfoW
     Shell_NotifyIconW
+    DragAcceptFiles
+    DragFinish
+    DragQueryFileW
+    DragQueryFileA
+    SHGetFolderPathW
+    SHGetFolderPathA
+    SHGetFolderLocation
+    SHBindToParent
+    SHGetDesktopFolder
+    SHGetDataFromIDListW
+    SHBrowseForFolderW
+    SHCreateDirectoryExW
+    ILClone @18
+    ILCombine @25
+    ILFree @155
+    SHFree @195

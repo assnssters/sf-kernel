@@ -867,3 +867,275 @@ EXPORT BOOL WINAPI InitializeTouchInjection(UINT32 n,DWORD mode) {
 EXPORT BOOL WINAPI InjectTouchInput(UINT32 n,const POINTER_TOUCH_INFO *p) {
     (void)n; (void)p; SetLastError(ERROR_NOT_SUPPORTED); return FALSE;
 }
+
+/* Focus, capture and accelerators stay in this process: SF routes input
+ * messages to the owning window through the compositor. */
+static HWND capture_window,focus_window;
+static UINT last_message_pos;
+EXPORT HWND WINAPI GetCapture(void) { return capture_window; }
+EXPORT HWND WINAPI SetCapture(HWND handle) {
+    HWND previous=capture_window;
+    if (handle && !IsWindow(handle)) { SetLastError(ERROR_INVALID_WINDOW_HANDLE); return NULL; }
+    capture_window=handle;
+    return previous;
+}
+EXPORT BOOL WINAPI ReleaseCapture(void) {
+    capture_window=NULL;
+    return TRUE;
+}
+EXPORT HWND WINAPI GetFocus(void) { return focus_window; }
+EXPORT HWND WINAPI SetActiveWindow(HWND handle) {
+    HWND previous=foreground;
+    if (handle && !IsWindow(handle)) { SetLastError(ERROR_INVALID_WINDOW_HANDLE); return NULL; }
+    if (handle) foreground=handle;
+    return previous;
+}
+EXPORT DWORD WINAPI GetMessagePos(void) { return last_message_pos; }
+EXPORT SHORT WINAPI GetKeyState(int key) {
+    (void)key;
+    return 0;
+}
+EXPORT BOOL WINAPI ScreenToClient(HWND handle,LPPOINT point) {
+    if (!point || (!find_window(handle) && !is_control(handle) && !is_page(handle))) {
+        SetLastError(ERROR_INVALID_WINDOW_HANDLE);
+        return FALSE;
+    }
+    if (find_window(handle)) point->y-=SF_TITLE_HEIGHT;
+    return TRUE;
+}
+EXPORT UINT WINAPI GetDpiForWindow(HWND handle) {
+    (void)handle;
+    return 96;
+}
+EXPORT HMONITOR WINAPI MonitorFromRect(const RECT *rect,DWORD flags) {
+    (void)rect; (void)flags;
+    return (HMONITOR)1;
+}
+EXPORT HMONITOR WINAPI MonitorFromWindow(HWND handle,DWORD flags) {
+    (void)handle; (void)flags;
+    return (HMONITOR)1;
+}
+EXPORT HMONITOR WINAPI MonitorFromPoint(POINT point,DWORD flags) {
+    (void)point; (void)flags;
+    return (HMONITOR)1;
+}
+static UINT registered_message=0xc000;
+EXPORT UINT WINAPI RegisterWindowMessageW(LPCWSTR name) {
+    if (!name || !*name) { SetLastError(ERROR_INVALID_PARAMETER); return 0; }
+    return registered_message++;
+}
+EXPORT UINT WINAPI RegisterWindowMessageA(LPCSTR name) {
+    WCHAR text[128];
+    if (!name || !MultiByteToWideChar(CP_ACP,0,name,-1,text,128)) {
+        SetLastError(ERROR_INVALID_PARAMETER); return 0;
+    }
+    return RegisterWindowMessageW(text);
+}
+static UINT clipboard_formats;
+EXPORT UINT WINAPI RegisterClipboardFormatW(LPCWSTR name) {
+    if (!name || !*name) { SetLastError(ERROR_INVALID_PARAMETER); return 0; }
+    return 0xc000+(++clipboard_formats);
+}
+EXPORT UINT WINAPI RegisterClipboardFormatA(LPCSTR name) {
+    WCHAR text[128];
+    if (!name || !MultiByteToWideChar(CP_ACP,0,name,-1,text,128)) {
+        SetLastError(ERROR_INVALID_PARAMETER); return 0;
+    }
+    return RegisterClipboardFormatW(text);
+}
+EXPORT BOOL WINAPI IsClipboardFormatAvailable(UINT kind) {
+    return kind==CF_TEXT || kind==CF_UNICODETEXT;
+}
+EXPORT HWND WINAPI FindWindowExW(HWND parent,HWND after,LPCWSTR cls,LPCWSTR title) {
+    (void)parent; (void)after; (void)cls; (void)title;
+    return NULL;
+}
+EXPORT BOOL WINAPI GetWindowInfo(HWND handle,PWINDOWINFO info) {
+    RECT rect,client;
+    if (!info || info->cbSize!=sizeof(*info) || !IsWindow(handle) ||
+        !GetWindowRect(handle,&rect) || !GetClientRect(handle,&client)) {
+        SetLastError(ERROR_INVALID_PARAMETER); return FALSE;
+    }
+    info->rcWindow=rect;
+    info->rcClient=client;
+    info->dwStyle=GetWindowLongW(handle,GWL_STYLE);
+    info->dwExStyle=0;
+    info->dwWindowStatus=IsWindowVisible(handle)?WS_ACTIVECAPTION:0;
+    info->cxWindowBorders=0;
+    info->cyWindowBorders=SF_TITLE_HEIGHT;
+    info->atomWindowType=0;
+    info->wCreatorVersion=0x0400;
+    return TRUE;
+}
+EXPORT BOOL WINAPI AdjustWindowRectEx(LPRECT rect,DWORD style,BOOL menu,DWORD extra) {
+    (void)extra;
+    return AdjustWindowRect(rect,style,menu);
+}
+EXPORT int WINAPI GetScrollPos(HWND handle,int bar) {
+    SCROLLINFO info={.cbSize=sizeof(info),.fMask=SIF_POS};
+    return GetScrollInfo(handle,bar,&info)?info.nPos:0;
+}
+EXPORT BOOL WINAPI GetScrollInfo(HWND handle,int bar,LPSCROLLINFO info) {
+    (void)bar;
+    if (!info || info->cbSize!=sizeof(*info) || !IsWindow(handle)) {
+        SetLastError(ERROR_INVALID_PARAMETER); return FALSE;
+    }
+    if (info->fMask&(SIF_POS|SIF_RANGE|SIF_PAGE)) {
+        info->nPos=0; info->nMin=0; info->nMax=0; info->nPage=0;
+    }
+    return TRUE;
+}
+EXPORT int WINAPI SetScrollPos(HWND handle,int bar,int pos,BOOL redraw) {
+    (void)bar; (void)pos; (void)redraw;
+    return IsWindow(handle)?0:0;
+}
+EXPORT int WINAPI SetScrollInfo(HWND handle,int bar,LPCSCROLLINFO info,BOOL redraw) {
+    (void)bar; (void)redraw;
+    if (!info || info->cbSize!=sizeof(*info) || !IsWindow(handle)) {
+        SetLastError(ERROR_INVALID_PARAMETER); return FALSE;
+    }
+    return TRUE;
+}
+EXPORT BOOL WINAPI ScrollWindow(HWND handle,int dx,int dy,const RECT *rect,const RECT *update) {
+    (void)dx; (void)dy; (void)rect; (void)update;
+    if (!IsWindow(handle)) { SetLastError(ERROR_INVALID_WINDOW_HANDLE); return FALSE; }
+    return InvalidateRect(handle,NULL,TRUE);
+}
+EXPORT int WINAPI ScrollWindowEx(HWND handle,int dx,int dy,const RECT *rect,const RECT *update,
+                                 HRGN rgn,LPRECT invalid,UINT flags) {
+    (void)dx; (void)dy; (void)rect; (void)update; (void)rgn; (void)invalid; (void)flags;
+    if (!IsWindow(handle)) { SetLastError(ERROR_INVALID_WINDOW_HANDLE); return ERROR; }
+    InvalidateRect(handle,NULL,TRUE);
+    return SIMPLEREGION;
+}
+EXPORT BOOL WINAPI RedrawWindow(HWND handle,const RECT *rect,HRGN rgn,UINT flags) {
+    (void)rgn; (void)flags;
+    if (!IsWindow(handle)) { SetLastError(ERROR_INVALID_WINDOW_HANDLE); return FALSE; }
+    if (rect) InvalidateRect(handle,rect,TRUE);
+    return TRUE;
+}
+EXPORT BOOL WINAPI SetWindowPlacement(HWND handle,const WINDOWPLACEMENT *placement) {
+    if (!placement || placement->length!=sizeof(*placement) || !IsWindow(handle)) {
+        SetLastError(ERROR_INVALID_PARAMETER); return FALSE;
+    }
+    if (placement->showCmd==SW_SHOWMINIMIZED || placement->showCmd==SW_SHOWMAXIMIZED) {
+        SetLastError(ERROR_NOT_SUPPORTED); return FALSE;
+    }
+    return TRUE;
+}
+EXPORT BOOL WINAPI SetSysColors(int count,const INT *elements,const COLORREF *colors) {
+    (void)count; (void)elements; (void)colors;
+    return TRUE;
+}
+EXPORT HANDLE WINAPI GetPropW(HWND handle,LPCWSTR name) {
+    (void)handle; (void)name;
+    return NULL;
+}
+EXPORT BOOL WINAPI DrawFocusRect(HDC dc,const RECT *rect) {
+    if (!dc || !rect) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    return TRUE;
+}
+EXPORT BOOL WINAPI FrameRect(HDC dc,const RECT *rect,HBRUSH brush) {
+    if (!dc || !rect || !brush) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    return TRUE;
+}
+EXPORT BOOL WINAPI DrawEdge(HDC dc,LPRECT rect,UINT edge,UINT flags) {
+    (void)edge; (void)flags;
+    if (!dc || !rect) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    return TRUE;
+}
+EXPORT HBRUSH WINAPI GetSysColorBrush(int index) {
+    static struct { DWORD type,color; } brushes[16];
+    if (index<0 || index>=16) { SetLastError(ERROR_INVALID_PARAMETER); return NULL; }
+    brushes[index].type=OBJ_BRUSH;
+    brushes[index].color=GetSysColor(index);
+    return (HBRUSH)&brushes[index];
+}
+EXPORT LPWSTR WINAPI CharUpperW(LPWSTR text) {
+    if (IS_INTRESOURCE(text)) return text;
+    CharUpperBuffW(text,lstrlenW(text));
+    return text;
+}
+EXPORT BOOL WINAPI CheckRadioButton(HWND dialog,int first,int last,int check) {
+    if (!IsWindow(dialog) || check<first || check>last) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    for (int id=first;id<=last;id++) SendMessageW(GetDlgItem(dialog,id),BM_SETCHECK,id==check,0);
+    return TRUE;
+}
+EXPORT BOOL WINAPI IsDialogMessageW(HWND dialog,LPMSG msg) {
+    if (!IsWindow(dialog) || !msg) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    (void)dialog;
+    return FALSE;
+}
+static void *accelerator_hook;
+EXPORT HACCEL WINAPI LoadAcceleratorsW(HINSTANCE instance,LPCWSTR name) {
+    (void)instance;
+    if (!name) { SetLastError(ERROR_INVALID_PARAMETER); return NULL; }
+    return (HACCEL)&accelerator_hook;
+}
+EXPORT HACCEL WINAPI LoadAcceleratorsA(HINSTANCE instance,LPCSTR name) {
+    WCHAR text[64];
+    if (!name || !MultiByteToWideChar(CP_ACP,0,name,-1,text,64)) {
+        SetLastError(ERROR_INVALID_PARAMETER); return NULL;
+    }
+    return LoadAcceleratorsW(instance,text);
+}
+EXPORT int WINAPI TranslateAcceleratorW(HWND window,HACCEL table,LPMSG msg) {
+    (void)window; (void)table; (void)msg;
+    return 0;
+}
+EXPORT int WINAPI TranslateAcceleratorA(HWND window,HACCEL table,LPMSG msg) {
+    (void)window; (void)table; (void)msg;
+    return 0;
+}
+EXPORT BOOL WINAPI TranslateMDISysAccel(HWND client,LPMSG msg) {
+    (void)client; (void)msg;
+    return FALSE;
+}
+EXPORT LRESULT WINAPI DefFrameProcW(HWND frame,HWND client,UINT message,WPARAM w,LPARAM l) {
+    (void)client;
+    return DefWindowProcW(frame,message,w,l);
+}
+EXPORT LRESULT WINAPI DefMDIChildProcW(HWND child,UINT message,WPARAM w,LPARAM l) {
+    return DefWindowProcW(child,message,w,l);
+}
+EXPORT HHOOK WINAPI SetWindowsHookExW(int id,HOOKPROC proc,HINSTANCE instance,DWORD thread) {
+    (void)instance; (void)thread;
+    if (!proc) { SetLastError(ERROR_INVALID_PARAMETER); return NULL; }
+    (void)id;
+    return (HHOOK)&accelerator_hook;
+}
+EXPORT BOOL WINAPI UnhookWindowsHookEx(HHOOK hook) {
+    return hook==(HHOOK)&accelerator_hook;
+}
+EXPORT LRESULT WINAPI CallNextHookEx(HHOOK hook,int code,WPARAM w,LPARAM l) {
+    (void)hook; (void)code; (void)w; (void)l;
+    return 0;
+}
+EXPORT UINT WINAPI GetDlgItemInt(HWND dialog,int item,BOOL *translated,BOOL sign) {
+    WCHAR text[64];
+    if (translated) *translated=FALSE;
+    if (!dialog) { SetLastError(ERROR_INVALID_HANDLE); return 0; }
+    if (!GetDlgItemTextW(dialog,item,text,64)) return 0;
+    BOOL negative=FALSE,valid=FALSE;
+    unsigned long long value=0;
+    const WCHAR *p=text;
+    while (*p==' '||(*p>='\t'&&*p<='\r')) p++;
+    if (sign && (*p=='-'||*p=='+')) negative=*p++=='-';
+    for (;*p;p++) {
+        if (*p<'0'||*p>'9') break;
+        valid=TRUE;
+        value=value*10+(*p-'0');
+        if (value>0xffffffffull) { valid=FALSE; break; }
+    }
+    if (!valid) return 0;
+    if (translated) *translated=TRUE;
+    long long result=(long long)value;
+    if (negative) result=-result;
+    return (UINT)result;
+}
+EXPORT BOOL WINAPI SetDlgItemInt(HWND dialog,int item,UINT value,BOOL sign) {
+    WCHAR text[24];
+    if (sign && (int)value<0) wsprintfW(text,L"%d",(int)value);
+    else wsprintfW(text,L"%u",value);
+    return SetDlgItemTextW(dialog,item,text);
+}

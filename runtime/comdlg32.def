@@ -1,2 +1,11 @@
 EXPORTS
     GetOpenFileNameW=user32.SfOpenFileNameW
+    CommDlgExtendedError
+    GetSaveFileNameW
+    GetFileTitleW
+    ChooseFontW
+    ChooseColorW
+    FindTextW
+    ReplaceTextW
+    PrintDlgW
+    PageSetupDlgW

@@ -129,6 +129,20 @@ EXPORT BOOL WINAPI FindNextVolumeW(HANDLE h,LPWSTR out,DWORD cap) {
     (void)out; (void)cap; SetLastError(h==volume?ERROR_NO_MORE_FILES:ERROR_INVALID_HANDLE); return FALSE;
 }
 EXPORT BOOL WINAPI FindVolumeClose(HANDLE h) { return h==volume; }
+EXPORT DWORD WINAPI GetLogicalDriveStringsW(DWORD cap,LPWSTR out) {
+    static const WCHAR drives[]=L"C:\\\0Z:\\\0";
+    DWORD n=sizeof(drives)/sizeof(WCHAR);
+    if (!out || cap<n) { SetLastError(ERROR_INSUFFICIENT_BUFFER); return n; }
+    for (DWORD i=0;i<n;i++) out[i]=drives[i];
+    return n-1;
+}
+EXPORT DWORD WINAPI GetLogicalDriveStringsA(DWORD cap,LPSTR out) {
+    static const char drives[]="C:\\\0Z:\\\0";
+    DWORD n=sizeof(drives);
+    if (!out || cap<n) { SetLastError(ERROR_INSUFFICIENT_BUFFER); return n; }
+    for (DWORD i=0;i<n;i++) out[i]=drives[i];
+    return n-1;
+}
 EXPORT BOOL WINAPI GetVolumePathNamesForVolumeNameW(LPCWSTR name,LPWSTR out,DWORD cap,PDWORD used) {
     if (CompareStringOrdinal(name,-1,volume,-1,TRUE)!=CSTR_EQUAL) return unsupported();
     if (used) *used=5;

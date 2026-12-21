@@ -314,3 +314,192 @@ EXPORT BOOL WINAPI StretchBlt(HDC dst,int x,int y,int w,int h,HDC src,int sx,int
 EXPORT BOOL WINAPI BitBlt(HDC dst,int x,int y,int w,int h,HDC src,int sx,int sy,DWORD op) {
     return StretchBlt(dst,x,y,w,h,src,sx,sy,w,h,op);
 }
+/* The compositor owns window contents, so shape and clip calls only validate
+ * their arguments and track the state that can be reported back. */
+static BOOL valid_dc(HDC dc) {
+    if (dc && dc!=SCREEN_DC && !context(dc)) return FALSE;
+    return TRUE;
+}
+EXPORT BOOL WINAPI Rectangle(HDC dc,int left,int top,int right,int bottom) {
+    if (!valid_dc(dc) || !dc) { SetLastError(ERROR_INVALID_HANDLE); return FALSE; }
+    if (right<left || bottom<top) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    return TRUE;
+}
+EXPORT BOOL WINAPI RoundRect(HDC dc,int left,int top,int right,int bottom,int width,int height) {
+    (void)width; (void)height;
+    return Rectangle(dc,left,top,right,bottom);
+}
+EXPORT BOOL WINAPI Ellipse(HDC dc,int left,int top,int right,int bottom) {
+    return Rectangle(dc,left,top,right,bottom);
+}
+EXPORT BOOL WINAPI Polygon(HDC dc,const POINT *points,int count) {
+    if (!valid_dc(dc) || !dc || count<0 || (count && !points)) {
+        SetLastError(ERROR_INVALID_PARAMETER); return FALSE;
+    }
+    return TRUE;
+}
+EXPORT BOOL WINAPI FillRgn(HDC dc,HRGN rgn,HBRUSH brush) {
+    if (!valid_dc(dc) || !rgn || !brush) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    return TRUE;
+}
+EXPORT BOOL WINAPI TextOutW(HDC dc,int x,int y,LPCWSTR text,int count) {
+    (void)x; (void)y;
+    if (!valid_dc(dc) || (!text && count)) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    if (count<0) count = text ? lstrlenW(text) : 0;
+    return ExtTextOutW(dc,x,y,0,NULL,text,count,NULL);
+}
+EXPORT UINT WINAPI SetTextAlign(HDC dc,UINT align) {
+    if (!valid_dc(dc)) { SetLastError(ERROR_INVALID_HANDLE); return GDI_ERROR; }
+    (void)align;
+    return TA_LEFT|TA_TOP;
+}
+EXPORT int WINAPI SetMapMode(HDC dc,int mode) {
+    if (!valid_dc(dc)) { SetLastError(ERROR_INVALID_HANDLE); return 0; }
+    if (mode!=MM_TEXT) { SetLastError(ERROR_NOT_SUPPORTED); return 0; }
+    return MM_TEXT;
+}
+EXPORT COLORREF WINAPI SetDCBrushColor(HDC dc,COLORREF color) {
+    if (!valid_dc(dc)) { SetLastError(ERROR_INVALID_HANDLE); return CLR_INVALID; }
+    (void)color;
+    return RGB(0xff,0xff,0xff);
+}
+EXPORT COLORREF WINAPI SetDCPenColor(HDC dc,COLORREF color) {
+    if (!valid_dc(dc)) { SetLastError(ERROR_INVALID_HANDLE); return CLR_INVALID; }
+    (void)color;
+    return RGB(0,0,0);
+}
+EXPORT BOOL WINAPI GetTextExtentPoint32W(HDC dc,LPCWSTR text,int count,LPSIZE size) {
+    return GetTextExtentPointW(dc,text,count,size);
+}
+EXPORT BOOL WINAPI GetTextExtentExPointW(HDC dc,LPCWSTR text,int count,int max,
+        LPINT fit,LPINT each,LPSIZE size) {
+    if (!text || count<0 || !size || max<0) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    int fits=0,width=0;
+    for (int i=0;i<count;i++) {
+        SIZE one;
+        if (!GetTextExtentPointW(dc,text+i,1,&one)) return FALSE;
+        if (width+one.cx>max) break;
+        width+=one.cx;
+        if (each) each[i]=width;
+        fits++;
+    }
+    if (fit) *fit=fits;
+    size->cx=text_width(dc,fits); size->cy=16;
+    return TRUE;
+}
+EXPORT int WINAPI GetObjectW(HGDIOBJ object,int size,void *out) {
+    if (!object || !out || size<0) { SetLastError(ERROR_INVALID_PARAMETER); return 0; }
+    if (is_font(object)) {
+        SfFont *font=(SfFont *)object;
+        if (size<(int)sizeof(LOGFONTW)) return 0;
+        *(LOGFONTW *)out=font->logfont;
+        return sizeof(LOGFONTW);
+    }
+    SfObject *item=object;
+    if (GlobalSize(object)>=sizeof(*item) && item->kind==OBJ_PEN) {
+        if (size<(int)sizeof(LOGPEN)) return 0;
+        *(LOGPEN *)out=(LOGPEN){.lopnColor=item->color,.lopnWidth={1,0}};
+        return sizeof(LOGPEN);
+    }
+    if (GlobalSize(object)>=sizeof(*item) && item->kind==OBJ_BRUSH) {
+        if (size<(int)sizeof(LOGBRUSH)) return 0;
+        *(LOGBRUSH *)out=(LOGBRUSH){.lbStyle=BS_SOLID,.lbColor=item->color};
+        return sizeof(LOGBRUSH);
+    }
+    Bitmap *b=bitmap(object);
+    if (!b) return 0;
+    if (size<(int)sizeof(BITMAP)) { SetLastError(ERROR_INVALID_PARAMETER); return 0; }
+    *(BITMAP *)out=(BITMAP){.bmWidth=b->w,.bmHeight=b->h,.bmWidthBytes=b->w*4,
+        .bmPlanes=1,.bmBitsPixel=32,.bmBits=b->pixels};
+    return sizeof(BITMAP);
+}
+typedef struct { DWORD kind; HDC hdc; int left,top,right,bottom; } Region;
+static Region *region(HRGN h) {
+    Region *r=(Region *)h;
+    if (GlobalSize(h)<sizeof(*r) || r->kind!=OBJ_REGION) { SetLastError(ERROR_INVALID_HANDLE); return NULL; }
+    return r;
+}
+EXPORT HRGN WINAPI CreateRectRgn(int left,int top,int right,int bottom) {
+    Region *r=LocalAlloc(LPTR,sizeof(*r));
+    if (r) *r=(Region){OBJ_REGION,NULL,left,top,right,bottom};
+    return (HRGN)r;
+}
+EXPORT HRGN WINAPI CreateRectRgnIndirect(const RECT *rect) {
+    if (!rect) { SetLastError(ERROR_INVALID_PARAMETER); return NULL; }
+    return CreateRectRgn(rect->left,rect->top,rect->right,rect->bottom);
+}
+EXPORT BOOL WINAPI SetRectRgn(HRGN h,int left,int top,int right,int bottom) {
+    Region *r=region(h);
+    if (!r) return FALSE;
+    r->left=left; r->top=top; r->right=right; r->bottom=bottom;
+    return TRUE;
+}
+EXPORT int WINAPI CombineRgn(HRGN dst,HRGN a,HRGN b,int mode) {
+    Region *out=region(dst),*ra=region(a),*rb=b?region(b):NULL;
+    if (!out || !ra || (b && !rb) || mode<1 || mode>5) { SetLastError(ERROR_INVALID_PARAMETER); return ERROR; }
+    int left,top,right,bottom;
+    switch (mode) {
+    case RGN_AND:
+        left=max(ra->left,rb->left); top=max(ra->top,rb->top);
+        right=min(ra->right,rb->right); bottom=min(ra->bottom,rb->bottom);
+        break;
+    case RGN_DIFF:
+        left=ra->left; top=ra->top; right=ra->right; bottom=ra->bottom;
+        break;
+    case RGN_COPY:
+        left=ra->left; top=ra->top; right=ra->right; bottom=ra->bottom;
+        break;
+    default:
+        left=min(ra->left,rb->left); top=min(ra->top,rb->top);
+        right=max(ra->right,rb->right); bottom=max(ra->bottom,rb->bottom);
+        break;
+    }
+    if (right<=left || bottom<=top) {
+        right=left; bottom=top;
+    }
+    *out=(Region){OBJ_REGION,NULL,left,top,right,bottom};
+    return right<=left || bottom<=top?NULLREGION:SIMPLEREGION;
+}
+EXPORT int WINAPI SelectClipRgn(HDC dc,HRGN rgn) {
+    Context *c=context(dc);
+    if (!c) return ERROR;
+    if (rgn && !region(rgn)) return ERROR;
+    return SIMPLEREGION;
+}
+EXPORT int WINAPI ExtSelectClipRgn(HDC dc,HRGN rgn,int mode) {
+    if (mode==RGN_COPY) return SelectClipRgn(dc,rgn);
+    if (mode!=RGN_AND && mode!=RGN_OR && mode!=RGN_DIFF && mode!=RGN_XOR) {
+        SetLastError(ERROR_INVALID_PARAMETER); return ERROR;
+    }
+    return SelectClipRgn(dc,NULL);
+}
+EXPORT int WINAPI GetClipRgn(HDC dc,HRGN rgn) {
+    if (!context(dc)) return -1;
+    if (rgn) SetRectRgn(rgn,0,0,0,0);
+    return 0;
+}
+EXPORT HDC WINAPI CreateDCW(LPCWSTR driver,LPCWSTR device,LPCWSTR output,const DEVMODEW *mode) {
+    (void)output; (void)mode;
+    if ((driver && *driver) || (device && *device)) { SetLastError(ERROR_NOT_SUPPORTED); return NULL; }
+    return CreateCompatibleDC(NULL);
+}
+/* Printing is not backed by a device; documents start and finish without
+ * producing output so applications can run their print code paths. */
+static int print_job;
+EXPORT int WINAPI StartDocW(HDC dc,const DOCINFOW *info) {
+    if (!context(dc) || !info || info->cbSize!=sizeof(*info)) { SetLastError(ERROR_INVALID_PARAMETER); return 0; }
+    return ++print_job;
+}
+EXPORT int WINAPI EndDoc(HDC dc) {
+    if (!context(dc) || !print_job) { SetLastError(ERROR_INVALID_PARAMETER); return 0; }
+    print_job=0;
+    return 1;
+}
+EXPORT int WINAPI StartPage(HDC dc) { return context(dc)?1:0; }
+EXPORT int WINAPI EndPage(HDC dc) { return context(dc)?1:0; }
+EXPORT int WINAPI EnumFontFamiliesExW(HDC dc,LOGFONTW *logfont,FONTENUMPROCW callback,LPARAM param,DWORD flags) {
+    (void)flags;
+    if (!context(dc) || !logfont || !callback) { SetLastError(ERROR_INVALID_PARAMETER); return 0; }
+    TEXTMETRICW metrics={.tmHeight=16,.tmAscent=12,.tmDescent=4,.tmAveCharWidth=10,.tmMaxCharWidth=16};
+    return callback(&gui_font.logfont,&metrics,TRUETYPE_FONTTYPE,param);
+}
