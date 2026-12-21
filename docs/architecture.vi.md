@@ -39,23 +39,18 @@ chúng gặp nhau.
  tty1:  /usr/local/bin/sf-login  (ảnh XFCE)
         │  script: exec /usr/local/bin/xstart --login
         ▼
- xstart  (user/sf-desktop/xfce/xstart hoặc plasma/xstart)
+ xstart  (user/sf-desktop/xfce/xstart)
         │  mở D-Bus và Xvfb, rồi đăng nhập GTK (sf-login) hoặc phiên
-        │  (/opt/xfce/bin/sf-xfce-session), window manager / KWin
+        │  (/opt/xfce/bin/sf-xfce-session): xfwm4, panel, desktop
         ▼
  Xvfb  ── tệp XWD dùng chung  ($XDG_RUNTIME_DIR/Xvfb_screen0)
         │  sf-display mmap tệp này
         ▼
- sf-display (xfce/display.c, plasma/display.c)
+ sf-display (xfce/display.c)
         │  SF_DISPLAY_MODE / SF_DISPLAY_FLIP / SF_DISPLAY_INPUT trên /dev/tty
         ▼
  framebuffer (arch/x86_64/video.c) ── Bochs VBE ── cửa sổ QEMU
 ```
-
-Trên desktop native, các bước cuối khác đi: `/.sfgui/xstart` là symlink tới
-`/.sfgui/sfscreen`, một compositor chạy ở chế độ người dùng, bản thân nó là
-máy chủ X11 và Wayland và nói chuyện với framebuffer qua cùng các ioctl.
-Plasma và XFCE thì dùng Xvfb và `sf-display`.
 
 Ảnh raw một ổ dùng cùng sector khởi động. `tools/disk.py` ghi MBR với archive
 khởi động ở phân vùng 1 (ext2), phân vùng 2 FAT32 và ổ gốc SFOS ghi được ở phân
@@ -84,7 +79,7 @@ Phần nhân: `arch/x86_64` (khởi động, entry, CPU, video, đĩa, mạng),
 - **Điểm vào**: `arch/x86_64/cpu.c:trap` chuyển vector 256 (`syscall`) tới
   `linux_call` hoặc `nt_call` tùy ABI của task, `int 0x80` từ PE 32-bit tới
   `nt_call32`, còn các trap khác tới bộ lập lịch hoặc đường xử lý lỗi.
-- **Biên dịch**: `Makefile` chọn `DESKTOP=none|native|plasma|xfce` và
+- **Biên dịch**: `Makefile` chọn `DESKTOP=none|xfce` và
   `WINDOWS=off|win64|wow64`; `tools/pack.py` và `tools/disk.py` dựng archive
   khởi động và ảnh đĩa.
 
@@ -104,7 +99,7 @@ archive Ubuntu Base 24.04.4, chép `overlay/` rồi tạo ổ ext4 1 GiB nhãn
 - **Vai trò**: cung cấp userland (`/bin`, `/usr`, `/etc`, trình quản lý gói)
   mà nhân chạy. `/tmp` là tmpfs trong RAM; phần còn lại là ổ ghi được.
 - **Giao tiếp với nhân**: nhân gắn ảnh ext4 làm `/` (`kernel/volume.c`), và
-  archive khởi động chồng thêm `/.sfinit`, `/.sfroot`, `/Windows/*`, `/.sfgui`
+  archive khởi động chồng thêm `/.sfinit`, `/.sfroot`, `/Windows/*`
   và `/.sfbin`. `.sfroot` là cấu hình phân tách bằng NUL do `tools/pack.py`
   ghi và `run_init` đọc (`sf.quiet=1`, `sf.exe`, `sf.strace=1` và dòng lệnh).
 
@@ -116,20 +111,10 @@ sau dùng lại, giữ nguyên gói đã cài và tệp. Đặt `SFOS_DIR` khác
 ## 3. sf-desktop
 
 Repo desktop (submodule `user/sf-desktop`, cũng có thể checkout ở
-`../sf-desktop`) chứa ba phiên:
+`../sf-desktop`) chứa phiên XFCE:
 
-- **native**: `native/*.c` dựng `sfscreen`, compositor ở chế độ người dùng,
-  cùng các client `clock`, `memory`, `files` và `terminal`. `sfscreen` cài một
-  phần máy chủ X11 (`x11.c`, socket `/tmp/.X11-unix/X0`) và một máy chủ Wayland
-  (`wayland.c`, socket `/tmp/wayland-0`), vẽ các surface Win32 thành cửa sổ (nó
-  đọc danh sách cửa sổ và điểm ảnh bằng `SF_DISPLAY_LIST`/`SF_DISPLAY_SURFACE`)
-  và xuất khung hình bằng các ioctl hiển thị của SF. Nó được đóng gói vào
-  `/.sfgui` cùng loader và thư viện riêng, và `/.sfgui/xstart` trỏ tới nó.
 - **xfce**: `xfce/stage.py` cài XFCE4 (`xfwm4`, panel, Thunar, terminal) dưới
-  `/opt/xfce`, cùng `xstart`, `sf-login` và `sf-display`.
-- **plasma**: `plasma/CMakeLists.txt` dựng một số thành phần Plasma 6.6.7 từ
-  mã nguồn KDE ghim trong `upstream/`; `plasma/stage.py` cài chúng dưới
-  `/opt/plasma`; `plasma/windows.cpp` là cầu nối Qt cho cửa sổ Win32.
+  `/opt/xfce`, cùng `xstart`, `sf-login`, `sf-xfce-session` và `sf-display`.
 
 ABI hiển thị dùng chung là `screen.h` (giữ giống hệt
 `sf-kernel/include/screen.h`; lúc build kiểm tra bằng `cmp`).
@@ -170,11 +155,10 @@ Cầu nối giữa desktop X11 và framebuffer SF:
   `SF_DISPLAY_INFO` và `SF_DISPLAY_CAPTURE` truy vấn và chụp màn hình, còn
   `/dev/fb0` cho phép đọc framebuffer và `FBIOGET_VSCREENINFO`/
   `FBIOGET_FSCREENINFO`.
-- **Phía người dùng** (`user/sf-desktop/xfce/display.c` và
-  `plasma/display.c`): `sf-display` mmap tệp framebuffer XWD của Xvfb, kiểm
-  tra header, mở `/dev/tty`, đặt chế độ, rồi lặp: lấy hết sự kiện SF và phát
-  lại qua XTest, theo dõi XDamage để biết khi cần vẽ lại và flip điểm ảnh khi
-  có thay đổi.
+- **Phía người dùng** (`user/sf-desktop/xfce/display.c`): `sf-display` mmap
+  tệp framebuffer XWD của Xvfb, kiểm tra header, mở `/dev/tty`, đặt chế độ, rồi
+  lặp: lấy hết sự kiện SF và phát lại qua XTest, theo dõi XDamage để biết khi
+  cần vẽ lại và flip điểm ảnh khi có thay đổi.
 
 Chỉ một tty được sở hữu màn hình tại một thời điểm (`display_ioctl` kiểm tra
 pid trong `arch/x86_64/video.c`). Khi tiến trình sở hữu thoát, đóng hoặc exec
@@ -188,6 +172,6 @@ chương trình mới, nhân gỡ nó ra (`display_detach`, gọi từ `kernel/t
 | --- | --- | --- |
 | sf-kernel | `arch/`, `kernel/`, `include/` | mọi thứ, qua syscall và thiết bị |
 | sfos | `../sfos/overlay`, `filesystem.sh` | nhân gắn nó làm `/` |
-| sf-desktop | `user/sf-desktop/` (`native`, `xfce`, `plasma`) | ioctl hiển thị, socket X11/Wayland |
+| sf-desktop | `user/sf-desktop/` (`xfce`) | ioctl hiển thị, socket X11 |
 | Runtime Windows | `runtime/`, `kernel/nt.c` v.v. | ABI dịch vụ NT, VFS |
-| sf-display | `arch/x86_64/video.c`, `xfce/display.c`, `plasma/display.c`, `screen.h` | tệp XWD của Xvfb ↔ framebuffer VBE |
+| sf-display | `arch/x86_64/video.c`, `xfce/display.c`, `screen.h` | tệp XWD của Xvfb ↔ framebuffer VBE |

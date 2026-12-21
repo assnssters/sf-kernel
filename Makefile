@@ -24,8 +24,8 @@ DESKTOP ?= xfce
 ifneq ($(filter off win64 wow64,$(WINDOWS)),$(WINDOWS))
 $(error Expected WINDOWS=off, win64 or wow64)
 endif
-ifneq ($(filter none native plasma xfce,$(DESKTOP)),$(DESKTOP))
-$(error Expected DESKTOP=none, native, plasma or xfce)
+ifneq ($(filter none xfce,$(DESKTOP)),$(DESKTOP))
+$(error Expected DESKTOP=none or xfce)
 endif
 ifneq ($(words $(WINDOWS))/$(words $(DESKTOP)),1/1)
 $(error Choose one WINDOWS and one DESKTOP mode)
@@ -68,11 +68,7 @@ endif
 ifeq ($(WINDOWS),wow64)
 	python3 tools/winapi.py $(WOW) --check $(filter $(WOW)/%,$(WINLIBS))
 endif
-ifeq ($(DESKTOP),plasma)
-all: plasma-image
-gui: plasma-gui
-run: plasma-console
-else ifeq ($(DESKTOP),xfce)
+ifeq ($(DESKTOP),xfce)
 all: xfce-image
 gui: xfce-gui
 run: xfce-console
@@ -180,11 +176,7 @@ SFOS_DIR ?= state/sfos
 build/sfos/boot.img: override BOOT_DIR = build/sfos
 build/sfos/boot.img: export CMD = /.sfinit sfos
 build/sfos/boot.img: export OPTIONS = sf.quiet=1
-ifeq ($(DESKTOP),plasma)
-sfos-image: plasma-image
-sfos: plasma-console
-sfos-gui: plasma-gui
-else ifeq ($(DESKTOP),xfce)
+ifeq ($(DESKTOP),xfce)
 sfos-image: xfce-image
 sfos: xfce-console
 sfos-gui: xfce-gui
@@ -208,7 +200,7 @@ RAW_DIR := build/raw/$(DESKTOP)-$(WINDOWS)
 raw: $(DISK_INPUTS) $(WINLIBS) build/sfinit build/busybox
 	@mkdir -p $(RAW_DIR)
 	python3 tools/pack.py build/root $(RAW_DIR)/boot.cpio --external --cmd '/.sfinit sfos' --options sf.quiet=1 $(GUI_WIN_ARGS)
-	python3 tools/disk.py build/boot.bin build/kernel.bin $(RAW_DIR)/boot.cpio "$(RAW_IMAGE)" --root "$(RAW_ROOT)" $(RAW_PLASMA) $(RAW_XFCE)
+	python3 tools/disk.py build/boot.bin build/kernel.bin $(RAW_DIR)/boot.cpio "$(RAW_IMAGE)" --root "$(RAW_ROOT)" $(RAW_XFCE)
 raw-run raw-usb: MEM = 2304M
 raw-run raw-usb: NIC = $(USER_NET)
 raw-run: DRIVE = -drive "format=raw,file=$(RAW_IMAGE),if=ide,index=0" -boot c

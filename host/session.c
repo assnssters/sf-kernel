@@ -67,7 +67,7 @@ static int start_server(Session *s,char *display,char *auth) {
         return 2;
     }
     if (!s->vnc && !getenv("DISPLAY")) {
-        fputs("sfrun: --plasma needs an X11 display or --vnc IP:PORT\n",stderr);
+        fputs("sfrun: --vnc needs an X11 display or --vnc IP:PORT\n",stderr);
         return 2;
     }
     unsigned char cookie[16];
@@ -92,8 +92,8 @@ static int start_server(Session *s,char *display,char *auth) {
         char *common[]={"-displayfd",number,"-auth",auth,"-nolisten","tcp","-noreset","-dpi","96",
                         "-extension","MIT-SHM"};
         char *vnc[]={"Xtigervnc","-geometry",s->geometry,"-depth","24","-SecurityTypes","None",
-                     "-rfbport",port,"-interface",ip,ipv6?"-UseIPv4=0":"-UseIPv6=0","-desktop","SFOS Plasma"};
-        char *nested[]={"Xephyr","-screen",s->geometry,"-title","SFOS Plasma"};
+                     "-rfbport",port,"-interface",ip,ipv6?"-UseIPv4=0":"-UseIPv6=0","-desktop","SFOS Desktop"};
+        char *nested[]={"Xephyr","-screen",s->geometry,"-title","SFOS Desktop"};
         char *argv[COUNT(vnc)+COUNT(common)+1]={0};
         size_t size=s->vnc?sizeof(vnc):sizeof(nested);
         memcpy(argv,s->vnc?vnc:nested,size);
@@ -160,7 +160,6 @@ static void run(Session *s,char **cmd,char *display,char *auth) {
                "--setenv","WINEPREFIX","/root/.sf-wine");
         if (windows || (*cmd && !strcmp(*cmd,"sfwine"))) APPEND("--setenv","SF_WINE_WAIT","1");
     }
-    if (s->init && s->plasma) APPEND("--setenv","SF_START_PLASMA","1");
     APPEND("--");
     if (*cmd) {
         if (windows) APPEND("/run/sf-wine/bin/sfwine");
@@ -168,7 +167,7 @@ static void run(Session *s,char **cmd,char *display,char *auth) {
             if (i>=ARG_MAX_SF) _exit(2);
             args[n++]=cmd[i];
         }
-    } else if (s->plasma && !s->init) APPEND("/usr/local/bin/xstart");
+    } else if (s->x11 && !s->init) APPEND("/usr/local/bin/xstart");
     else if (init) APPEND("/.sfinit","sfos");
     else {
         char *options[]={"/.sfinit","/sbin/init","/init","/usr/sbin/sfos-init","/bin/bash","/bin/sh"};
@@ -198,7 +197,7 @@ int native_session(Session *s,char **cmd) {
     char display[16]={0},auth[PATH_MAX];
     signal(SIGTERM,terminate); signal(SIGHUP,terminate);
     signal(SIGINT,SIG_IGN); signal(SIGQUIT,SIG_IGN);
-    if (s->plasma || s->vnc) {
+    if (s->x11 || s->vnc) {
         int rc=start_server(s,display,auth);
         if (rc) return rc;
     }

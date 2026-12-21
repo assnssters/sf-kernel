@@ -14,7 +14,7 @@ existing documentation; nothing is planned hardware support.
 | --- | --- | --- |
 | Kernel | `sf-kernel`, own ELF loader and syscalls, AArch64 at EL1 | Present, phone drivers absent |
 | Userland | `sfos`, Ubuntu Base 24.04 amd64 rootfs | Present on amd64, no arm64 rootfs |
-| Desktop / phone UI | XFCE, KDE Plasma 6.6.7, native X11/Wayland subset | Desktop only, no touch UI |
+| Desktop / phone UI | XFCE4 over Xvfb and SF display ioctls | Desktop only, no touch UI |
 | App runtime | Linux ELF, Win32/PE subset, Bash/BusyBox | Partial, no Android/APK |
 | Display / touch | VBE framebuffer, PS/2 keyboard and mouse | Mouse-only, touch absent |
 
@@ -160,26 +160,21 @@ minimal; it prints a banner and `exec /bin/sh -i`.
 
 **Purpose.** The graphical shell and session that runs on the terminal.
 
-**Main files.** `user/sf-desktop/` (a submodule): `native/`
-(`desktop.c`, `display.c`, `panel.c`, `frame.c`, `terminal.c`, `x11.c`,
-`wayland.c`, `files.c`, `clock.c`, `memory.c`), `plasma/` (`xstart`,
-`display.c`, `windows.cpp`, `stage.py`), `xfce/` (`xstart`, `display.c`,
-`session`, `stage.py`). User documentation is in
+**Main files.** `user/sf-desktop/` (a submodule): `xfce/` (`xstart`,
+`display.c`, `login.c`, `session`, `stage.py`). User documentation is in
 [desktop.md](desktop.md).
 
-**What exists.** Three desktop choices selected at build time:
-`DESKTOP=xfce` (default), `DESKTOP=native` and `DESKTOP=plasma` (KDE Plasma
-6.6.7 over Xvfb, D-Bus and KWin X11). The native session implements a
-subset of X11 and Wayland. All three are desktop layouts designed for
-800×600 up to 1920×1080, driven by a keyboard and a mouse.
+**What exists.** One desktop selected at build time: `DESKTOP=xfce` (the
+default), or `DESKTOP=none` for a console-only image. XFCE runs over Xvfb,
+D-Bus and `sf-display`, a desktop layout designed for 800×600 up to
+1920×1080 and driven by a keyboard and a mouse.
 
 **Gaps for a phone.**
 
 - No phone UI: no status bar with signal, battery or clock, no dialer, SMS,
   contacts, camera or settings app for radios, no notification shade.
-- No touch input and no gesture navigation. `native/wayland.c` registers
-  `get_touch` as `unsupported`, and the seat exposes only pointer and
-  keyboard.
+- No touch input and no gesture navigation. The X session has no touch
+  device, and SF's input layer exposes only keyboard and mouse.
 - No on-screen keyboard, no portrait layout, no rotation, no DPI or safe-area
   handling for a small panel.
 
@@ -215,7 +210,7 @@ subset of X11 and Wayland. All three are desktop layouts designed for
 **Purpose.** Getting pixels out and input in.
 
 **Main files.** `include/screen.h`, `arch/x86_64/video.c`, `kernel/tty.c`,
-`user/sf-desktop/native/display.c`, `user/sf-desktop/plasma/display.c`.
+`user/sf-desktop/xfce/display.c`.
 
 **What exists.**
 
@@ -238,7 +233,7 @@ subset of X11 and Wayland. All three are desktop layouts designed for
 
 - No touchscreen. There is no evdev or `/dev/input` layer, no
   `input_event`, no multitouch (`ABS_MT_*`) protocol, no `BTN_TOUCH`, and no
-  absolute pointer. The Wayland seat's `get_touch` is `unsupported`.
+  absolute pointer.
 - No on-screen keyboard, no rotation or orientation handling, no panel
   backlight or brightness control, no GPU acceleration (software rendering
   only, per [desktop.md](desktop.md)).

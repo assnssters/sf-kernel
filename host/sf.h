@@ -36,7 +36,7 @@ int image_save(void);
 int boot_extract(const void *,size_t,const char *);
 int boot_load(const char *,const char *);
 typedef struct {
-    bool init,plasma;
+    bool init,x11;
     char *vnc,*geometry;
     const char *root,*work,*cwd,*wine;
 } Session;

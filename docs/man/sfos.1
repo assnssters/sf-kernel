@@ -40,9 +40,7 @@ See the SFOS README for build and packaging details.
 .SS Desktops
 Run
 .B xstart
-to open a graphical session: XFCE4 on the default x86-64 image,
-KDE Plasma on a Plasma image, or the native SF session from
-.BR /.sfgui/xstart .
+to open the XFCE4 graphical session on the x86-64 image.
 .B Alt+Esc
 returns to Bash.
 See
@@ -89,20 +87,12 @@ on the virtual consoles.
 .TP
 .B PATH
 The distribution paths, plus
-.BR /Windows/Apps ,
-.B /Windows/System32
+.BR /Windows/Apps
 and
-.B /.sfgui
+.B /Windows/System32
 when they are present, and
 .B /.sfbin
 on SFOS.
-.TP
-.B DISPLAY , WAYLAND_DISPLAY , XDG_RUNTIME_DIR
-.BR :0 ,
-.B wayland-0
-and
-.B /tmp
-on the consoles that can start the native desktop.
 .SH FILES
 .TP
 .B /.sfroot
@@ -112,9 +102,6 @@ See
 .TP
 .B /.sfinit
 Session manager and init program installed on SFOS images.
-.TP
-.B /.sfgui
-Native desktop programs and their private loader.
 .TP
 .B /.sfbin
 BusyBox applets used when a distribution command is missing. The directory is

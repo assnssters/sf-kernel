@@ -34,13 +34,10 @@ Use an ext4 or SF raw image as the guest root.
 .B \-\-init
 Start the guest init as PID 1 on the current terminal.
 .TP
-.B \-\-plasma
-Start KDE Plasma in a nested X11 window.
-.TP
 .BI \-\-vnc " IP:PORT"
 Use a private X display served over passwordless VNC.
-Implies
-.B \-\-plasma
+Starts the XFCE session
+.B xstart
 when no program is given.
 .TP
 .BI \-\-resolution " WxH"
@@ -53,7 +50,7 @@ Supply the SF init and desktop programs for a separate root.
 .BI \-\-wine " DIR"
 Use the Wine runtime bundle built by
 .BR "make wine-runtime" ,
-for Windows EXE and MSI programs and for Plasma.
+for Windows EXE and MSI programs and for the X11 session.
 .TP
 .B \-\-snapshot
 Discard changes to the image when the session exits.
@@ -67,7 +64,6 @@ traps with seccomp.
 .B native
 uses the host's own system calls and is selected automatically for
 .BR \-\-init ,
-.BR \-\-plasma ,
 .BR \-\-vnc ,
 .B \-\-boot
 and
@@ -93,7 +89,7 @@ for the guest instead of the host identity.
 .nf
 \&./sfrun \-r /path/to/rootfs.tar.gz \-0 \-\- /bin/sh
 \&./sfrun \-r /path/to/rootfs.tar.gz \-\-wine build/wine/bundle \-\- program.exe
-\&./sfrun \-r /path/to/rootfs.tar.gz \-\-wine build/wine/bundle \-\-plasma
+\&./sfrun \-r /path/to/rootfs.tar.gz \-\-vnc 127.0.0.1:5900
 .fi
 .SH NOTES
 The runner maps paths and system calls but keeps the host's permissions.

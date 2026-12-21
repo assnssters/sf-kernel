@@ -3,6 +3,14 @@
 Mỗi mục là một thay đổi đã kiểm tra (build sạch + test/boot khi có thể).
 Định dạng: ngày, phạm vi, mô tả, chứng cứ.
 
+## 2026-12-21
+
+### desktop: keep only XFCE
+- `Makefile`, `user/screen/Makefile`, `tools/disk.py`, `tools/smoke.py`, `tools/pack.py`, `host/main.c`, `host/session.c`, `host/sf.h`, `user/init.c`, `user/sf-desktop/`
+- Xóa nhánh Plasma (`DESKTOP=plasma`, `user/sf-desktop/plasma`, `upstream/` KDE, `tools/plasma_image.py`) và nhánh native `sfscreen` (`DESKTOP=native`, `user/sf-desktop/native`, `/.sfgui` trong boot archive). `DESKTOP` chỉ còn `xfce` (mặc định) và `none`.
+- `sfrun` giữ tùy chọn `--vnc` (nay mở phiên XFCE qua `xstart`) và bỏ `--plasma`; `SF_START_PLASMA` không còn.
+- Chứng cứ: `flock /tmp/opencode/sf-build.lock make -j2` dựng `build/sfos/boot.img` với XFCE.
+
 ## 2026-12-20
 
 ### runtime: Task Manager opens a populated window

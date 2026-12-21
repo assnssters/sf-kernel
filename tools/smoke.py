@@ -18,13 +18,7 @@ parser.add_argument('--screenshot-delay', type=float, default=12.0,
 parser.add_argument('--out', type=Path, required=True)
 parser.add_argument('--command', default='lscpu; ifconfig; ip a; lsusb; echo SF_SMOKE_DONE')
 parser.add_argument('--desktop', action='store_true', help='launch the XFCE desktop')
-parser.add_argument('--plasma', action='store_true', help='launch Plasma and exercise the Win32 display bridge')
-parser.add_argument('--apps', action='store_true', help='launch Windows GUI applications in the Plasma desktop')
 args = parser.parse_args()
-if args.apps and not args.plasma:
-    parser.error('--apps requires --plasma')
-if args.desktop and args.plasma:
-    parser.error('choose either --desktop or --plasma')
 args.out.mkdir(parents=True, exist_ok=True)
 qmp_path = args.out.resolve() / 'qmp.sock'
 qmp_path.unlink(missing_ok=True)
@@ -73,26 +67,6 @@ with (args.out / 'serial.log').open('wb') as output, subprocess.Popen(
                     if 'return' in reply: return reply['return']
                     if 'error' in reply: raise RuntimeError(reply)
             execute('qmp_capabilities')
-            if args.plasma:
-                send('export SF_SMOKE_APPS=1; xstart' if args.apps else 'unset SF_SMOKE_APPS; xstart')
-                expect('[plasma] Starting KDE Plasma', 90)
-                expect('[sf-display] X11', 240)
-                if args.apps:
-                    for app in ('taskmgr', 'regedit', 'explorer'):
-                        expect(f'SF_APP_LAUNCH_{app}', 180, from_start=True)
-                        if app == 'explorer':
-                            expect('SF_EXPLORER_LAUNCH winefile', 30, from_start=True)
-                            expect('[sf-display] Win32 Wine File Manager', 60, from_start=True)
-                        else:
-                            expect(f'[sf-display] Win32 {app}', 120, from_start=True)
-                        execute('human-monitor-command', {'command-line': 'sendkey alt-esc'})
-                        time.sleep(1)
-                        execute('screendump', {'filename': str(args.out.resolve() / f'{app}.ppm')})
-                else:
-                    execute('screendump', {'filename': str(args.out.resolve() / 'plasma.ppm')})
-                execute('human-monitor-command', {'command-line': 'sendkey alt-esc'})
-                expect('[plasma] session ended', 60)
-                expect('sfos# ', 30)
             if args.desktop:
                 send('export SF_XFCE_SMOKE=1; xstart')
                 expect('[xfce] Starting XFCE4', 90)

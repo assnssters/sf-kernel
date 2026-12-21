@@ -5,9 +5,7 @@ import json
 from ipaddress import IPv4Address
 import os
 import shlex
-import shutil
 import struct
-import subprocess
 import sys
 
 parser = argparse.ArgumentParser(description=__doc__)
@@ -74,43 +72,6 @@ def windows_dirs():
         add(i, name, 0o40700 if name.startswith('root') else 0o40755, b'')
     add(700, 'Windows/Windows/System32', 0o120777, b'/Windows/System32')
     add(701, 'Windows/Users/root', 0o120777, b'/root')
-
-
-def desktop():
-    # Keep the compositor's loader and libraries local, including on musl roots.
-    gui=root.parent/'screen'
-    add(800,'.sfgui',0o40555,b'')
-    clients=('sfscreen','clock','memory','files','terminal')
-    files={name:gui/name for name in (*clients,'keymap','sky.rgb')}
-    for name in ('xwininfo','wayland-info'):
-        path=shutil.which(name)
-        if not path:
-            parser.error('Missing '+name+' (install x11-utils and wayland-utils)')
-        files[name]=Path(path)
-    for name in (*clients,'xwininfo','wayland-info'):
-        deps=subprocess.check_output(['ldd',files[name]],text=True)
-        for line in deps.splitlines():
-            parts=line.split()
-            if 'not found' in line:
-                parser.error('Missing desktop library '+line)
-            if len(parts)>=3 and parts[1]=='=>' and parts[2].startswith('/') and '/' not in parts[0]:
-                files[parts[0]]=Path(parts[2])
-    files['ld-linux-x86-64.so.2']=Path('/lib64/ld-linux-x86-64.so.2')
-    notices=[(gui/'notices').read_bytes()]
-    for package in ('xkb-data','libwayland-client0','libwayland-server0',
-                    'wayland-protocols','wayland-utils','libxcb1','libxcb-shape0','libxau6',
-                    'libxdmcp6','libffi8','libdrm2','libc6','x11-utils','libvterm0',
-                    'fonts-dejavu-mono','ncurses-base'):
-        copyright=Path('/usr/share/doc')/package/'copyright'
-        if copyright.exists():
-            notices.append(package.encode()+b'\n'+copyright.read_bytes())
-    add(899,'.sfgui/NOTICES',0o100444,b'\n\n'.join(notices))
-    for i,(name,path) in enumerate(sorted(files.items()),801):
-        add(i,'.sfgui/'+name,0o100444 if name in ('sky.rgb','keymap') else 0o100555,path.read_bytes())
-    add(900,'.sfgui/xstart',0o120777,b'/.sfgui/sfscreen')
-    for i,name in enumerate(('xwininfo','wayland-info'),901):
-        add(i,'.sfgui/sf-'+name,0o100555,
-            f'#!/bin/sh\nexec /.sfgui/ld-linux-x86-64.so.2 --library-path /.sfgui /.sfgui/{name} "$@"\n'.encode())
 
 
 def policy():
@@ -238,8 +199,6 @@ if args.external:
             add(i,'.sfbin/'+name,0o120777,b'/.sfbin/busybox')
     if not words or words[0]=='/.sfinit':
         add(500,'.sfinit',0o100555,(root.parent/'sfinit').read_bytes())
-        if os.getenv('SF_DESKTOP')=='1':
-            desktop()
     windows(apps)
     if stdin:
         # Preserve arbitrary bytes and EOF from a finite pipe or redirected file.
@@ -271,8 +230,6 @@ if args.app:
         add(ino+index, dll.name, 0o100555, dll.read_bytes())
 elif args.bash:
     ca_bundle()
-    if os.getenv('SF_DESKTOP')=='1':
-        desktop()
     bash,tinfo,terminfo,xterm,busybox=args.bash
     for folder in ('usr','usr/share','usr/share/terminfo','usr/share/terminfo/l','usr/share/terminfo/x'):
         ino+=1

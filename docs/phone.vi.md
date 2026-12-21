@@ -15,7 +15,7 @@ có phần cứng điện thoại nào được hỗ trợ.
 | --- | --- | --- |
 | Kernel | `sf-kernel`, tự có ELF loader và syscall, AArch64 ở EL1 | Đã có, thiếu driver điện thoại |
 | Userland | `sfos`, rootfs Ubuntu Base 24.04 amd64 | Có trên amd64, chưa có rootfs arm64 |
-| Desktop / giao diện điện thoại | XFCE, KDE Plasma 6.6.7, tập con X11/Wayland tự viết | Chỉ cho desktop, chưa có UI cảm ứng |
+| Desktop / giao diện điện thoại | XFCE4 trên Xvfb và ioctl hiển thị của SF | Chỉ cho desktop, chưa có UI cảm ứng |
 | Runtime ứng dụng | Linux ELF, một phần Win32/PE, Bash/BusyBox | Một phần, không có Android/APK |
 | Hiển thị / cảm ứng | Framebuffer VBE, bàn phím và chuột PS/2 | Chỉ chuột, chưa có cảm ứng |
 
@@ -161,24 +161,22 @@ dòng chào rồi `exec /bin/sh -i`.
 
 **Chức năng.** Shell đồ họa và phiên chạy trên terminal.
 
-**File chính.** `user/sf-desktop/` (submodule): `native/` (`desktop.c`,
-`display.c`, `panel.c`, `frame.c`, `terminal.c`, `x11.c`, `wayland.c`,
-`files.c`, `clock.c`, `memory.c`), `plasma/` (`xstart`, `display.c`,
-`windows.cpp`, `stage.py`), `xfce/` (`xstart`, `display.c`, `session`,
-`stage.py`). Tài liệu người dùng ở [desktop.md](desktop.md).
+**File chính.** `user/sf-desktop/` (submodule): `xfce/` (`xstart`,
+`display.c`, `login.c`, `session`, `stage.py`). Tài liệu người dùng ở
+[desktop.md](desktop.md).
 
-**Hiện có.** Ba lựa chọn desktop theo lúc biên dịch: `DESKTOP=xfce` (mặc
-định), `DESKTOP=native`, `DESKTOP=plasma` (KDE Plasma 6.6.7 trên Xvfb,
-D-Bus và KWin X11). Phiên native cài một phần X11 và Wayland. Cả ba đều là
-bố cục desktop cho 800×600 đến 1920×1080, dùng bàn phím và chuột.
+**Hiện có.** Một desktop chọn theo lúc biên dịch: `DESKTOP=xfce` (mặc
+định), hoặc `DESKTOP=none` cho ảnh chỉ có dòng lệnh. XFCE chạy trên Xvfb,
+D-Bus và `sf-display`, là bố cục desktop cho 800×600 đến 1920×1080, dùng
+bàn phím và chuột.
 
 **Khoảng trống so với điện thoại.**
 
 - Không có UI điện thoại: không thanh trạng thái hiển thị sóng, pin hay
   đồng hồ, không trình quay số, SMS, danh bạ, camera hay ứng dụng cài đặt
   cho vô tuyến, không khay thông báo.
-- Không có cảm ứng, không điều hướng bằng cử chỉ. `native/wayland.c` đăng
-  ký `get_touch` là `unsupported`, seat chỉ có pointer và keyboard.
+- Không có cảm ứng, không điều hướng bằng cử chỉ. Phiên X không có thiết bị
+  cảm ứng, còn tầng nhập liệu của SF chỉ có bàn phím và chuột.
 - Không có bàn phím ảo, không bố cục dọc, không xoay màn hình, không xử lý
   DPI hay vùng an toàn cho màn hình nhỏ.
 
@@ -214,7 +212,7 @@ bố cục desktop cho 800×600 đến 1920×1080, dùng bàn phím và chuột.
 **Chức năng.** Đưa điểm ảnh ra màn hình và nhận thao tác vào.
 
 **File chính.** `include/screen.h`, `arch/x86_64/video.c`, `kernel/tty.c`,
-`user/sf-desktop/native/display.c`, `user/sf-desktop/plasma/display.c`.
+`user/sf-desktop/xfce/display.c`.
 
 **Hiện có.**
 

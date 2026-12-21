@@ -5,31 +5,20 @@ xstart \- start an SF graphical desktop session
 .SH SYNOPSIS
 .nf
 \fBxstart\fR [\fB\-\-resolution\fR \fIWxH\fR]
-\fBxstart\fR [\fB\-\-resolution\fR \fIWxH\fR] [\fB\-\-scale\fR \fIPERCENT\fR]
-        [\fB\-\-no-effects\fR] [\fB\-\-empty\fR | \fIPROGRAM\fR [\fIARG\fR ...]]
+\fBxstart\fR [\fB\-\-login\fR]
 .fi
 .SH DESCRIPTION
 .B xstart
-starts a graphical session inside the SF guest and returns to the calling
-shell when the session ends.
-The same name is installed for three desktops.
-.TP
-.B XFCE
-.B /usr/local/bin/xstart
-on the default x86-64 image.
-.TP
-.B Plasma
-.B /usr/local/bin/xstart
-on a KDE Plasma image.
-.TP
-.B Native
-.B /.sfgui/xstart
-for the small SF session, which is also available from the text console
-of any image.
-.PP
-The first synopsis applies to XFCE and Plasma.
-The second applies to the native session, which implements a subset of X11
-and Wayland.
+starts the XFCE4 graphical session inside the SF guest and returns to the
+calling shell when the session ends.
+It runs Xvfb, a D-Bus session bus, the XFCE window manager, panel and
+desktop, and
+.B sf-display
+to present the framebuffer on the SF console.
+On
+.BR tty1
+the SF Login window runs this session after a successful login; other
+consoles start it directly.
 .B Alt+Esc
 ends the session; inside a terminal window it returns to Bash.
 Only one console can own the display at a time.
@@ -37,39 +26,17 @@ Only one console can own the display at a time.
 .TP
 .BI \-\-resolution " WxH"
 Select the output size for this session.
-XFCE and Plasma default to
-.BR 1280x800 .
-The native session defaults to
-.BR 1024x768 .
+The default is
+.BR 1280x800
+at 96 DPI.
 Widths must be between 800 and 1920 and divisible by eight, and heights
 between 600 and 1080.
-For the native session the scaled workspace must stay at least 800x540
-logical pixels.
-.TP
-.BI \-\-scale " PERCENT"
-Native session only.
-Scale the output from 100 to 200 in steps of 25.
-The default is 100.
-.TP
-.B \-\-no-effects
-Native session only.
-Disable window shadows, panel translucency and launcher animation.
-.TP
-.B \-\-empty
-Native session only.
-Open the desktop and panel without starting Clock, Memory and Files.
-.TP
-.IR PROGRAM " [" ARG " ...]"
-Native session only.
-Start the named program instead of the default applications.
-For example,
-.B xstart terminal
-opens a Bash window.
 .TP
 .B \-\-login
 Internal option used by
 .BR sf-login ,
-the graphical login on XFCE images.
+the graphical login, to start the login program instead of the session
+directly.
 .SH SESSIONS
 .SS XFCE
 Starts Xvfb on
@@ -77,45 +44,20 @@ Starts Xvfb on
 a D-Bus session bus, Xfwm4, the XFCE panel and desktop, and
 .B sf-display
 to present the framebuffer on the SF console.
-On
-.BR tty1
-the SF Login window runs this session after a successful login; other
-consoles start it directly.
-.SS Plasma
-Starts a session bus, Xvfb unless a host X11 display is used, the KDE
-activity and shortcut daemons, KWin X11 and Plasma Shell.
-Qt Quick renders in software.
-The first start can take several minutes under QEMU TCG.
-.SS Native
-Claims the controlling console, requests a video mode and serves X11 and
-Wayland clients from one compositor.
-The panel provides the application launcher, pinned tasks, network address
-and clock.
 .SH FILES
 .TP
-.B /root/.sf-display
-Saved native display settings on SFOS.
-.TP
-.B /tmp/.sf-display
-Saved native display settings on the offline shell image.
-.PP
-The file records resolution, scale, wallpaper and effects.
-Command-line options override it for one session.
+.B /opt/xfce
+The staged XFCE4 programs, libraries and private loader.
 .SH ENVIRONMENT
-.TP
-.B SF_RESOLUTION
-Initial resolution for the Plasma session when
-.B \-\-resolution
-is not given.
 .TP
 .B DISPLAY
 Set to
 .B :0
-by the native session and by the XFCE and Plasma scripts.
+by the XFCE script.
 .TP
-.B WAYLAND_DISPLAY
-.B wayland-0
-for native Wayland clients.
+.B SF_XFCE_SMOKE
+When set to 1, print a readiness marker after the session starts, for
+automated captures.
 .SH EXIT STATUS
 .TP
 .B 0
@@ -131,4 +73,4 @@ Invalid option or resolution.
 .BR sfos.conf (5)
 .PP
 .B docs/desktop.md
-in the source tree describes the desktops, shortcuts and display support.
+in the source tree describes the desktop, shortcuts and display support.

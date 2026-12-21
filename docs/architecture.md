@@ -39,23 +39,18 @@ they meet.
  tty1:  /usr/local/bin/sf-login  (XFCE image)
         │  script: exec /usr/local/bin/xstart --login
         ▼
- xstart  (user/sf-desktop/xfce/xstart or plasma/xstart)
+ xstart  (user/sf-desktop/xfce/xstart)
         │  starts D-Bus and Xvfb, then the GTK login (sf-login) or the
-        │  session (/opt/xfce/bin/sf-xfce-session), window manager / KWin
+        │  session (/opt/xfce/bin/sf-xfce-session): xfwm4, panel, desktop
         ▼
  Xvfb  ── shared XWD file  ($XDG_RUNTIME_DIR/Xvfb_screen0)
         │  mmapped by sf-display
         ▼
- sf-display (xfce/display.c, plasma/display.c)
+ sf-display (xfce/display.c)
         │  SF_DISPLAY_MODE / SF_DISPLAY_FLIP / SF_DISPLAY_INPUT on /dev/tty
         ▼
  framebuffer (arch/x86_64/video.c) ── Bochs VBE ── QEMU window
 ```
-
-On the native desktop the last stages differ: `/.sfgui/xstart` is a symlink to
-`/.sfgui/sfscreen`, a user-space compositor that is itself the X11 and Wayland
-server and talks to the framebuffer through the same ioctls. Plasma and XFCE
-use Xvfb plus `sf-display` instead.
 
 The raw single-disk image uses the same boot sector. `tools/disk.py` writes an
 MBR with the boot archive on partition 1 (ext2), a FAT32 partition 2 and the
@@ -85,7 +80,7 @@ drivers), `arch/aarch64`, `include/kernel.h` and `kernel/*.c`.
 - **Entry points**: `arch/x86_64/cpu.c:trap` routes vector 256 (`syscall`) to
   `linux_call` or `nt_call` by the task's ABI, `int 0x80` from a 32-bit PE to
   `nt_call32`, and other traps to the scheduler or the fault path.
-- **Build**: the `Makefile` selects `DESKTOP=none|native|plasma|xfce` and
+- **Build**: the `Makefile` selects `DESKTOP=none|xfce` and
   `WINDOWS=off|win64|wow64`, and `tools/pack.py` + `tools/disk.py` assemble the
   boot archive and disk image.
 
@@ -106,7 +101,7 @@ builds a 1 GiB ext4 volume labelled `sfos-root` (`make` → `build/sfos.ext4`).
   that the kernel runs. `/tmp` is a tmpfs in RAM; the rest is the writable volume.
 - **Interface with the kernel**: the kernel mounts the ext4 image as `/`
   (`kernel/volume.c`), and the boot archive adds `/.sfinit`, `/.sfroot`,
-  `/Windows/*`, `/.sfgui` and `/.sfbin` on top. `.sfroot` is the NUL-separated
+  `/Windows/*` and `/.sfbin` on top. `.sfroot` is the NUL-separated
   configuration written by `tools/pack.py` and read by `run_init`
   (`sf.quiet=1`, `sf.exe`, `sf.strace=1` and the command line).
 
@@ -119,21 +114,11 @@ unpacked) and later boots reuse it, keeping installed packages and files. Set
 ## 3. sf-desktop
 
 The desktop repository (submodule `user/sf-desktop`, also checkoutable at
-`../sf-desktop`) contains three sessions:
+`../sf-desktop`) contains the XFCE session:
 
-- **native**: `native/*.c` builds `sfscreen`, the user-space compositor, plus
-  `clock`, `memory`, `files` and `terminal` clients. `sfscreen` implements a
-  subset of an X11 server (`x11.c`, socket `/tmp/.X11-unix/X0`) and a Wayland
-  server (`wayland.c`, socket `/tmp/wayland-0`), renders Win32 surfaces as
-  windows (it reads the window list and pixels with `SF_DISPLAY_LIST`/
-  `SF_DISPLAY_SURFACE`), and presents frames with the SF display ioctls. It is
-  packed into `/.sfgui` with its own loader and libraries, and
-  `/.sfgui/xstart` links to it.
 - **xfce**: `xfce/stage.py` stages XFCE4 (`xfwm4`, panel, Thunar, terminal)
-  under `/opt/xfce`, installs `xstart`, `sf-login` and `sf-display`.
-- **plasma**: `plasma/CMakeLists.txt` builds selected Plasma 6.6.7 components
-  from the pinned `upstream/` KDE sources; `plasma/stage.py` installs them under
-  `/opt/plasma`; `plasma/windows.cpp` is the Qt bridge for Win32 windows.
+  under `/opt/xfce`, installs `xstart`, `sf-login`, `sf-xfce-session` and
+  `sf-display`.
 
 The shared display ABI is `screen.h` (kept identical to
 `sf-kernel/include/screen.h`; the build checks with `cmp`).
@@ -173,7 +158,7 @@ The bridge between the X11 desktop and the SF framebuffer:
   `SF_DISPLAY_ITEMS`, `SF_DISPLAY_SURFACE`, `SF_DISPLAY_SEND`). `SF_DISPLAY_INFO`
   and `SF_DISPLAY_CAPTURE` query and capture the screen, and `/dev/fb0` offers
   framebuffer reads and `FBIOGET_VSCREENINFO`/`FBIOGET_FSCREENINFO`.
-- **User side** (`user/sf-desktop/xfce/display.c` and `plasma/display.c`):
+- **User side** (`user/sf-desktop/xfce/display.c`):
   `sf-display` mmaps Xvfb's XWD framebuffer file, validates the header, opens
   `/dev/tty`, sets the mode, then loops: drain SF input and replay it through
   XTest, watch XDamage for repaints, and flip the pixels on damage.
@@ -190,6 +175,6 @@ detaches it (`display_detach`, called from `kernel/task.c` and
 | --- | --- | --- |
 | sf-kernel | `arch/`, `kernel/`, `include/` | everything, via syscalls and devices |
 | sfos | `../sfos/overlay`, `filesystem.sh` | kernel mounts it as `/` |
-| sf-desktop | `user/sf-desktop/` (`native`, `xfce`, `plasma`) | display ioctls, X11/Wayland sockets |
+| sf-desktop | `user/sf-desktop/` (`xfce`) | display ioctls, X11 socket |
 | Windows runtime | `runtime/`, `kernel/nt.c` etc. | NT service ABI, VFS |
-| sf-display | `arch/x86_64/video.c`, `xfce/display.c`, `plasma/display.c`, `screen.h` | Xvfb XWD file ↔ VBE framebuffer |
+| sf-display | `arch/x86_64/video.c`, `xfce/display.c`, `screen.h` | Xvfb XWD file ↔ VBE framebuffer |

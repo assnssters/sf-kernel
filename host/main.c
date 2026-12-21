@@ -42,11 +42,10 @@ void die(const char *what) {
 static void usage(int status) {
     fprintf(status?stderr:stdout,"Usage: sfrun (-r DIR_OR_TAR_OR_IMAGE | --image EXT4_OR_RAW) [options] [-- PROGRAM [ARG ...]]\n"
         "  --init                  start guest init as PID 1 on the current terminal\n"
-        "  --plasma                start KDE in a nested X11 window\n"
-        "  --vnc IP:PORT           use a private X display with passwordless VNC (defaults to Plasma)\n"
+        "  --vnc IP:PORT           use a private X display with passwordless VNC (defaults to the XFCE session)\n"
         "  --resolution WxH        session geometry (default 1280x800)\n"
         "  --boot FILE.cpio        supply SF init and desktop programs for a separate root\n"
-        "  --wine DIR              use the wine-runtime bundle for EXE, MSI and Plasma\n"
+        "  --wine DIR              use the wine-runtime bundle for EXE and MSI programs\n"
         "  --snapshot              discard image changes at exit\n"
         "  --backend sigsys|native trap with seccomp or use host calls (default ptrace)\n"
         "  -b HOST:GUEST           mount HOST from the host at GUEST in the guest\n"
@@ -160,7 +159,6 @@ int main(int argc,char **argv) {
         if (!strcmp(opt,"-0")) { config.fake=true; continue; }
         if (!strcmp(opt,"--snapshot")) { snapshot=true; continue; }
         if (!strcmp(opt,"--init")) { session.init=true; continue; }
-        if (!strcmp(opt,"--plasma")) { session.plasma=true; continue; }
         if (i==argc) usage(2);
         char *value=argv[i++];
         if (!src && (!strcmp(opt,"-r") || !strcmp(opt,"--image"))) {
@@ -181,13 +179,13 @@ int main(int argc,char **argv) {
         else usage(2);
     }
     if (!src || *wd!='/') usage(2);
-    if (session.vnc && !session.init && i==argc) session.plasma=true;
-    if (i==argc && !session.plasma) session.init=true;
-    if (session.init || session.plasma || boot || session.vnc || session.wine) {
+    if (session.vnc && !session.init && i==argc) session.x11=true;
+    if (i==argc && !session.x11) session.init=true;
+    if (session.init || session.x11 || boot || session.vnc || session.wine) {
         if (backend && !native) usage(2);
         native=true;
     }
-    if (session.geometry && !session.vnc && !session.plasma) usage(2);
+    if (session.geometry && !session.vnc && !session.x11) usage(2);
     if (native) temporary_dir(work);
     char root[PATH_MAX],host[PATH_MAX],input[PATH_MAX];
     char wine[PATH_MAX];
